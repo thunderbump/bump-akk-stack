@@ -30,15 +30,20 @@ Maps must match the pinned fixture hashes in `fixture.py` unless
 
 ### Clients
 
-Routine runs use headless EQOxide `64492b63f8fb7f6f2f33c835b7211328d79957ff`,
-binary SHA-256 `af425c5748312f9d67a0a3c0fa94f04f2031f8d73383f1dfbb5ba7af72b65aa9`.
-Also run the older client `d034b7eafae6a0c9cbd4461da6a09a847d61ba4a` (binary
-`6271c614d1668d2966f68867e2cdab50df6b94f4c8339a37c1750c564c460505`) when a
-server change touches wire or transport. `fixture.VALIDATION_CLIENTS` lists
-both. It also lists the previous routine client
-`9623e8a451b8794ec56649271b738eddb5ca1c20` (binary
-`b8d56995fe2843bea1ccb6687e31f0b15783e393b47ba3cbe066fcda381a6c8b`) and the
-historical `fea4596cd14e9b61883e58966ad7d26150715914` (binary
+Routine runs use headless EQOxide `74394d3754cfcccd7b47df8967e0367a544e0c22`,
+binary SHA-256 `61a029a44de603a59d6b64c0094420a461f8ea999d76c4cc09a5ea279599c639`.
+From Stack 6d04423 (the resume assertion), the kill-and-respawn variant
+needs this client or later, because there a lease renewal while attack is on
+sends nothing and needs no target. Also run
+the older client `d034b7eafae6a0c9cbd4461da6a09a847d61ba4a` (binary
+`6271c614d1668d2966f68867e2cdab50df6b94f4c8339a37c1750c564c460505`) with the
+routine journey when a server change touches wire or transport.
+`fixture.VALIDATION_CLIENTS` lists both. It also lists the previous routine
+client `64492b63f8fb7f6f2f33c835b7211328d79957ff` (binary
+`af425c5748312f9d67a0a3c0fa94f04f2031f8d73383f1dfbb5ba7af72b65aa9`) and the
+historical `9623e8a451b8794ec56649271b738eddb5ca1c20` (binary
+`b8d56995fe2843bea1ccb6687e31f0b15783e393b47ba3cbe066fcda381a6c8b`) and
+`fea4596cd14e9b61883e58966ad7d26150715914` (binary
 `de96afb5d6458fe9c0601cccb02b2d2430891ec98203943da5d68ec2fd14be50`), so that
 older results still name their role. `identity.client.validation_pin` in
 `result.json` names the matching role, or is null for any other client. Any
@@ -52,39 +57,55 @@ the `transport-census.json` files. Do not take a "no wire change" claim on
 trust. The census compares ACK, keepalive and session datagrams by count only;
 it records opcode, first payload byte and length for every client packet.
 
-Census record at the 64492b6 pin (2026-11-28), against Rust b395aee:
+Census record at the 74394d3 pin (2026-11-28), against Rust b395aee, with
+`run --census` from Stack 270bb2e. The differences found, all listed:
 
-* 64492b6 sends **no** `OP_AutoAttack` (`0x109d`) attack-off after any zone
-  entry. 9623e8a sent three after each zone entry, and fea4596 sent two.
-* The other attack-offs remain. Both variants send one for the `hit`
-  milestone's explicit `attack_off`. Kill-and-respawn also sends one at lease
-  expiry, 5.0 s after the last renewal, after the death.
-* Camp with attack already off now sends none (9623e8a sent one). Camp with
-  attack on, which should send one, is not exercised by either journey.
-* Every other outbound reliable packet is identical in order, opcode, first
-  payload byte and length. Client keepalive and session datagram counts are
-  equal. Client ACK counts follow the reliable-packet difference.
-* Outbound unreliable traffic is all 46-byte `OP_ClientUpdate`, with exactly
-  23 in the camp window in all four runs. The totals were 27 vs 26 (routine)
-  and 43 vs 44 (kill-and-respawn), for 64492b6 vs 9623e8a. The difference is
-  at the move-to-rest transition. Sometimes the rest update follows a
-  separate moving update (two updates, two server samples). Sometimes it is
-  the only update, at a new position, and the server logs `moved` and
-  `stopped` for that one sample. Either client shows either form,
-  depending on timing. The server's reliable packet count moves with it: 13
-  vs 12 and 23 vs 24, one position reply per sample. A count change anywhere
-  else would be a real difference.
-* Census runs: `20261128T044933Z-2225fa` (64492b6 routine),
-  `…045011Z-4debb1` (9623e8a routine), `…045050Z-21c252` (64492b6
-  kill-respawn) and `…045151Z-a5885a` (9623e8a kill-respawn), all with
-  `run --census` from Stack f5dc79e.
+* **Reliable packets: one difference, in kill-and-respawn only.** 64492b6
+  sent an `OP_AutoAttack` (`0x109d`, first byte 1, 4 bytes) on every attack
+  lease renewal, nine per run. 74394d3 sends none. Its `OP_AutoAttack`
+  sequence is: on at the first attack, off after the routine hit, on at the
+  re-arm, and off at lease expiry after the death. That is exactly one on
+  per off-to-on transition. The routine journey's reliable sequence is
+  identical (20 packets). Every other reliable packet in both variants is
+  identical in order, opcode, first payload byte and length. There is no
+  duplicate on, and neither session sends `OP_AutoAttack` during zone entry.
+* **Routine: a one-sample difference at the stop.** 74394d3 sent 26
+  outbound `OP_ClientUpdate`, where 64492b6 sent 27. The server logged one
+  sample (`moved` and `stopped`, sequence 0) against two, sent 12 reliable
+  packets against 13, and the client sent 20 ACKs against 21. Kill-and-respawn
+  matched here: 43 vs 43 updates and 23 vs 23 server packets.
+* **ACK counts follow the reliable differences.** Client ACKs were 20 vs 21
+  in routine. Server-to-client ACKs were 24 vs 33 in kill-and-respawn, from
+  the nine removed renewals. Client keepalive and session counts are equal,
+  and there are no server retransmissions.
+* All unreliable traffic is 46-byte `OP_ClientUpdate`. The census records
+  opcode and length only for unreliable packets, not their first byte.
 
-The earlier census that found the third attack-off (9623e8a vs fea4596) used
-the pre-check-in probe, which `census.py` matches in what it records. It is
-under `~/.local/state/eqemu-rust-journey/probes/transport-census-v3/`, runs
-`20261128T023827Z-122427` (fea4596 routine), `…023906Z-c4dfaf` (9623e8a
-routine), `…023944Z-1c44cc` (fea4596 kill-respawn) and `…024045Z-a72a25`
-(9623e8a kill-respawn).
+The routine one-sample difference matches the move-to-rest variation the
+client's own send `reason` (bump-eqoxide PR 8) shows with 74394d3. Across 18
+74394d3 runs the move command produced `[moving, rest]` 9 times (two or
+three server samples) and `[rest]` alone 9 times (one sample logged `moved`
+and `stopped`). Examples: `20261128T214219Z-796b96` and
+`…214257Z-1078ac` (`[rest]`), and `…214335Z-376516` and
+`…220230Z-74f412` (`[moving, rest]`). No reason data exists for 64492b6,
+which predates PR 8. Camp with attack on is not exercised by either
+journey.
+
+Census runs: `20261128T213720Z-df7e89` (74394d3 routine),
+`…213759Z-f32fe1` (64492b6 routine), `…213837Z-28f39b` (74394d3
+kill-respawn) and `…213937Z-5ed491` (64492b6 kill-respawn).
+
+Earlier pin censuses:
+
+* 64492b6 removed the attack-offs that 9623e8a sent after each zone entry
+  (three) and at camp with attack off. Runs: `20261128T044933Z-2225fa`,
+  `…045011Z-4debb1`, `…045050Z-21c252` and `…045151Z-a5885a`.
+* 9623e8a had added a third zone-entry attack-off to fea4596's two. That
+  census used the pre-check-in probe at
+  `~/.local/state/eqemu-rust-journey/probes/transport-census-v3/`, runs
+  `20261128T023827Z-122427` (fea4596 routine), `…023906Z-c4dfaf` (9623e8a
+  routine), `…023944Z-1c44cc` (fea4596 kill-respawn) and `…024045Z-a72a25`
+  (9623e8a kill-respawn).
 
 One-time preparation loads the runtime image into the harness data root:
 
@@ -164,7 +185,7 @@ checkpointed in `progress.json` fails instead.
 
 The older client d034b7e reports its resting position only at a 1300 ms
 keepalive, and its first stationary packet about 1300 ms after that. The
-clients fea4596, 9623e8a and 64492b6 send a rest update on the first step at rest. The stop
+clients fea4596, 9623e8a, 64492b6 and 74394d3 send a rest update on the first step at rest. The stop
 check therefore waits for the server's `stopped` line and compares against the
 last sample. It passes whether the stop arrives before the stop command, as a
 client that reports rest itself may do, or after it. `stop.evidence` records
