@@ -58,7 +58,7 @@ class Inputs(unittest.TestCase):
         roles = {v["role"] for v in F.VALIDATION_CLIENTS.values()}
         self.assertEqual(roles, {"routine", "older_client_check", "previous_routine", "historical"})
         self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v["role"] == "routine"],
-                         ["64492b63f8fb7f6f2f33c835b7211328d79957ff"])
+                         ["74394d3754cfcccd7b47df8967e0367a544e0c22"])
 
     def test_missing_inputs(self):
         with self.assertRaises(host.UsageError):
