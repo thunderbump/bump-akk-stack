@@ -27,6 +27,7 @@ from pathlib import Path
 
 import checks
 import fixture as F
+import launcher as L
 import observer as obs
 import wire as W
 from checks import CheckFailed, require
@@ -40,22 +41,42 @@ def utc() -> str:
 
 
 class Child:
-    def __init__(self, name: str, argv: list[str], log: Path):
+    """One owned process. With ``stdout_log`` its stdout and stderr go to separate files."""
+
+    def __init__(self, name: str, argv: list[str], log: Path, stdout_log: Path | None = None):
         self.name = name
         self.log = log
+        self.stdout_log = stdout_log
         self.handle = log.open("xb", buffering=0)
+        self.out_handle = stdout_log.open("xb", buffering=0) if stdout_log else None
         self.started = time.monotonic()
         self.process = subprocess.Popen(
-            argv, stdout=self.handle, stderr=subprocess.STDOUT, start_new_session=True
+            argv, stdout=self.out_handle or self.handle,
+            stderr=self.handle if self.out_handle else subprocess.STDOUT, start_new_session=True
         )
         self.exit = None
         self.signal_sent = None
+
+    def stdout(self, limit: int | None = None) -> str:
+        if not self.stdout_log:
+            return ""
+        with self.stdout_log.open("rb") as handle:
+            data = handle.read(limit + 1 if limit else -1)
+        if limit and len(data) > limit:
+            raise CheckFailed(f"{self.name} stdout exceeds {limit} bytes; the launcher contract allows three records")
+        return data.decode("utf-8", "replace")
 
     def alive(self) -> bool:
         return self.process.poll() is None
 
     def text(self) -> str:
-        return self.log.read_bytes().decode("utf-8", "replace")
+        """All output: stderr log plus stdout. Clients before 1097f46 log on stdout."""
+        err = self.log.read_bytes().decode("utf-8", "replace")
+        if not self.stdout_log:
+            return err  # one merged stream: never alter its partial last line
+        if err and not err.endswith("\n"):
+            err += "\n"
+        return err + self.stdout()
 
     def stop(self, timeout: float) -> dict:
         was_live = self.alive()
@@ -80,6 +101,8 @@ class Child:
         except PermissionError:
             group_absent = False
         self.handle.close()
+        if self.out_handle:
+            self.out_handle.close()
         return {
             "pid": self.process.pid,
             "exit": code,
@@ -206,6 +229,7 @@ class Journey:
         self.children: list[Child] = []
         self.wire_source = None
         self.evidence_mode = getattr(args, "evidence", "observer")
+        self.launcher_contract = getattr(args, "launcher_contract", "auto")
         self.secrets: list[str] = []
         self.api = None
         self.facts = {}
@@ -235,6 +259,8 @@ class Journey:
             for child in watch:
                 require(child.alive(), f"{child.name} exited (code {child.process.poll()}) while waiting: {message}")
                 require(child.log.stat().st_size < F.LOG_LIMIT_BYTES, f"{child.name} log over budget")
+                if child.stdout_log:
+                    require(child.stdout_log.stat().st_size < F.LOG_LIMIT_BYTES, f"{child.name} stdout over budget")
             value = predicate()
             if value:
                 return value
@@ -328,7 +354,10 @@ class Journey:
                 self.result["lease_keeper_stop_error"] = repr(error)
         if self.wire_source:
             try:
-                self.save_evidence("wire-final", self.wire_source.snapshot())
+                alive = self.client is not None and self.client.alive() if hasattr(self, "client") else False
+                snap = (self.wire_source.snapshot(refresh=alive) if isinstance(self.wire_source, W.ApiSource)
+                        else self.wire_source.snapshot())
+                self.save_evidence("wire-final", snap)
             except Exception as error:  # evidence only
                 self.result["wire_snapshot_error"] = repr(error)
             self.wire_source = None
@@ -372,7 +401,8 @@ class Journey:
         self.profile["login"]["world_port"] = endpoints.world
         self.profile_path.write_text(json.dumps(self.profile))
         self.profile_path.chmod(0o600)
-        client = Child(name, [self.client_bin, "--profile", str(self.profile_path)], self.logs / f"{name}.log")
+        client = Child(name, [self.client_bin, "--profile", str(self.profile_path)], self.logs / f"{name}.log",
+                       stdout_log=self.logs / f"{name}.stdout.log")
         self.children.append(client)
         return client
 
@@ -389,7 +419,39 @@ class Journey:
         require(state["zone"]["id"] == F.ZONE_ID and state["zone"]["name"] == F.ZONE_NAME, f"zone {state['zone']}")
         require(state["geometry"]["digest"] == self.geometry_digest, f"geometry {state['geometry']['digest']}")
         require(state["geometry"]["region"]["status"] == "ready", "client region data not ready")
+        self.check_ready_line(client)
         return state
+
+    def contract_required(self) -> bool:
+        return self.launcher_contract == "required"
+
+    def check_ready_line(self, client: Child) -> None:
+        """EQOXIDE_READY must agree with the state poll (contract clients only)."""
+        def line():
+            parsed = L.parse(client.stdout(F.STDOUT_LIMIT) if self.contract_required() else client.stdout()[:F.STDOUT_LIMIT])
+            return parsed if parsed["ready"] is not None else None
+        if self.contract_required():
+            parsed = self.wait(line, F.READY_LINE_TIMEOUT, "EQOXIDE_READY on client stdout", watch=[client])
+        else:
+            parsed = L.parse(client.stdout()[:F.STDOUT_LIMIT])
+        fence = self.api.fence or {}
+        problems = L.ready_problems(parsed, api_port=API_PORT, session=fence.get("session"),
+                                    zone_epoch=fence.get("zone_epoch"))
+        self.result.setdefault("launcher", {})[client.name + "_ready"] = {
+            "ready": parsed["ready"], "api_port": parsed["api_port"], "problems": problems}
+        if self.contract_required():
+            require(not problems, f"{client.name} launcher readiness: {problems}")
+
+    def check_exit_line(self, client: Child, code: int, *, status: str, command_id=None, reason=None,
+                        observed=None, check_reason=False, check_observed=False, extra=()) -> None:
+        parsed = L.parse(client.stdout(F.STDOUT_LIMIT) if self.contract_required() else client.stdout()[:F.STDOUT_LIMIT])
+        problems = L.exit_problems(parsed, code, status=status, command_id=command_id, reason=reason,
+                                   observed=observed, check_reason=check_reason,
+                                   check_observed=check_observed) + list(extra(parsed) if extra else [])
+        self.result.setdefault("launcher", {})[client.name + "_exit"] = {
+            "exit": parsed["exit"], "code": code, "problems": problems}
+        if self.contract_required():
+            require(not problems, f"{client.name} launcher exit: {problems}")
 
     def entry_stages(self, server: Child, evidence: dict) -> str:
         # Client Ready can precede the server's final entry line by a tick.
@@ -477,7 +539,7 @@ class Journey:
         if self.evidence_mode == "client-api":
             self.wire_source = self.client_trace
 
-    def auto_attack_rows(self, start: float, end: float) -> dict:
+    def auto_attack_rows(self, start: float, end: float, *, trace: bool = True) -> dict:
         """Client OP_AutoAttack packets between two host-monotonic moments, per source.
 
         observer: reliable packets seen on the wire, first copy per sequence.
@@ -496,6 +558,8 @@ class Journey:
                     if start <= r["monotonic"] <= end:
                         rows.append({"on": r["on"], "sequence": r["sequence"], "t": r["monotonic"]})
             out["observer"] = rows
+        if not trace:
+            return out
         rows = []
         for r in self.client_trace.outbound("OP_AUTO_ATTACK"):
             if r.get("n") is not None and self.api_window[0] <= r["n"] <= self.api_window[1]:
@@ -971,9 +1035,9 @@ class Journey:
         attacks = self.auto_attack_rows(self.rearm_mark[0], end)
         ev["auto_attack_from_rearm_to_resumed_damage"] = attacks
         checks.auto_attack_window(attacks, died_at=self.died_seen_at, rearm_command=F.REARM_COMMAND)
-        self.api.command("journey-attack-off-respawn", {"kind": "attack_off"})
-        self.wait(lambda: [l for l in self.trace(self.server).gameplay("attack_off") if l.index > hit.index],
-                  F.TARGET_TIMEOUT, "server attack_off after the resumed hit", watch=[self.server, self.client])
+        # Attack stays on: `camp` then checks that camping with attack on sends
+        # exactly one OP_AutoAttack 0.
+        self.attack_held_into_camp = True
 
     def m_camp(self, ev):
         camp_at = time.monotonic()
@@ -984,14 +1048,58 @@ class Journey:
             ev["session1_trace_rows_before_camp"] = len(self.wire_source.raw)
         # Final session-1 combat count in both modes: a late duplicate reply fails here.
         checks.combat_replies_match(self.wire_source.rows, self.trace(self.server).gameplay("melee_hit"))
+        attack_on = getattr(self, "attack_held_into_camp", False)
+        if attack_on:
+            # A settled renewal so the lease cannot lapse before the camp, then
+            # confirm the client still holds attack on.
+            with self.lease_keeper.lock:
+                self.lease_keeper.renew("journey-attack-hold-camp")
+            require(self.api.state()["self"]["attack_on"], "client attack not on at camp")
+        trace_cursor = None
+        if attack_on:  # older clients (d034b7e) have no packet trace endpoint
+            self.client_trace.refresh()
+            trace_cursor = self.client_trace.after
+        camp_at = time.monotonic()
         self.api.command("journey-camp-1", {"kind": "camp"})
-        try:
-            code = self.client.process.wait(timeout=F.CAMP_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            raise CheckFailed(f"client did not exit within {F.CAMP_TIMEOUT}s of camp")
+        trace_rows = None
+        trace_last_read = None
+        code = None
+        deadline = camp_at + F.CAMP_TIMEOUT
+        # Read the client's camp-time OP_AutoAttack throughout the camp: its
+        # packet history dies with the process, so keep refreshing until exit.
+        while True:
+            if attack_on:
+                try:
+                    self.client_trace.refresh()
+                    trace_rows = [{"on": r["first_byte"], "n": r["n"], "wire_seq": r.get("wire_seq"),
+                                   "command_id": r.get("command_id")}
+                                  for r in self.client_trace.outbound("OP_AUTO_ATTACK") if r["n"] > trace_cursor]
+                    trace_last_read = time.monotonic()
+                except OSError:
+                    pass  # the client is logging out
+            code = self.client.process.poll()
+            if code is not None:
+                break
+            if time.monotonic() > deadline:
+                raise CheckFailed(f"client did not exit within {F.CAMP_TIMEOUT}s of camp")
+            time.sleep(F.CAMP_TRACE_POLL)
+        exit_at = time.monotonic()
         self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
-        ev["client_exit"] = {"exit": code, "seconds": round(time.monotonic() - camp_at, 3), "signal_sent": None}
+        ev["client_exit"] = {"exit": code, "seconds": round(exit_at - camp_at, 3), "signal_sent": None}
         require(code == 0, f"client exited {code} after camp")
+        self.check_exit_line(self.client, code, status="camped", command_id="journey-camp-1",
+                             observed="camp_timer_completed_logout_sent", check_reason=True)
+        ev["attack_on_at_camp"] = attack_on
+        if attack_on:
+            require(trace_rows is not None, "client trace was never read during the camp")
+            ev["client_trace_last_read_before_exit_s"] = round(exit_at - trace_last_read, 3)
+            sources = {"client_trace": trace_rows}
+            if self.evidence_mode == "observer":
+                time.sleep(F.OBSERVER_SETTLE)  # let the capture thread drain what was queued at exit
+                require(self.wire_source.error is None, f"observer error during camp: {self.wire_source.error}")
+                sources["observer"] = self.auto_attack_rows(camp_at, time.monotonic(), trace=False)["observer"]
+            ev["auto_attack_during_camp"] = sources
+            checks.camp_attack_off(sources, command_id="journey-camp-1")
         require(self.server.alive(), "server exited during camp")
         trace = self.wait(lambda: (t := self.trace(self.server)).persistence("save") and t, 2.0,
                           "server save line", watch=[self.server])
@@ -1054,6 +1162,62 @@ class Journey:
         require(state["self"]["position"] == [x, y, z - F.CLIENT_FEET_OFFSET],
                 f"client feet {state['self']['position']}")
         require((self.state_dir / F.POSE_FILE).read_bytes() == self.pose_raw, "pose file changed after reload")
+        # Fast logout for a disposable fixture: SIGTERM -> exit 0, signal_logout.
+        # Read the session-2 trace first: it is gone once the client exits.
+        try:
+            self.client_trace.refresh()
+        except (OSError, obs.ObserverError) as error:
+            ev["trace_refresh_before_sigterm_error"] = repr(error)
+        before_sigterm = len(self.trace(self.server).lines)
+        self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
+        ev["client2_sigterm_exit"] = self.client.exit
+        require(self.client.exit["signal_sent"] == "SIGTERM", f"client2 needed {self.client.exit['signal_sent']}")
+        self.check_exit_line(self.client, self.client.exit["exit"], status="signal_logout",
+                             observed="logout_sent", check_reason=True)
+        if self.contract_required():
+            require(self.client.exit["exit"] == 0, f"client2 SIGTERM exit {self.client.exit['exit']}")
+            # The server saw the logout the client says it sent.
+            logout = self.wait(lambda: [l for l in self.trace(self.server).gameplay("logout_without_camp")
+                                        if l.index >= before_sigterm and l.attempt == ev["attempt"]], F.TARGET_TIMEOUT,
+                               "server logout_without_camp after SIGTERM", watch=[self.server])
+            ev["server_logout"] = [l.raw for l in logout]
+
+    def m_login_failure(self, ev):
+        """A wrong password ends the client with exit 4, `login_failed` (launcher contract)."""
+        require(self.contract_required(), "the login-failure variant needs a launcher-contract client (1097f46+)")
+        good = self.profile["login"]["password"]
+        self.profile["login"]["password"] = "wrong" + secrets.token_hex(12)
+        self.secrets.append(self.profile["login"]["password"])
+        try:
+            client = self.start_client("client-badlogin", self.endpoints)
+        finally:
+            self.profile["login"]["password"] = good
+        try:
+            code = client.process.wait(timeout=F.LOGIN_FAILURE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise CheckFailed(f"client still running {F.LOGIN_FAILURE_TIMEOUT}s after a wrong password")
+        client.exit = client.stop(F.CHILD_STOP_TIMEOUT)
+        ev["client_exit"] = client.exit
+        def sequence(parsed):
+            out = []
+            if parsed["api_port"] != API_PORT:
+                out.append(f"API_PORT {parsed['api_port']} != {API_PORT}")
+            if parsed["ready"] is not None:
+                out.append(f"EQOXIDE_READY printed before login_failed: {parsed['ready']}")
+            if parsed["lines"] != 2:
+                out.append(f"expected exactly API_PORT then EQOXIDE_EXIT, got {parsed['lines']} lines")
+            return out
+
+        self.check_exit_line(client, code, status="login_failed", check_reason=True, check_observed=True,
+                             extra=sequence)
+        require(code == L.EXIT_CODES["login_failed"], f"exit {code}, expected 4")
+        trace = self.trace(self.server)
+        rejected = trace.of("entry", stage="credentials", outcome="rejected")
+        ev["server"] = [l.raw for l in trace.entry()]
+        require(len(rejected) == 1 and rejected[0].detail == "bad_credentials",
+                f"server credential rejection {[l.raw for l in rejected]}")
+        later = [l.raw for l in trace.entry() if l.index > rejected[0].index and l.attempt == rejected[0].attempt]
+        require(not later, f"entry continued after the rejection: {later}")
 
 
 def main(argv=None) -> int:
@@ -1064,6 +1228,7 @@ def main(argv=None) -> int:
     parser.add_argument("--maps", required=True)
     parser.add_argument("--variant", choices=sorted(F.VARIANTS), default="routine")
     parser.add_argument("--evidence", choices=("observer", "client-api"), default="observer")
+    parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
     args = parser.parse_args(argv)
     os.umask(0o077)
 

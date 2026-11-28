@@ -30,26 +30,24 @@ Maps must match the pinned fixture hashes in `fixture.py` unless
 
 ### Clients
 
-Routine runs use headless EQOxide `74394d3754cfcccd7b47df8967e0367a544e0c22`,
-binary SHA-256 `61a029a44de603a59d6b64c0094420a461f8ea999d76c4cc09a5ea279599c639`.
-From Stack 6d04423 (the resume assertion), the kill-and-respawn variant
-needs this client or later, because there a lease renewal while attack is on
-sends nothing and needs no target. Also run
-the older client `d034b7eafae6a0c9cbd4461da6a09a847d61ba4a` (binary
+Routine runs use headless EQOxide `1097f4689e4889c59fba7a1244d962c353406b31`,
+binary SHA-256 `ae3b5fbb3abadee6b87f174c05636713ec2641ca3b40a4c1df26aab06554e5fd`.
+This client implements the launcher contract below
+(`launcher_contract: true`). From Stack 6d04423, the kill-and-respawn
+variant needs 74394d3 or later, because there a lease renewal while attack
+is on sends nothing and needs no target. Also run the older client
+`d034b7eafae6a0c9cbd4461da6a09a847d61ba4a` (binary
 `6271c614d1668d2966f68867e2cdab50df6b94f4c8339a37c1750c564c460505`) with the
 routine journey when a server change touches wire or transport.
 `fixture.VALIDATION_CLIENTS` lists both. It also lists the previous routine
-client `64492b63f8fb7f6f2f33c835b7211328d79957ff` (binary
-`af425c5748312f9d67a0a3c0fa94f04f2031f8d73383f1dfbb5ba7af72b65aa9`) and the
-historical `9623e8a451b8794ec56649271b738eddb5ca1c20` (binary
-`b8d56995fe2843bea1ccb6687e31f0b15783e393b47ba3cbe066fcda381a6c8b`) and
-`fea4596cd14e9b61883e58966ad7d26150715914` (binary
-`de96afb5d6458fe9c0601cccb02b2d2430891ec98203943da5d68ec2fd14be50`), so that
-older results still name their role. `identity.client.validation_pin` in
-`result.json` names the matching role, or is null for any other client. Any
-client still runs. The routine journey keeps the 200 ms move. In the
-stop-timing probes, a longer move with client fea4596 stopped past the
-fixture's accepted strip at X −934.1 (the strip is X −934 to −924).
+client `74394d3754cfcccd7b47df8967e0367a544e0c22` (binary
+`61a029a44de603a59d6b64c0094420a461f8ea999d76c4cc09a5ea279599c639`) and the
+historical 64492b6, 9623e8a and fea4596, so that older results still name
+their role. `identity.client.validation_pin` in `result.json` names the
+matching role, or is null for any other client. Any client still runs. The
+routine journey keeps the 200 ms move. In the stop-timing probes, a longer
+move with client fea4596 stopped past the fixture's accepted strip at
+X −934.1 (the strip is X −934 to −924).
 
 At every pin move, run the routine journey and the kill-and-respawn variant
 with `--census` for both the previous and the new routine client, and compare
@@ -57,43 +55,52 @@ the `transport-census.json` files. Do not take a "no wire change" claim on
 trust. The census compares ACK, keepalive and session datagrams by count only;
 it records opcode, first payload byte and length for every client packet.
 
-Census record at the 74394d3 pin (2026-11-28), against Rust b395aee, with
-`run --census` from Stack 270bb2e. The differences found, all listed:
+Census record at the 1097f46 pin (2026-11-28), against Rust b395aee, with
+`run --census` from this harness (Stack ece5691). The comparison covers the
+normal journeys only, not loss paths such as link silence:
 
-* **Reliable packets: one difference, in kill-and-respawn only.** 64492b6
-  sent an `OP_AutoAttack` (`0x109d`, first byte 1, 4 bytes) on every attack
-  lease renewal, nine per run. 74394d3 sends none. Its `OP_AutoAttack`
-  sequence is: on at the first attack, off after the routine hit, on at the
-  re-arm, and off at lease expiry after the death. That is exactly one on
-  per off-to-on transition. The routine journey's reliable sequence is
-  identical (20 packets). Every other reliable packet in both variants is
-  identical in order, opcode, first payload byte and length. There is no
-  duplicate on, and neither session sends `OP_AutoAttack` during zone entry.
-* **Routine: a one-sample difference at the stop.** 74394d3 sent 26
-  outbound `OP_ClientUpdate`, where 64492b6 sent 27. The server logged one
-  sample (`moved` and `stopped`, sequence 0) against two, sent 12 reliable
-  packets against 13, and the client sent 20 ACKs against 21. Kill-and-respawn
-  matched here: 43 vs 43 updates and 23 vs 23 server packets.
-* **ACK counts follow the reliable differences.** Client ACKs were 20 vs 21
-  in routine. Server-to-client ACKs were 24 vs 33 in kill-and-respawn, from
-  the nine removed renewals. Client keepalive and session counts are equal,
-  and there are no server retransmissions.
-* All unreliable traffic is 46-byte `OP_ClientUpdate`. The census records
-  opcode and length only for unreliable packets, not their first byte.
+* **Identical in every client packet field and every datagram count.**
+  Reliable packets are identical in order, opcode, first payload byte and
+  length (20 routine, 24 kill-and-respawn). Unreliable packets are identical
+  in order, opcode, first payload byte and length (26 and 43 46-byte
+  `OP_ClientUpdate`). For `OP_ClientUpdate` the first byte is the low byte
+  of the client's own update sequence, which ran 0, 1, 2, … in both. Every
+  datagram count matched, and there were no server retransmissions. Capture
+  timestamps and zone ports differ per run, as always.
+* **Kill-and-respawn: the stop position differed.** The server's `moved` and
+  `stopped` lines were at X −931.25 (1097f46) against −931.875 (74394d3),
+  with no count change. This is the move-to-rest variation described below.
+  The routine pair's server lines matched.
+* `OP_AutoAttack` in kill-and-respawn, which now camps with attack on: on,
+  off (routine hit), on (re-arm), and off at the camp, tagged
+  `journey-camp-1`, in both clients.
+* Runs: `20261128T223927Z-55b434` (1097f46 routine), `…224006Z-7594d4`
+  (74394d3 routine), `…224044Z-2c7f09` (1097f46 kill-respawn) and
+  `…224145Z-22a205` (74394d3 kill-respawn).
+* An earlier pair on the previous harness (Stack 1f7e7e2: `…222001Z-502a74`,
+  `…222040Z-cce9a5`, `…222118Z-5cb1d7` and `…222216Z-738c4f`) had identical
+  reliable sequences. Its routine runs differed by one sample at the stop:
+  27 vs 26 updates, 13 vs 12 server packets, 21 vs 20 client ACKs, and stop
+  X −931.875 vs −931.25. That is the move-to-rest variation described
+  below.
+
+Census record at the 74394d3 pin, against 64492b6. The only reliable
+difference: 64492b6 sent an `OP_AutoAttack` (first byte 1, 4 bytes) on
+every attack-lease renewal, nine per kill run, and 74394d3 sends none. That
+leaves exactly one on per off-to-on transition. The routine journey showed a
+one-sample stop difference (26 vs 27 updates, 12 vs 13 server packets, 20 vs
+21 client ACKs). Server-to-client ACKs were 24 vs 33 in kill-and-respawn.
+Runs: `20261128T213720Z-df7e89`, `…213759Z-f32fe1`, `…213837Z-28f39b` and
+`…213937Z-5ed491`.
 
 The routine one-sample difference matches the move-to-rest variation the
 client's own send `reason` (bump-eqoxide PR 8) shows with 74394d3. Across 18
 74394d3 runs the move command produced `[moving, rest]` 9 times (two or
 three server samples) and `[rest]` alone 9 times (one sample logged `moved`
-and `stopped`). Examples: `20261128T214219Z-796b96` and
-`…214257Z-1078ac` (`[rest]`), and `…214335Z-376516` and
-`…220230Z-74f412` (`[moving, rest]`). No reason data exists for 64492b6,
-which predates PR 8. Camp with attack on is not exercised by either
-journey.
-
-Census runs: `20261128T213720Z-df7e89` (74394d3 routine),
-`…213759Z-f32fe1` (64492b6 routine), `…213837Z-28f39b` (74394d3
-kill-respawn) and `…213937Z-5ed491` (64492b6 kill-respawn).
+and `stopped`). Examples: `20261128T214219Z-796b96` and `…214257Z-1078ac`
+(`[rest]`), and `…214335Z-376516` and `…220230Z-74f412`
+(`[moving, rest]`). Camp with attack on is asserted by the kill-and-respawn
+variant from this pin on.
 
 Earlier pin censuses:
 
@@ -179,13 +186,13 @@ checkpointed in `progress.json` fails instead.
 | `stop` | After `stop`, the server reports exactly one `stopped`, within 8 s. All samples move strictly west on unchanged Y/Z, with sequences moving forward, and the stop equals the **final** accepted sample. Each sample has one ACKed `0x7dfc` reply with the same position. A rest sample at a new position (server PR 14) logs `moved` then `stopped` with one sequence and one reply, and counts as one sample.  As an observation only, `stop.evidence.move_to_rest_reasons` records `{sequence, reason}` for each outbound update tagged with the move command (bump-eqoxide PR 8). The reasons are `[moving, rest]` or `[rest]` alone. An update the client leaves untagged is not listed. |
 | `target` | The rat is selected from the roster by name. The server's `targeted` line matches its entity, incarnation, spawn and NPC type. The `0x58e2` reply is ACKed, and the client log shows the target applied. |
 | `hit` | Exactly one attributed `melee_hit` occurs with 1–3 damage from 11 HP, followed by `attack_off`. The `0x6f15` and `0x37b1` replies match the trace and are ACKed. The client logs the hit. |
-| `camp` | The client exits 0 on its own within 60 s. The server logs `camp_started`, `camp_completed` and one `save outcome=ok`. The save line, the pose file and the stop pose agree. |
+| `camp` | The client exits 0 on its own within 60 s. The server logs `camp_started`, `camp_completed` and one `save outcome=ok`. The save line, the pose file and the stop pose agree. With a launcher-contract client, `EQOXIDE_EXIT` must be the last stdout line, with status `camped`, `command_id` `journey-camp-1`, and exit code 0. |
 | `restart` | `server1` stops on TERM. A new process on the same state directory reports `load outcome=ok` with the saved pose. |
-| `relog` | A fresh client reaches Ready. All entry stages pass again. The ACKed self spawn has the saved pose and heading. The client reports its feet at Z − 3.125. The pose file is unchanged. |
+| `relog` | A fresh client reaches Ready. All entry stages pass again. The ACKed self spawn has the saved pose and heading. The client reports its feet at Z − 3.125. The pose file is unchanged. The journey then sends SIGTERM. With a launcher-contract client this must exit 0 with `EQOXIDE_EXIT` status `signal_logout`. |
 
 The older client d034b7e reports its resting position only at a 1300 ms
 keepalive, and its first stationary packet about 1300 ms after that. The
-clients fea4596, 9623e8a, 64492b6 and 74394d3 send a rest update on the first step at rest. The stop
+clients fea4596, 9623e8a, 64492b6, 74394d3 and 1097f46 send a rest update on the first step at rest. The stop
 check therefore waits for the server's `stopped` line and compares against the
 last sample. It passes whether the stop arrives before the stop command, as a
 client that reports rest itself may do, or after it. `stop.evidence` records
@@ -202,6 +209,52 @@ stages. A new server line therefore needs a matching parser change. Any
 `entry ... stage=gameplay outcome=rejected` line fails the milestone during
 which it appears, unless that milestone names the exact rejection it expects.
 A correct run logs none.
+
+## Launcher contract
+
+From bump-eqoxide 1097f46 (PR 11, docs/headless-player.md "Launch"), the
+client's stdout carries only three kinds of record, and its logs go to
+stderr:
+
+* `API_PORT=<port>` first;
+* `EQOXIDE_READY {"api_port","session","zone_epoch"}` once, at first Ready;
+* `EQOXIDE_EXIT {"status","reason","command_id","observed","clock_ms"}` last,
+  exactly once.
+
+The exit code follows the status (`launcher.EXIT_CODES`): 0 `camped` or
+`signal_logout`, 4 `login_failed`, and so on. The journey writes each
+client's stdout to `logs/clientN.stdout.log` and its stderr to
+`logs/clientN.log`. The client log text matches ("server forced target",
+"EQ: combat: … hits") read both files, so they work for clients that log on
+stdout and for those that log on stderr. `launcher.py` parses and checks the
+records.
+
+A pinned client whose `fixture.VALIDATION_CLIENTS` entry has
+`launcher_contract: true` must follow the contract. `result.json` records
+`launcher_contract: required`, and any violation fails the milestone:
+
+* a stdout line that is not a launcher record;
+* a missing or repeated record, or an `EQOXIDE_EXIT` that is not last;
+* a READY that disagrees with the state poll on session, zone epoch or API
+  port (the state poll stays as the cross-check);
+* an EXIT status that does not match the exit code.
+
+For any other client the mode is `auto`: the records are parsed and recorded
+under `launcher` in `output/guest-result.json`, and problems are reported but
+not enforced. `run --launcher-contract required` enforces the contract for an
+unpinned candidate. Expected EXIT records are:
+
+* camp: `camped`, `reason` null, `observed` `camp_timer_completed_logout_sent`;
+* SIGTERM after Ready: `signal_logout`, `reason` null, `observed`
+  `logout_sent`, corroborated by the server's `logout_without_camp`;
+* wrong password: `login_failed` with `reason` and `observed` null, preceded
+  only by `API_PORT` (no READY).
+
+`run --variant login-failure` starts the server, then a client whose
+password is wrong. A launcher-contract client must exit 4 with `EQOXIDE_EXIT`
+status `login_failed`, and the server must log exactly one
+`entry ... stage=credentials outcome=rejected bad_credentials`, with no later
+entry stage on that attempt.
 
 ## Wire evidence modes
 
@@ -252,7 +305,7 @@ unchanged and remains the default.
 | `kill` | After the routine hit's `attack_off`, the variant re-arms. It renews the attack lease 1.0, 2.0 and 3.0 s after each observed hit, clear of the next swing due at 3.5 s, until `npc_died`, within 60 s. Any refused renewal fails. Every `melee_hit`, including the routine first hit, is attributed to player→rat incarnation 1. HP falls from 11 to 0, each `hp_before` equals the previous `hp_after`, each hit does 1–3 damage, and only the last hit reaches 0. 4–11 hits are required in total. Each hit has one ACKed `0x6f15` and `0x37b1` matching the trace, and the last health is 0 %. The client logs every hit, in order, with the same damage. No swing is refused before the death. |
 | `death` | Exactly one `npc_died` occurs for the rat's entity, incarnation, spawn and NPC type on the active attempt, after the final hit. One ACKed `OP_DeleteSpawn` `0x7280` names the rat, no `OP_NewSpawn` has arrived yet, and the client's ready, untruncated roster drops the rat's entry. |
 | `no_swing_after_death` | For 4.5 s after the death was first seen (one 3.5 s swing interval plus margin), the client still reports `attack_on` after the full interval, and the server logs no `attack_armed`, `melee_hit` or `melee_refused`, including in the final snapshot. As an observation only, the variant also sends a `target` for the dead ID and records the client's answer and final receipt. Headless refuses it locally. If the client reports it as sent, the server must log exactly `rejected unpublished_target opcode=0x075d`: the kill removed the peer's binding, so the ID resolves to nothing. No `targeted` line may follow the death. |
-| `respawn` | Exactly one `zone outcome=npc_respawned` occurs for the same entity, spawn and NPC type with a higher incarnation. One ACKed `OP_NewSpawn` `0x6097` arrives for that entity, an NPC named `a_large_rat` at 100 % HP, 5–20 s after the delete on the wire. The roster regains the rat, and re-targeting yields `targeted ... incarnation=<new>` with an ACKed `0x58e2` echo that the client applies. No swing or target is logged between the death and that re-target. **Swings then resume with no new attack-on.** The client still reports `attack_on` at the re-target. Within 4.5 s the server logs a `melee_hit` from the player on the new incarnation, from 11 HP, with ACKed damage and health replies that match. No `attack_armed`, `melee_refused` or `attack_off` comes in between. From the re-arm to that resumed `OP_Damage`, there is exactly one client `OP_AutoAttack 1` and no `OP_AutoAttack 0`. That one packet must be the re-arm, sent before the death, with `command_id` `journey-attack-k1`, and its reliable sequence must be the same in both sources. Any row whose on/off byte cannot be read fails. Every lease renewal must settle to `applied_local` with `lease_extended` evidence extending `journey-attack-k1`. The renewals are serialized with the variant's own commands, and the last one is made just before the re-target. This is checked on the wire by the observer (observer mode) and in the client's own packet trace (both modes). Then the variant sends `attack_off`. |
+| `respawn` | Exactly one `zone outcome=npc_respawned` occurs for the same entity, spawn and NPC type with a higher incarnation. One ACKed `OP_NewSpawn` `0x6097` arrives for that entity, an NPC named `a_large_rat` at 100 % HP, 5–20 s after the delete on the wire. The roster regains the rat, and re-targeting yields `targeted ... incarnation=<new>` with an ACKed `0x58e2` echo that the client applies. No swing or target is logged between the death and that re-target. **Swings then resume with no new attack-on.** The client still reports `attack_on` at the re-target. Within 4.5 s the server logs a `melee_hit` from the player on the new incarnation, from 11 HP, with ACKed damage and health replies that match. No `attack_armed`, `melee_refused` or `attack_off` comes in between. From the re-arm to that resumed `OP_Damage`, there is exactly one client `OP_AutoAttack 1` and no `OP_AutoAttack 0`. That one packet must be the re-arm, sent before the death, with `command_id` `journey-attack-k1`, and its reliable sequence must be the same in both sources. Any row whose on/off byte cannot be read fails. Every lease renewal must settle to `applied_local` with `lease_extended` evidence extending `journey-attack-k1`. The renewals are serialized with the variant's own commands, and the last one is made just before the re-target. This is checked on the wire by the observer (observer mode) and in the client's own packet trace (both modes). Attack stays on into `camp`. Only observer mode covers the whole camp. The client trace dies with the client, so in client-api mode the check covers the camp up to the last trace read before exit, at most about 0.1 s earlier, and records that gap as `client_trace_last_read_before_exit_s`. Before the camp command the variant makes one settled renewal and confirms `attack_on`. Camping with attack on must then send exactly one `OP_AutoAttack 0` and no `OP_AutoAttack 1`, checked by the observer and by the client trace (read during the camp, while the client is still running), with the same reliable sequence in both. |
 
 Server facts at bump-eqemu-rust `75e8ffdf8393be1e6a38697c4798e13d7818073c`:
 
