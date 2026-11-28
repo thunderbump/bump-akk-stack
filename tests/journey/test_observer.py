@@ -316,7 +316,7 @@ class LiveObserverTests(unittest.TestCase):
             return
         result = observer.self_check(CHARACTER)
         self.assertEqual(result["status"], "PASS")
-        self.assertEqual(len(result["observation"]["rows"]), 9)
+        self.assertEqual(len(result["observation"]["rows"]), 10)
         self.assertEqual([pair["reply"]["sequence"] for pair in result["correlations"]], list(range(5, 13)))
         self.assertEqual([pair["ack"]["ACK"] for pair in result["correlations"]], [12] * 8)
 

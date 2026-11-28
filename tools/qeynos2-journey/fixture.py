@@ -124,6 +124,8 @@ STALE_TARGET_WAIT = 2.0
 FAST_RESPAWN = 10.0  # src/rof2/content.rs:166
 RESPAWN_MARGIN = 1.0  # the dead-ID probe must finish this long before it
 HOLD_RENEW = 2.0  # lease renewal interval after the kill (lease 5 s, respawn 10 s)
+RECEIPT_SETTLE = 2.0  # wait for a renewal receipt to become terminal
+REARM_COMMAND = "journey-attack-k1"  # the attack that turns attack on again in `kill`
 RESUME_TIMEOUT = 4.5  # re-target to resumed swing: the timer is already past due
 
 # Waits (seconds).

@@ -128,26 +128,58 @@ class Api:
 
 
 class LeaseKeeper(threading.Thread):
-    """Renews the client's attack lease every F.HOLD_RENEW seconds until stopped."""
+    """Renews the client's attack lease every F.HOLD_RENEW seconds until stopped.
+
+    Each renewal is settled before the next command: the keeper polls the
+    receipt until it is terminal and requires `applied_local` with
+    `lease_extended` evidence extending the re-arm. Commands from the main
+    thread take `lock` too, so two commands are never pending at once (the
+    client journal answers 409 busy otherwise). Any failure is kept in
+    `error` and ends the keeper.
+    """
 
     def __init__(self, journey):
         super().__init__(daemon=True)
         self.journey = journey
         self.halt = threading.Event()
+        self.lock = threading.Lock()
         self.answers = []
+        self.error = None
+
+    def renew(self, name: str) -> dict:
+        """One settled renewal (caller holds `lock`). Raises CheckFailed on any problem."""
+        j = self.journey
+        answer = j.try_command(name, {"kind": "attack", "lease_ms": F.KILL_LEASE_MS})
+        record = {"id": name, "t": round(time.monotonic() - j.died_seen_at, 3), **answer}
+        self.answers.append(record)
+        require(answer["accepted_by_client"], f"lease renewal {name} refused at admission: {answer}")
+        deadline = time.monotonic() + F.RECEIPT_SETTLE
+        while True:
+            receipt = j.api.receipt(name)
+            if receipt.get("terminal") or time.monotonic() > deadline:
+                break
+            time.sleep(0.02)
+        record["final_receipt"] = receipt
+        problem = checks.renewal_ok(receipt, F.REARM_COMMAND)
+        require(problem is None, f"lease renewal {name}: {problem}")
+        return record
 
     def run(self):
-        while not self.halt.is_set():
-            n = len(self.answers) + 1
-            answer = self.journey.try_command(f"journey-attack-hold-{n}",
-                                              {"kind": "attack", "lease_ms": F.KILL_LEASE_MS})
-            self.answers.append({"n": n, "t": round(time.monotonic() - self.journey.died_seen_at, 3), **answer})
-            self.halt.wait(F.HOLD_RENEW)
+        try:
+            while not self.halt.is_set():
+                with self.lock:
+                    if self.halt.is_set():
+                        break
+                    self.renew(f"journey-attack-hold-{len(self.answers) + 1}")
+                self.halt.wait(F.HOLD_RENEW)
+        except BaseException as error:  # surfaced by the main thread
+            self.error = f"{type(error).__name__}: {error}"
 
     def stop(self):
         self.halt.set()
         if self.is_alive():
-            self.join(timeout=5)
+            self.join(timeout=F.RECEIPT_SETTLE + 5)
+        require(not self.is_alive(), "lease keeper did not stop")
 
 
 class Journey:
@@ -452,7 +484,7 @@ class Journey:
 
         observer: reliable packets seen on the wire, first copy per sequence.
         client_trace: the client's own outbound send records, windowed by the
-        client clock offset measured from this guest's API calls.
+        trace's delivery index `n` (no clock is shared with the guest).
         """
         out = {}
         if self.evidence_mode == "observer":
@@ -461,12 +493,13 @@ class Journey:
                 if r.get("opcode") == "0x109d" and r["direction"] == "client_to_server" and r["sequence"] not in seen:
                     seen.add(r["sequence"])
                     if start <= r["monotonic"] <= end:
-                        rows.append({"on": r["on"], "sequence": r["sequence"], "t": round(r["monotonic"], 3)})
+                        rows.append({"on": r["on"], "sequence": r["sequence"], "t": r["monotonic"]})
             out["observer"] = rows
         rows = []
         for r in self.client_trace.outbound("OP_AUTO_ATTACK"):
             if r.get("n") is not None and self.api_window[0] <= r["n"] <= self.api_window[1]:
-                rows.append({"on": r["first_byte"], "n": r["n"], "at_ms": r["at_ms"], "command_id": r.get("command_id")})
+                rows.append({"on": r["first_byte"], "n": r["n"], "at_ms": r["at_ms"], "wire_seq": r.get("wire_seq"),
+                             "command_id": r.get("command_id")})
         out["client_trace"] = rows
         return out
 
@@ -528,8 +561,9 @@ class Journey:
         try:
             updates = [r for r in self.client_trace.outbound("OP_CLIENT_UPDATE")
                        if r.get("command_id") == "journey-move-1"]
-            ev["move_to_rest_reasons"] = [(r["fields"].get("sequence"), r["fields"].get("reason")) for r in updates]
-        except (OSError, obs.ObserverError) as error:
+            ev["move_to_rest_reasons"] = [{"sequence": (r.get("fields") or {}).get("sequence"),
+                                           "reason": (r.get("fields") or {}).get("reason")} for r in updates]
+        except Exception as error:  # an observation never fails the milestone
             ev["move_to_rest_reasons_error"] = repr(error)
         moves, stop = checks.ordered_movement(lines, self.attempt, F.SEED_XYZ)
         self.stop_line = stop
@@ -648,7 +682,7 @@ class Journey:
         deadline = attack_at + F.KILL_TIMEOUT
 
         def renew():
-            answer = self.try_command(f"journey-attack-k{len(renewals) + 1}",
+            answer = self.try_command(F.REARM_COMMAND if not renewals else f"journey-attack-k{len(renewals) + 1}",
                                       {"kind": "attack", "lease_ms": F.KILL_LEASE_MS})
             renewals.append({"t": round(time.monotonic() - attack_at, 3), **answer})
             if not answer["accepted_by_client"]:
@@ -794,7 +828,9 @@ class Journey:
             return
         self.allowed_rejections.add(expected)
         try:
-            answer = self.try_command("journey-target-stale", {"kind": "target", "entity_id": self.rat})
+            require(self.lease_keeper.error is None, f"lease keeper failed: {self.lease_keeper.error}")
+            with self.lease_keeper.lock:
+                answer = self.try_command("journey-target-stale", {"kind": "target", "entity_id": self.rat})
             time.sleep(F.STALE_TARGET_WAIT)
             if answer["accepted_by_client"]:
                 answer["final_receipt"] = self.api.receipt("journey-target-stale")
@@ -848,6 +884,12 @@ class Journey:
                                        if self.evidence_mode == "client-api" else "observer capture time")
         self.wait(lambda: self.live_rat(self.api.state()), F.ROSTER_TIMEOUT, "client roster regains the rat")
         before = len([l for l in self.client.text().splitlines() if f"server forced target to spawn {rat}" in l])
+        # Stop the keeper (surfacing any failure), then one settled renewal so the
+        # lease covers the re-target and the resumed swing, then the target.
+        self.lease_keeper.stop()
+        require(self.lease_keeper.error is None, f"lease keeper failed: {self.lease_keeper.error}")
+        with self.lease_keeper.lock:
+            self.lease_keeper.renew("journey-attack-hold-final")
         attack_on_at_retarget = self.api.state()["self"]["attack_on"]
         self.api.command("journey-target-respawned", {"kind": "target", "entity_id": rat})
         targeted = self.wait(lambda: [l for l in self.trace(self.server).gameplay("targeted")
@@ -890,19 +932,18 @@ class Journey:
                    and l.kind == "gameplay" and l.outcome in ("attack_armed", "melee_refused", "attack_off")]
         require(not between, f"server lines between the re-target and the resumed hit: {between}")
 
-        def effects(rows):
-            d = [r for r in checks.unique_replies(rows, "0x6f15") if checks.forward(after_spawn, r["sequence"])]
-            h = [r for r in checks.unique_replies(rows, "0x37b1") if checks.forward(after_spawn, r["sequence"])]
+        echo_seq = echo[0]["reply"]["sequence"]
+
+        def effects(rows):  # only replies after the ACKed re-target echo
+            d = [r for r in checks.unique_replies(rows, "0x6f15") if checks.forward(echo_seq, r["sequence"])]
+            h = [r for r in checks.unique_replies(rows, "0x37b1") if checks.forward(echo_seq, r["sequence"])]
             return d + h if d and h else None
 
         proof = self.wire(effects, "resumed damage and health replies ACKed")
         checks.melee_wire([hit], proof, player=self.player, rat=rat, max_hp=F.RAT_MAX_HP)
         resumed_damage = [p["reply"] for p in proof if p["reply"]["opcode"] == "0x6f15"][0]
-        # Stop holding attack; then read both sources for the whole span.
-        self.lease_keeper.stop()
         ev["lease_renewals_after_kill"] = self.lease_keeper.answers
-        require(self.lease_keeper.answers and all(a["accepted_by_client"] for a in self.lease_keeper.answers),
-                f"a lease renewal after the kill was refused: {self.lease_keeper.answers}")
+        require(len(self.lease_keeper.answers) >= 2, "no lease renewals were made after the kill")
         self.client_trace.refresh()
         api_damage = [r for r in self.client_trace.raw if r.get("dir") == "in" and r.get("opcode_name") == "OP_DAMAGE"
                       and r.get("wire_seq") == resumed_damage["sequence"]]
@@ -911,12 +952,7 @@ class Journey:
         end = resumed_damage["monotonic"] if self.evidence_mode == "observer" else time.monotonic()
         attacks = self.auto_attack_rows(self.rearm_mark[0], end)
         ev["auto_attack_from_rearm_to_resumed_damage"] = attacks
-        for source, rows in attacks.items():
-            ons = [r for r in rows if r["on"] == 1]
-            offs = [r for r in rows if r["on"] == 0]
-            require(len(ons) == 1, f"{source}: {len(ons)} OP_AutoAttack 1 between the re-arm and the resumed "
-                                   f"damage (expected exactly the re-arm): {rows}")
-            require(not offs, f"{source}: OP_AutoAttack 0 while attack was held: {offs}")
+        checks.auto_attack_window(attacks, died_at=self.died_seen_at, rearm_command=F.REARM_COMMAND)
         self.api.command("journey-attack-off-respawn", {"kind": "attack_off"})
         self.wait(lambda: [l for l in self.trace(self.server).gameplay("attack_off") if l.index > hit.index],
                   F.TARGET_TIMEOUT, "server attack_off after the resumed hit", watch=[self.server, self.client])
