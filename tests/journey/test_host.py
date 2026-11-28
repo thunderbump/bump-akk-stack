@@ -58,7 +58,9 @@ class Inputs(unittest.TestCase):
         roles = {v["role"] for v in F.VALIDATION_CLIENTS.values()}
         self.assertEqual(roles, {"routine", "older_client_check", "previous_routine", "historical"})
         self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v["role"] == "routine"],
-                         ["74394d3754cfcccd7b47df8967e0367a544e0c22"])
+                         ["1097f4689e4889c59fba7a1244d962c353406b31"])
+        contract = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("launcher_contract")]
+        self.assertEqual(contract, ["1097f4689e4889c59fba7a1244d962c353406b31"])
 
     def test_missing_inputs(self):
         with self.assertRaises(host.UsageError):
@@ -255,6 +257,12 @@ class RunVerdict(unittest.TestCase):
         self.assertTrue(result["census"])
         self.assertIn("/journey/census.py", FakeContainer.last_argv)
         self.assertNotIn("/journey/guest.py", FakeContainer.last_argv)
+
+    def test_unpinned_client_runs_launcher_contract_auto(self):
+        code, result = self.run_with(guest=guest_result())
+        self.assertEqual(result["launcher_contract"], "auto")
+        i = FakeContainer.last_argv.index("--launcher-contract")
+        self.assertEqual(FakeContainer.last_argv[i + 1], "auto")
 
     def test_census_refused_in_client_api_mode(self):
         code = quiet(host.main, self.argv + ["--census", "--evidence", "client-api"])

@@ -226,6 +226,24 @@ def auto_attack_window(sources: dict, *, died_at: float, rearm_command: str) -> 
         require(len(set(rearm.values())) == 1, f"sources disagree on the re-arm sequence: {rearm}")
 
 
+def camp_attack_off(sources: dict) -> None:
+    """Camping with attack on sends exactly one OP_AutoAttack 0 and no 1, per source.
+
+    Rows carry ``on`` (0/1, anything else fails) and a reliable ``sequence``
+    (observer) or ``wire_seq`` (client trace); both sources must agree on it.
+    """
+    seqs = {}
+    for source, rows in sources.items():
+        bad = [r for r in rows if r.get("on") not in (0, 1)]
+        require(not bad, f"{source}: undecodable OP_AutoAttack rows at camp {bad}")
+        offs = [r for r in rows if r["on"] == 0]
+        ons = [r for r in rows if r["on"] == 1]
+        require(len(offs) == 1 and not ons, f"{source}: camp with attack on sent {len(offs)} off / {len(ons)} on: {rows}")
+        seqs[source] = offs[0].get("sequence", offs[0].get("wire_seq"))
+    if len(seqs) > 1:
+        require(len(set(seqs.values())) == 1, f"sources disagree on the camp attack-off sequence: {seqs}")
+
+
 def renewal_ok(receipt: dict, extends: str) -> str | None:
     """Why a terminal lease-renewal receipt is not a clean `lease_extended`, or None."""
     if not receipt.get("terminal"):

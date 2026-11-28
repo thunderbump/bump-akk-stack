@@ -68,6 +68,7 @@ class Census(guest.Journey):
                     self.counts[(direction, kind)] += 1
                     if direction == "client_to_server" and kind == "app_unreliable" and len(data) >= 2:
                         self.client_unreliable.append({"t": at, "opcode": f"0x{int.from_bytes(data[0:2], 'little'):04x}",
+                                                       "first_payload_byte": data[2] if len(data) > 2 else None,
                                                        "payload_bytes": len(data) - 2})
                     if direction == "client_to_server" and kind == "packet" and len(data) >= 6:
                         self.client_reliable.append({"t": at, "sequence": int.from_bytes(data[2:4], "big"),

@@ -28,7 +28,7 @@ sys.path.insert(0, str(HERE))
 import fixture as F  # noqa: E402
 
 REPO = HERE.parent.parent
-HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "census.py", "wire.py")
+HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "census.py", "wire.py", "launcher.py")
 DEFAULT_STATE_ROOT = Path.home() / ".local/state/eqemu-rust-journey"
 DEFAULT_IMAGE = "sha256:630e294d6568c1b5f253f2967c5704b52ee3d0e5f73db0ba2ab01de77e71e873"
 RESULT_SCHEMA = "qeynos2-journey-result/v1"
@@ -456,6 +456,9 @@ def command_run(args) -> int:
             state["run_dir"] = run_dir
             result["artifacts"] = {"dir": str(run_dir)}
             result["identity"] = stage_inputs(args, run_dir)
+            pin = result["identity"]["client"].get("validation_pin") or {}
+            # A pinned client that implements the launcher contract must follow it.
+            result["launcher_contract"] = "required" if pin.get("launcher_contract") else "auto"
             if result["harness"].get("dirty"):
                 result["harness"]["warning"] = "harness files differ from the recorded commit"
             pre["inputs"] = {"name": "inputs", "status": "pass", "seconds": round(time.monotonic() - at, 3)}
@@ -480,7 +483,8 @@ def command_run(args) -> int:
                             (out, "/output", False),
                         ], ["python3", "-B", "-s", "-E", "/journey/census.py" if args.census else "/journey/guest.py", "--output", "/output",
                             "--server", "/inputs/server", "--client", "/inputs/client", "--maps", "/inputs/maps",
-                            "--variant", args.variant, "--evidence", args.evidence])
+                            "--variant", args.variant, "--evidence", args.evidence,
+                            "--launcher-contract", result["launcher_contract"]])
                         result["environment"] = {"daemon": daemon.record, "container_argv": container.argv}
                         pre["environment"] = {"name": "environment", "status": "pass",
                                               "seconds": round(time.monotonic() - at, 3)}
