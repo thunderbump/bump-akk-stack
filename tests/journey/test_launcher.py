@@ -34,6 +34,32 @@ class Parse(unittest.TestCase):
         for name, text in cases.items():
             self.assertTrue(L.parse(text)["problems"], name)
 
+    def test_strict_types_and_json(self):
+        bad = [
+            'EQOXIDE_READY {"api_port":18766.0,"session":"8-1","zone_epoch":1}',
+            'EQOXIDE_READY {"api_port":18766,"session":"8-1","zone_epoch":true}',
+            'EQOXIDE_READY {"api_port":18766,"session":"","zone_epoch":1}',
+            'EQOXIDE_READY {"api_port":18766,"api_port":18767,"session":"8-1","zone_epoch":1}',
+            'EQOXIDE_EXIT {"status":"camped","reason":null,"command_id":null,"observed":null,"clock_ms":NaN}',
+            'EQOXIDE_EXIT {"status":["camped"],"reason":null,"command_id":null,"observed":null,"clock_ms":1}',
+            'EQOXIDE_EXIT {"status":"vanished","reason":null,"command_id":null,"observed":null,"clock_ms":1}',
+            'EQOXIDE_EXIT {"status":"camped","reason":3,"command_id":null,"observed":null,"clock_ms":1}',
+        ]
+        for line in bad:
+            parsed = L.parse("API_PORT=18766\n" + line + "\n")
+            self.assertTrue(parsed["problems"], line)
+            self.assertIsNone(parsed["exit"] if "EXIT" in line else parsed["ready"], line)
+
+    def test_reason_and_observed(self):
+        parsed = L.parse("API_PORT=18766\n" + READY + "\n" + CAMPED + "\n")
+        self.assertEqual(L.exit_problems(parsed, 0, status="camped", observed="camp_timer_completed_logout_sent",
+                                         check_reason=True), [])
+        self.assertTrue(L.exit_problems(parsed, 0, status="camped", observed="logout_sent"))
+        self.assertTrue(L.exit_problems(parsed, 0, status="camped", reason="camp"))
+        zone = L.parse('API_PORT=18766\nEQOXIDE_EXIT {"status":"login_failed","reason":"zone_entry",'
+                       '"command_id":null,"observed":null,"clock_ms":900}\n')
+        self.assertTrue(L.exit_problems(zone, 4, status="login_failed", check_reason=True))
+
     def test_exit_code_must_match_status(self):
         parsed = L.parse("API_PORT=18766\n" + READY + "\n" + CAMPED + "\n")
         self.assertTrue(L.exit_problems(parsed, 4, status="camped"))
@@ -68,6 +94,13 @@ class CampAttackOff(unittest.TestCase):
                     {"observer": [{"on": 0, "sequence": 30}], "client_trace": [{"on": 0, "wire_seq": 29}]}):
             with self.assertRaises(checks.CheckFailed, msg=bad):
                 checks.camp_attack_off(bad)
+
+    def test_off_must_come_from_the_camp_command(self):
+        expiry = {"client_trace": [{"on": 0, "wire_seq": 30, "n": 70, "command_id": None}]}
+        with self.assertRaises(checks.CheckFailed):
+            checks.camp_attack_off(expiry, command_id="journey-camp-1")
+        checks.camp_attack_off({"client_trace": [{"on": 0, "wire_seq": 30, "n": 70, "command_id": "journey-camp-1"}]},
+                               command_id="journey-camp-1")
 
 
 if __name__ == "__main__":

@@ -135,8 +135,8 @@ RECEIPT_SETTLE = 2.0  # wait for a renewal receipt to become terminal
 REARM_COMMAND = "journey-attack-k1"  # the attack that turns attack on again in `kill`
 RESUME_TIMEOUT = 4.5  # re-target to resumed swing: the timer is already past due
 READY_LINE_TIMEOUT = 2.0  # EQOXIDE_READY after the state poll reports Ready
-CAMP_OFF_TIMEOUT = 3.0  # client OP_AutoAttack 0 after camp with attack on
-CAMP_OFF_QUIET = 0.5
+CAMP_TRACE_POLL = 0.5  # client-trace refresh interval during the camp
+OBSERVER_SETTLE = 0.5  # observer drain after the client exits
 LOGIN_FAILURE_TIMEOUT = 30.0
 
 # Waits (seconds).

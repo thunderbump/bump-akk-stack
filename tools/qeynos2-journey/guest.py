@@ -65,7 +65,10 @@ class Child:
 
     def text(self) -> str:
         """All output: stderr log plus stdout. Clients before 1097f46 log on stdout."""
-        return self.log.read_bytes().decode("utf-8", "replace") + self.stdout()
+        err = self.log.read_bytes().decode("utf-8", "replace")
+        if err and not err.endswith("\n"):
+            err += "\n"
+        return err + self.stdout()
 
     def stop(self, timeout: float) -> dict:
         was_live = self.alive()
@@ -248,6 +251,8 @@ class Journey:
             for child in watch:
                 require(child.alive(), f"{child.name} exited (code {child.process.poll()}) while waiting: {message}")
                 require(child.log.stat().st_size < F.LOG_LIMIT_BYTES, f"{child.name} log over budget")
+                if child.stdout_log:
+                    require(child.stdout_log.stat().st_size < F.LOG_LIMIT_BYTES, f"{child.name} stdout over budget")
             value = predicate()
             if value:
                 return value
@@ -341,7 +346,10 @@ class Journey:
                 self.result["lease_keeper_stop_error"] = repr(error)
         if self.wire_source:
             try:
-                self.save_evidence("wire-final", self.wire_source.snapshot())
+                alive = self.client is not None and self.client.alive() if hasattr(self, "client") else False
+                snap = (self.wire_source.snapshot(refresh=alive) if isinstance(self.wire_source, W.ApiSource)
+                        else self.wire_source.snapshot())
+                self.save_evidence("wire-final", snap)
             except Exception as error:  # evidence only
                 self.result["wire_snapshot_error"] = repr(error)
             self.wire_source = None
@@ -426,9 +434,12 @@ class Journey:
         if self.contract_required():
             require(not problems, f"{client.name} launcher readiness: {problems}")
 
-    def check_exit_line(self, client: Child, code: int, *, status: str, command_id=None) -> None:
+    def check_exit_line(self, client: Child, code: int, *, status: str, command_id=None, reason=None,
+                        observed=None, check_reason=False, check_observed=False, extra=()) -> None:
         parsed = L.parse(client.stdout())
-        problems = L.exit_problems(parsed, code, status=status, command_id=command_id)
+        problems = L.exit_problems(parsed, code, status=status, command_id=command_id, reason=reason,
+                                   observed=observed, check_reason=check_reason,
+                                   check_observed=check_observed) + list(extra(parsed) if extra else [])
         self.result.setdefault("launcher", {})[client.name + "_exit"] = {
             "exit": parsed["exit"], "code": code, "problems": problems}
         if self.contract_required():
@@ -1041,34 +1052,44 @@ class Journey:
         camp_at = time.monotonic()
         self.api.command("journey-camp-1", {"kind": "camp"})
         trace_rows = None
-        if attack_on:
-            # The client's packet history dies with it: read its camp-time
-            # OP_AutoAttack while the ~30 s camp is still running.
-            def off_sent():
-                rows = [r for r in self.client_trace.outbound("OP_AUTO_ATTACK") if r["n"] > trace_cursor]
-                return rows if any(r["first_byte"] == 0 for r in rows) else None
-            self.wait(off_sent, F.CAMP_OFF_TIMEOUT, "client OP_AutoAttack 0 after camp with attack on",
-                      watch=[self.server, self.client])
-            time.sleep(F.CAMP_OFF_QUIET)
-            trace_rows = [{"on": r["first_byte"], "n": r["n"], "wire_seq": r.get("wire_seq"),
-                           "command_id": r.get("command_id")}
-                          for r in self.client_trace.outbound("OP_AUTO_ATTACK") if r["n"] > trace_cursor]
-        try:
-            code = self.client.process.wait(timeout=F.CAMP_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            raise CheckFailed(f"client did not exit within {F.CAMP_TIMEOUT}s of camp")
+        trace_last_read = None
+        code = None
+        deadline = camp_at + F.CAMP_TIMEOUT
+        # Read the client's camp-time OP_AutoAttack throughout the camp: its
+        # packet history dies with the process, so keep refreshing until exit.
+        while True:
+            if attack_on:
+                try:
+                    self.client_trace.refresh()
+                    trace_rows = [{"on": r["first_byte"], "n": r["n"], "wire_seq": r.get("wire_seq"),
+                                   "command_id": r.get("command_id")}
+                                  for r in self.client_trace.outbound("OP_AUTO_ATTACK") if r["n"] > trace_cursor]
+                    trace_last_read = time.monotonic()
+                except OSError:
+                    pass  # the client is logging out
+            code = self.client.process.poll()
+            if code is not None:
+                break
+            if time.monotonic() > deadline:
+                raise CheckFailed(f"client did not exit within {F.CAMP_TIMEOUT}s of camp")
+            time.sleep(F.CAMP_TRACE_POLL)
         exit_at = time.monotonic()
         self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
         ev["client_exit"] = {"exit": code, "seconds": round(exit_at - camp_at, 3), "signal_sent": None}
         require(code == 0, f"client exited {code} after camp")
-        self.check_exit_line(self.client, code, status="camped", command_id="journey-camp-1")
+        self.check_exit_line(self.client, code, status="camped", command_id="journey-camp-1",
+                             observed="camp_timer_completed_logout_sent", check_reason=True)
         ev["attack_on_at_camp"] = attack_on
         if attack_on:
+            require(trace_rows is not None, "client trace was never read during the camp")
+            ev["client_trace_last_read_before_exit_s"] = round(exit_at - trace_last_read, 3)
             sources = {"client_trace": trace_rows}
             if self.evidence_mode == "observer":
-                sources["observer"] = self.auto_attack_rows(camp_at, exit_at, trace=False)["observer"]
+                time.sleep(F.OBSERVER_SETTLE)  # let the capture thread drain what was queued at exit
+                require(self.wire_source.error is None, f"observer error during camp: {self.wire_source.error}")
+                sources["observer"] = self.auto_attack_rows(camp_at, time.monotonic(), trace=False)["observer"]
             ev["auto_attack_during_camp"] = sources
-            checks.camp_attack_off(sources)
+            checks.camp_attack_off(sources, command_id="journey-camp-1")
         require(self.server.alive(), "server exited during camp")
         trace = self.wait(lambda: (t := self.trace(self.server)).persistence("save") and t, 2.0,
                           "server save line", watch=[self.server])
@@ -1132,12 +1153,22 @@ class Journey:
                 f"client feet {state['self']['position']}")
         require((self.state_dir / F.POSE_FILE).read_bytes() == self.pose_raw, "pose file changed after reload")
         # Fast logout for a disposable fixture: SIGTERM -> exit 0, signal_logout.
+        # Read the session-2 trace first: it is gone once the client exits.
+        try:
+            self.client_trace.refresh()
+        except (OSError, obs.ObserverError) as error:
+            ev["trace_refresh_before_sigterm_error"] = repr(error)
         self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
         ev["client2_sigterm_exit"] = self.client.exit
         require(self.client.exit["signal_sent"] == "SIGTERM", f"client2 needed {self.client.exit['signal_sent']}")
-        self.check_exit_line(self.client, self.client.exit["exit"], status="signal_logout")
+        self.check_exit_line(self.client, self.client.exit["exit"], status="signal_logout",
+                             observed="logout_sent", check_reason=True)
         if self.contract_required():
             require(self.client.exit["exit"] == 0, f"client2 SIGTERM exit {self.client.exit['exit']}")
+            # The server saw the logout the client says it sent.
+            logout = self.wait(lambda: self.trace(self.server).gameplay("logout_without_camp"), F.TARGET_TIMEOUT,
+                               "server logout_without_camp after SIGTERM", watch=[self.server])
+            ev["server_logout"] = [l.raw for l in logout]
 
     def m_login_failure(self, ev):
         """A wrong password ends the client with exit 4, `login_failed` (launcher contract)."""
@@ -1155,7 +1186,18 @@ class Journey:
             raise CheckFailed(f"client still running {F.LOGIN_FAILURE_TIMEOUT}s after a wrong password")
         client.exit = client.stop(F.CHILD_STOP_TIMEOUT)
         ev["client_exit"] = client.exit
-        self.check_exit_line(client, code, status="login_failed")
+        def sequence(parsed):
+            out = []
+            if parsed["api_port"] != API_PORT:
+                out.append(f"API_PORT {parsed['api_port']} != {API_PORT}")
+            if parsed["ready"] is not None:
+                out.append(f"EQOXIDE_READY printed before login_failed: {parsed['ready']}")
+            if parsed["lines"] != 2:
+                out.append(f"expected exactly API_PORT then EQOXIDE_EXIT, got {parsed['lines']} lines")
+            return out
+
+        self.check_exit_line(client, code, status="login_failed", check_reason=True, check_observed=True,
+                             extra=sequence)
         require(code == L.EXIT_CODES["login_failed"], f"exit {code}, expected 4")
         trace = self.trace(self.server)
         rejected = trace.of("entry", stage="credentials", outcome="rejected")

@@ -226,7 +226,7 @@ def auto_attack_window(sources: dict, *, died_at: float, rearm_command: str) -> 
         require(len(set(rearm.values())) == 1, f"sources disagree on the re-arm sequence: {rearm}")
 
 
-def camp_attack_off(sources: dict) -> None:
+def camp_attack_off(sources: dict, *, command_id: str | None = None) -> None:
     """Camping with attack on sends exactly one OP_AutoAttack 0 and no 1, per source.
 
     Rows carry ``on`` (0/1, anything else fails) and a reliable ``sequence``
@@ -239,7 +239,11 @@ def camp_attack_off(sources: dict) -> None:
         offs = [r for r in rows if r["on"] == 0]
         ons = [r for r in rows if r["on"] == 1]
         require(len(offs) == 1 and not ons, f"{source}: camp with attack on sent {len(offs)} off / {len(ons)} on: {rows}")
-        seqs[source] = offs[0].get("sequence", offs[0].get("wire_seq"))
+        off = offs[0]
+        if "command_id" in off and command_id is not None:
+            require(off["command_id"] == command_id and off.get("wire_seq") is not None,
+                    f"{source}: the camp attack-off is not from {command_id}: {off}")
+        seqs[source] = off.get("sequence", off.get("wire_seq"))
     if len(seqs) > 1:
         require(len(set(seqs.values())) == 1, f"sources disagree on the camp attack-off sequence: {seqs}")
 

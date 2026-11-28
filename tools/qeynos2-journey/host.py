@@ -458,7 +458,8 @@ def command_run(args) -> int:
             result["identity"] = stage_inputs(args, run_dir)
             pin = result["identity"]["client"].get("validation_pin") or {}
             # A pinned client that implements the launcher contract must follow it.
-            result["launcher_contract"] = "required" if pin.get("launcher_contract") else "auto"
+            result["launcher_contract"] = ("required" if pin.get("launcher_contract") or args.launcher_contract == "required"
+                                           else "auto")
             if result["harness"].get("dirty"):
                 result["harness"]["warning"] = "harness files differ from the recorded commit"
             pre["inputs"] = {"name": "inputs", "status": "pass", "seconds": round(time.monotonic() - at, 3)}
@@ -699,6 +700,9 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--evidence", choices=("observer", "client-api"), default="observer",
                      help="wire evidence: the external raw-socket observer (default, independent) or the "
                           "client's packet API (client-reported; no known-traffic control)")
+    run.add_argument("--launcher-contract", choices=("auto", "required"), default="auto",
+                     help="require the headless launcher contract (EQOXIDE_READY/EXIT, exit codes) even for an "
+                          "unpinned candidate; pinned contract clients always require it")
     run.add_argument("--census", action="store_true",
                      help="also record a passive datagram census (output/evidence/transport-census.json)")
     run.add_argument("--variant", choices=sorted(F.VARIANTS), default="routine",

@@ -32,6 +32,37 @@ READY_KEYS = ("api_port", "session", "zone_epoch")
 EXIT_KEYS = ("status", "reason", "command_id", "observed", "clock_ms")
 
 
+def _uint(value, maximum=None) -> bool:
+    return type(value) is int and value >= 0 and (maximum is None or value <= maximum)
+
+
+def _opt_str(value) -> bool:
+    return value is None or isinstance(value, str)
+
+
+# Field types of the Rust records (crates/eqoxide-headless/src/process.rs at 1097f46):
+# Readiness {api_port: u16, session: &str, zone_epoch: u64};
+# Exit {status: Status, reason/observed: Option<&str>, command_id: Option<String>, clock_ms: u64}.
+READY_TYPES = {"api_port": lambda v: _uint(v, 65535) and v > 0, "session": lambda v: isinstance(v, str) and v != "",
+               "zone_epoch": _uint}
+EXIT_TYPES = {"status": lambda v: isinstance(v, str) and v in EXIT_CODES, "reason": _opt_str,
+              "command_id": _opt_str, "observed": _opt_str, "clock_ms": _uint}
+
+
+def _strict_json(body: str):
+    """JSON object with no duplicate keys and no NaN/Infinity constants."""
+    def pairs(items):
+        keys = [k for k, _ in items]
+        if len(keys) != len(set(keys)):
+            raise ValueError(f"duplicate keys {keys}")
+        return dict(items)
+
+    def constant(name):
+        raise ValueError(f"non-standard constant {name}")
+
+    return json.loads(body, object_pairs_hook=pairs, parse_constant=constant)
+
+
 def parse(stdout: str) -> dict:
     """Parse complete stdout lines. Returns records plus any contract problems."""
     lines = stdout.split("\n")
@@ -51,13 +82,18 @@ def parse(stdout: str) -> dict:
             out["problems"].append(f"non-launcher stdout line {i}: {line[:120]!r}")
             continue
         try:
-            record = json.loads(body)
-        except ValueError:
-            out["problems"].append(f"{kind} body is not JSON (line {i})")
+            record = _strict_json(body)
+        except ValueError as error:
+            out["problems"].append(f"{kind} body is not strict JSON (line {i}): {error}")
             continue
         keys = READY_KEYS if kind == "EQOXIDE_READY" else EXIT_KEYS
+        types = READY_TYPES if kind == "EQOXIDE_READY" else EXIT_TYPES
         if not isinstance(record, dict) or tuple(sorted(record)) != tuple(sorted(keys)):
             out["problems"].append(f"{kind} keys {sorted(record) if isinstance(record, dict) else record}")
+            continue
+        wrong = [k for k in keys if not types[k](record[k])]
+        if wrong:
+            out["problems"].append(f"{kind} field types {[(k, record[k]) for k in wrong]} (line {i})")
             continue
         if kind == "EQOXIDE_READY":
             if out["ready"] is not None or out["exit"] is not None:
@@ -85,8 +121,13 @@ def ready_problems(parsed: dict, *, api_port: int, session: str, zone_epoch) -> 
     return problems
 
 
-def exit_problems(parsed: dict, returncode: int, *, status: str, command_id=None) -> list[str]:
-    """Problems with a finished process's EXIT record and exit code."""
+def exit_problems(parsed: dict, returncode: int, *, status: str, command_id=None, reason=None,
+                  observed=None, check_reason: bool = False, check_observed: bool = False) -> list[str]:
+    """Problems with a finished process's EXIT record and exit code.
+
+    ``command_id``/``reason``/``observed`` are compared when given (or when the
+    matching ``check_*`` flag asks for an exact None).
+    """
     problems = list(parsed["problems"])
     record = parsed["exit"]
     if record is None:
@@ -98,4 +139,8 @@ def exit_problems(parsed: dict, returncode: int, *, status: str, command_id=None
                         f"(expected {EXIT_CODES.get(record['status'])})")
     if command_id is not None and record["command_id"] != command_id:
         problems.append(f"EQOXIDE_EXIT command_id {record['command_id']} != {command_id}")
+    if (reason is not None or check_reason) and record["reason"] != reason:
+        problems.append(f"EQOXIDE_EXIT reason {record['reason']} != {reason}")
+    if (observed is not None or check_observed) and record["observed"] != observed:
+        problems.append(f"EQOXIDE_EXIT observed {record['observed']} != {observed}")
     return problems
