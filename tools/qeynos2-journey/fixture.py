@@ -46,10 +46,12 @@ POSE_FILE = "clientab.pose"
 # Headless clients coordination has selected, by executable SHA-256. Recorded
 # in result.json as identity.client.validation_pin; never used as a gate.
 VALIDATION_CLIENTS = {
+    "a58dcdcdec6130e36b19192b745b337fd753ae02fb98eebc5f36e57b9ef9cb6b": {
+        "revision": "ab56712f65c455990b4d05d882da733a5347e584", "role": "routine", "launcher_contract": True},
     "ae3b5fbb3abadee6b87f174c05636713ec2641ca3b40a4c1df26aab06554e5fd": {
-        "revision": "1097f4689e4889c59fba7a1244d962c353406b31", "role": "routine", "launcher_contract": True},
+        "revision": "1097f4689e4889c59fba7a1244d962c353406b31", "role": "previous_routine", "launcher_contract": True},
     "61a029a44de603a59d6b64c0094420a461f8ea999d76c4cc09a5ea279599c639": {
-        "revision": "74394d3754cfcccd7b47df8967e0367a544e0c22", "role": "previous_routine"},
+        "revision": "74394d3754cfcccd7b47df8967e0367a544e0c22", "role": "historical"},
     "af425c5748312f9d67a0a3c0fa94f04f2031f8d73383f1dfbb5ba7af72b65aa9": {
         "revision": "64492b63f8fb7f6f2f33c835b7211328d79957ff", "role": "historical"},
     "b8d56995fe2843bea1ccb6687e31f0b15783e393b47ba3cbe066fcda381a6c8b": {
@@ -147,8 +149,8 @@ MOTION_EXPIRE_TIMEOUT = 2.0
 # The older client d034b7e sends its resting position only at a 1300 ms
 # keepalive and the first stationary packet about 1300 ms later, so the
 # server's stopped sample can lag the stop command by ~2.6 s. Clients fea4596,
-# 9623e8a, 64492b6, 74394d3 and 1097f46 (the verified revisions) send a rest
-# update on the first step at rest.
+# 9623e8a, 64492b6, 74394d3, 1097f46 and ab56712 (the verified revisions) send
+# a rest update on the first step at rest.
 STOP_TIMEOUT = 8.0
 STOP_QUIET = 0.5
 TARGET_TIMEOUT = 3.0
