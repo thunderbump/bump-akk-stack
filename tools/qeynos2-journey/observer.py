@@ -133,16 +133,20 @@ def decode_datagram(
     self spawns, malformed deletions and new spawns outside the NPC layout
     return None.
     """
-    if (dst_port == zone_port and len(udp_payload) == 10 and udp_payload[:2] == b"\x00\x09"
+    if (dst_port == zone_port and len(udp_payload) >= 6 and udp_payload[:2] == b"\x00\x09"
             and int.from_bytes(udp_payload[4:6], "little") == OPCODE_AUTO_ATTACK):
-        # The client's own reliable OP_AutoAttack: byte 0 of the 4-byte body is
-        # 1 for on, 0 for off (eqoxide action_loop.rs drain_combat).
+        # The client's own reliable OP_AutoAttack. The server accepts only the
+        # bodies 00000000 (off) and 01000000 (on) (bump-eqemu-rust b395aee
+        # src/rof2/front/zone.rs:240-244); any other length or body is kept
+        # with on=None so the journey fails on it instead of skipping it.
+        body = udp_payload[6:]
+        on = {b"\x00\x00\x00\x00": 0, b"\x01\x00\x00\x00": 1}.get(body)
         return {
             "direction": "client_to_server",
             "sequence": int.from_bytes(udp_payload[2:4], "big"),
             "opcode": "0x109d",
-            "on": udp_payload[6],
-            "payload_hex": udp_payload[6:].hex(),
+            "on": on,
+            "payload_hex": body.hex(),
         }
     if dst_port == zone_port and len(udp_payload) == 4 and udp_payload[:2] == b"\x00\x15":
         return {

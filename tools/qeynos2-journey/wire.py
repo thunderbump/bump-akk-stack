@@ -256,7 +256,11 @@ class ApiSource:
         for row in self.raw:
             if row.get("dir") == "out" and row.get("opcode_name") == opcode_name:
                 payload = self.payloads.get(row["n"]) or ""
-                out.append({**row, "first_byte": int(payload[:2], 16) if len(payload) >= 2 else None,
+                first = int(payload[:2], 16) if len(payload) >= 2 else None
+                if opcode_name == "OP_AUTO_ATTACK":
+                    # Only the server's accepted bodies count as on/off.
+                    first = {"00000000": 0, "01000000": 1}.get(payload)
+                out.append({**row, "first_byte": first, "payload_hex_len": len(payload) // 2,
                             "evidence": "client_reported"})
         return out
 

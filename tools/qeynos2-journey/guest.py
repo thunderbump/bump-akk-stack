@@ -153,12 +153,7 @@ class LeaseKeeper(threading.Thread):
         record = {"id": name, "t": round(time.monotonic() - j.died_seen_at, 3), **answer}
         self.answers.append(record)
         require(answer["accepted_by_client"], f"lease renewal {name} refused at admission: {answer}")
-        deadline = time.monotonic() + F.RECEIPT_SETTLE
-        while True:
-            receipt = j.api.receipt(name)
-            if receipt.get("terminal") or time.monotonic() > deadline:
-                break
-            time.sleep(0.02)
+        receipt = j.settle(name)
         record["final_receipt"] = receipt
         problem = checks.renewal_ok(receipt, F.REARM_COMMAND)
         require(problem is None, f"lease renewal {name}: {problem}")
@@ -327,7 +322,10 @@ class Journey:
     def cleanup(self):
         keeper = getattr(self, "lease_keeper", None)
         if keeper:
-            keeper.stop()
+            try:
+                keeper.stop()
+            except Exception as error:  # keep cleaning up; the failure is recorded
+                self.result["lease_keeper_stop_error"] = repr(error)
         if self.wire_source:
             try:
                 self.save_evidence("wire-final", self.wire_source.snapshot())
@@ -490,8 +488,11 @@ class Journey:
         if self.evidence_mode == "observer":
             seen, rows = set(), []
             for r in self.wire_source.rows:
-                if r.get("opcode") == "0x109d" and r["direction"] == "client_to_server" and r["sequence"] not in seen:
-                    seen.add(r["sequence"])
+                # Drop only byte-identical retransmissions; a different body under
+                # the same sequence is kept (and fails if undecodable).
+                key = (r.get("sequence"), r.get("payload_hex"))
+                if r.get("opcode") == "0x109d" and r["direction"] == "client_to_server" and key not in seen:
+                    seen.add(key)
                     if start <= r["monotonic"] <= end:
                         rows.append({"on": r["on"], "sequence": r["sequence"], "t": r["monotonic"]})
             out["observer"] = rows
@@ -671,6 +672,15 @@ class Journey:
                 pass
             return out
 
+    def settle(self, name: str) -> dict:
+        """Poll one command's receipt until it is terminal or F.RECEIPT_SETTLE passes."""
+        deadline = time.monotonic() + F.RECEIPT_SETTLE
+        while True:
+            receipt = self.api.receipt(name)
+            if receipt.get("terminal") or time.monotonic() > deadline:
+                return receipt
+            time.sleep(0.02)
+
     def live_rat(self, state: dict):
         return [e for e in state["nearby"]["entities"]
                 if e["id"] == self.rat and e["npc"] and not e["dead"]]
@@ -682,11 +692,16 @@ class Journey:
         deadline = attack_at + F.KILL_TIMEOUT
 
         def renew():
-            answer = self.try_command(F.REARM_COMMAND if not renewals else f"journey-attack-k{len(renewals) + 1}",
-                                      {"kind": "attack", "lease_ms": F.KILL_LEASE_MS})
-            renewals.append({"t": round(time.monotonic() - attack_at, 3), **answer})
+            name = F.REARM_COMMAND if not renewals else f"journey-attack-k{len(renewals) + 1}"
+            answer = self.try_command(name, {"kind": "attack", "lease_ms": F.KILL_LEASE_MS})
+            record = {"id": name, "t": round(time.monotonic() - attack_at, 3), **answer}
+            renewals.append(record)
             if not answer["accepted_by_client"]:
                 raise CheckFailed(f"client refused an attack command while the rat lived: {answer}")
+            if name != F.REARM_COMMAND:  # a renewal: it must settle as a lease extension
+                record["final_receipt"] = self.settle(name)
+                problem = checks.renewal_ok(record["final_receipt"], F.REARM_COMMAND)
+                require(problem is None, f"kill renewal {name}: {problem}")
 
         # Re-arm, then renew only at fixed offsets after each observed hit, so a
         # renewal never races the next due swing (repeat 3.5 s, melee.rs:10).
@@ -717,6 +732,7 @@ class Journey:
         ev["kill_seconds_after_rearm"] = round(time.monotonic() - attack_at, 3)
         ev["attack_renewals"] = len(renewals)
         ev["attack_renewals_refused"] = [r for r in renewals if not r["accepted_by_client"]]
+        ev["kill_renewal_receipts"] = [{"id": r["id"], "final": r.get("final_receipt")} for r in renewals]
         trace = self.trace(self.server)
         died = trace.gameplay("npc_died")[0]
         hits = trace.gameplay("melee_hit")
@@ -829,8 +845,10 @@ class Journey:
         self.allowed_rejections.add(expected)
         try:
             require(self.lease_keeper.error is None, f"lease keeper failed: {self.lease_keeper.error}")
-            with self.lease_keeper.lock:
+            with self.lease_keeper.lock:  # held until the probe settles: no second pending command
                 answer = self.try_command("journey-target-stale", {"kind": "target", "entity_id": self.rat})
+                if answer["accepted_by_client"]:
+                    answer["settled_receipt"] = self.settle("journey-target-stale")
             time.sleep(F.STALE_TARGET_WAIT)
             if answer["accepted_by_client"]:
                 answer["final_receipt"] = self.api.receipt("journey-target-stale")
@@ -943,7 +961,7 @@ class Journey:
         checks.melee_wire([hit], proof, player=self.player, rat=rat, max_hp=F.RAT_MAX_HP)
         resumed_damage = [p["reply"] for p in proof if p["reply"]["opcode"] == "0x6f15"][0]
         ev["lease_renewals_after_kill"] = self.lease_keeper.answers
-        require(len(self.lease_keeper.answers) >= 2, "no lease renewals were made after the kill")
+        require(len(self.lease_keeper.answers) >= 2, "the lease keeper made no renewal before the final one")
         self.client_trace.refresh()
         api_damage = [r for r in self.client_trace.raw if r.get("dir") == "in" and r.get("opcode_name") == "OP_DAMAGE"
                       and r.get("wire_seq") == resumed_damage["sequence"]]
