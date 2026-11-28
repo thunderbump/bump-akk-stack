@@ -30,8 +30,8 @@ Maps must match the pinned fixture hashes in `fixture.py` unless
 
 ### Clients
 
-Routine runs use headless EQOxide `1097f4689e4889c59fba7a1244d962c353406b31`,
-binary SHA-256 `ae3b5fbb3abadee6b87f174c05636713ec2641ca3b40a4c1df26aab06554e5fd`.
+Routine runs use headless EQOxide `ab56712f65c455990b4d05d882da733a5347e584`,
+binary SHA-256 `a58dcdcdec6130e36b19192b745b337fd753ae02fb98eebc5f36e57b9ef9cb6b`.
 This client implements the launcher contract below
 (`launcher_contract: true`). From Stack 6d04423, the kill-and-respawn
 variant needs 74394d3 or later, because there a lease renewal while attack
@@ -40,10 +40,10 @@ is on sends nothing and needs no target. Also run the older client
 `6271c614d1668d2966f68867e2cdab50df6b94f4c8339a37c1750c564c460505`) with the
 routine journey when a server change touches wire or transport.
 `fixture.VALIDATION_CLIENTS` lists both. It also lists the previous routine
-client `74394d3754cfcccd7b47df8967e0367a544e0c22` (binary
-`61a029a44de603a59d6b64c0094420a461f8ea999d76c4cc09a5ea279599c639`) and the
-historical 64492b6, 9623e8a and fea4596, so that older results still name
-their role. `identity.client.validation_pin` in `result.json` names the
+client `1097f4689e4889c59fba7a1244d962c353406b31` (binary
+`ae3b5fbb3abadee6b87f174c05636713ec2641ca3b40a4c1df26aab06554e5fd`, also a
+launcher-contract client) and the historical 74394d3, 64492b6, 9623e8a and
+fea4596, so that older results still name their role. `identity.client.validation_pin` in `result.json` names the
 matching role, or is null for any other client. Any client still runs. The
 routine journey keeps the 200 ms move. In the stop-timing probes, a longer
 move with client fea4596 stopped past the fixture's accepted strip at
@@ -54,6 +54,28 @@ with `--census` for both the previous and the new routine client, and compare
 the `transport-census.json` files. Do not take a "no wire change" claim on
 trust. The census compares ACK, keepalive and session datagrams by count only;
 it records opcode, first payload byte and length for every client packet.
+
+Census record at the ab56712 pin (2026-11-28), against Rust b395aee, with
+`run --census` from Stack b651d0f. The candidate was run with
+`--launcher-contract required` before its pin:
+
+* **Identical in every client packet field and every datagram count** to
+  1097f46, in both journeys. Reliable packets match in order, opcode, first
+  payload byte and length (20 and 24). Unreliable packets match in order,
+  opcode, first byte and length (27 and 42). There are no server
+  retransmissions. The login-failure variant passed with exit 4
+  (`20261128T231102Z-0dd006`).
+* **Finding, unchanged from 1097f46:** at camp with attack on, the one
+  `OP_AutoAttack 0` comes after `OP_Camp` (`0x28ec`) and
+  `OP_SpawnAppearance` (`0x0971`), not before. There is exactly one off.
+* After each session's `OP_Logout` (`0x4ac6`) the client sends nothing: no
+  reliable or unreliable datagram, and nothing between session 1's logout
+  and session 2's zone entry.
+* Lease-renewal receipts settled to `applied_local` in 1–20 ms. A target for
+  the dead ID settled to `refused` with reason `entity_not_received`.
+* Census runs: `20261128T231104Z-537364` (ab56712 routine),
+  `…231142Z-f0c550` (1097f46 routine), `…231220Z-bc7ef1` (ab56712
+  kill-respawn) and `…231319Z-fb6d90` (1097f46 kill-respawn).
 
 Census record at the 1097f46 pin (2026-11-28), against Rust b395aee, with
 `run --census` from this harness (Stack ece5691). The comparison covers the
@@ -192,7 +214,7 @@ checkpointed in `progress.json` fails instead.
 
 The older client d034b7e reports its resting position only at a 1300 ms
 keepalive, and its first stationary packet about 1300 ms after that. The
-clients fea4596, 9623e8a, 64492b6, 74394d3 and 1097f46 send a rest update on the first step at rest. The stop
+clients fea4596, 9623e8a, 64492b6, 74394d3, 1097f46 and ab56712 send a rest update on the first step at rest. The stop
 check therefore waits for the server's `stopped` line and compares against the
 last sample. It passes whether the stop arrives before the stop command, as a
 client that reports rest itself may do, or after it. `stop.evidence` records
