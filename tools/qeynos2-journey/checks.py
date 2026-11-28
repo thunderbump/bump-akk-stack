@@ -196,5 +196,47 @@ def combat_replies_match(rows: list[dict], hits) -> None:
             f"{len(damage)} damage / {len(health)} health replies for {len(hits)} hits at the final check")
 
 
+def auto_attack_window(sources: dict, *, died_at: float, rearm_command: str) -> None:
+    """Exactly one OP_AutoAttack 1 (the re-arm, before the death) and no 0, per source.
+
+    ``sources`` maps a source name to rows with ``on`` (0/1). Observer rows carry
+    ``sequence`` and host-monotonic ``t``. Client-trace rows carry ``command_id``,
+    ``wire_seq`` and ``n``. Any row whose on/off byte is not 0 or 1 fails. When
+    both sources are present, the re-arm must have the same reliable sequence in
+    both.
+    """
+    rearm = {}
+    for source, rows in sources.items():
+        bad = [r for r in rows if r.get("on") not in (0, 1)]
+        require(not bad, f"{source}: undecodable OP_AutoAttack rows {bad}")
+        ons = [r for r in rows if r["on"] == 1]
+        offs = [r for r in rows if r["on"] == 0]
+        require(len(ons) == 1, f"{source}: {len(ons)} OP_AutoAttack 1 between the re-arm and the resumed damage "
+                               f"(expected exactly the re-arm): {rows}")
+        require(not offs, f"{source}: OP_AutoAttack 0 while attack was held: {offs}")
+        on = ons[0]
+        if "t" in on:
+            require(on["t"] < died_at, f"{source}: the only OP_AutoAttack 1 is after the death: {on}")
+            rearm[source] = on["sequence"]
+        else:
+            require(on.get("command_id") == rearm_command,
+                    f"{source}: the only OP_AutoAttack 1 is not the re-arm {rearm_command}: {on}")
+            rearm[source] = on.get("wire_seq")
+    if len(rearm) > 1:
+        require(len(set(rearm.values())) == 1, f"sources disagree on the re-arm sequence: {rearm}")
+
+
+def renewal_ok(receipt: dict, extends: str) -> str | None:
+    """Why a terminal lease-renewal receipt is not a clean `lease_extended`, or None."""
+    if not receipt.get("terminal"):
+        return "not terminal"
+    if receipt.get("status") != "applied_local":
+        return f"status {receipt.get('status')} ({receipt.get('reason')})"
+    evidence = receipt.get("evidence") or {}
+    if evidence.get("kind") != "lease_extended" or evidence.get("extends") != extends:
+        return f"evidence {evidence}"
+    return None
+
+
 def hp_percent(hp: int, max_hp: int) -> int:
     return hp * 100 // max_hp

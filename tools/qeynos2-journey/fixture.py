@@ -107,9 +107,10 @@ def milestones(variant: str) -> tuple:
 # Kill-and-respawn timing. Swings repeat every 3.5 s (src/rof2/melee.rs:10);
 # fast respawn is 10 s (src/main.rs:22-29, src/rof2/content.rs:166). Lease
 # renewals go at fixed offsets after each observed hit, clear of the next due
-# swing; the last one leaves the client's attack-on active long enough to
-# observe that no swing follows the death (the server cancels it on a kill,
-# src/rof2/zone.rs:524-531).
+# swing. After the death a LeaseKeeper renews every HOLD_RENEW seconds so the
+# client's attack stays on through the respawn (renewals send nothing from
+# bump-eqoxide 74394d3); the server keeps auto-attack waiting with no target
+# (b395aee src/rof2/zone.rs:535) and resumes it on the re-target.
 KILL_HITS = (4, 11)  # 11 HP at 1-3 per hit, counting the routine first hit
 KILL_LEASE_MS = 5000
 RENEW_AFTER_HIT = (1.0, 2.0, 3.0)  # seconds after each observed hit; the next swing is due at 3.5
@@ -122,7 +123,10 @@ RESPAWN_DELAY_RANGE = (5.0, 20.0)  # delete-to-new-spawn wire gap accepted
 STALE_TARGET_WAIT = 2.0
 FAST_RESPAWN = 10.0  # src/rof2/content.rs:166
 RESPAWN_MARGIN = 1.0  # the dead-ID probe must finish this long before it
-RETARGET_OBSERVE = 1.5  # > 150 ms windup plus margin
+HOLD_RENEW = 2.0  # lease renewal interval after the kill (lease 5 s, respawn 10 s)
+RECEIPT_SETTLE = 2.0  # wait for a renewal receipt to become terminal
+REARM_COMMAND = "journey-attack-k1"  # the attack that turns attack on again in `kill`
+RESUME_TIMEOUT = 4.5  # re-target to resumed swing: the timer is already past due
 
 # Waits (seconds).
 SERVER_START_TIMEOUT = 10.0

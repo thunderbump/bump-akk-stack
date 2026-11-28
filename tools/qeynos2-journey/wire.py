@@ -245,6 +245,25 @@ class ApiSource:
     def correlate(self, selected: list[dict]) -> list[dict]:
         return api_correlate(selected)
 
+    def outbound(self, opcode_name: str) -> list[dict]:
+        """The client's own outbound rows of one opcode, with the first payload byte.
+
+        Client-reported send attempts (docs: "Outbound rows record send
+        attempts"); `first_byte` comes from the in-memory raw payload.
+        """
+        self.refresh()
+        out = []
+        for row in self.raw:
+            if row.get("dir") == "out" and row.get("opcode_name") == opcode_name:
+                payload = self.payloads.get(row["n"]) or ""
+                first = int(payload[:2], 16) if len(payload) >= 2 else None
+                if opcode_name == "OP_AUTO_ATTACK":
+                    # Only the server's accepted bodies count as on/off.
+                    first = {"00000000": 0, "01000000": 1}.get(payload)
+                out.append({**row, "first_byte": first, "payload_hex_len": len(payload) // 2,
+                            "evidence": "client_reported"})
+        return out
+
     def snapshot(self, refresh: bool = True) -> dict:
         refresh_error = None
         if refresh:

@@ -69,6 +69,13 @@ opcode, then the application payload:
 
   Position and heading use the same decoding as ``0x5089``.
 
+Client-to-server reliable ``OP_AutoAttack`` to ``zone_port``: UDP payload
+exactly 10 bytes, ``00 09``, big-endian u16 sequence, opcode ``0x109d``
+little-endian, 4-byte body whose first byte is 1 (on) or 0 (off)::
+
+    {"direction": "client_to_server", "sequence": int, "opcode": "0x109d",
+     "on": int, "payload_hex": str}
+
 Client-to-server packets to ``zone_port`` whose UDP payload is exactly 4 bytes
 starting with ``00 15`` (session ACK)::
 
@@ -86,6 +93,7 @@ import struct
 import threading
 import time
 
+OPCODE_AUTO_ATTACK = 0x109D  # client to server
 OPCODE_POSITION = 0x7DFC
 OPCODE_TARGET = 0x58E2
 OPCODE_DAMAGE = 0x6F15
@@ -125,6 +133,21 @@ def decode_datagram(
     self spawns, malformed deletions and new spawns outside the NPC layout
     return None.
     """
+    if (dst_port == zone_port and len(udp_payload) >= 6 and udp_payload[:2] == b"\x00\x09"
+            and int.from_bytes(udp_payload[4:6], "little") == OPCODE_AUTO_ATTACK):
+        # The client's own reliable OP_AutoAttack. The server accepts only the
+        # bodies 00000000 (off) and 01000000 (on) (bump-eqemu-rust b395aee
+        # src/rof2/front/zone.rs:240-244); any other length or body is kept
+        # with on=None so the journey fails on it instead of skipping it.
+        body = udp_payload[6:]
+        on = {b"\x00\x00\x00\x00": 0, b"\x01\x00\x00\x00": 1}.get(body)
+        return {
+            "direction": "client_to_server",
+            "sequence": int.from_bytes(udp_payload[2:4], "big"),
+            "opcode": "0x109d",
+            "on": on,
+            "payload_hex": body.hex(),
+        }
     if dst_port == zone_port and len(udp_payload) == 4 and udp_payload[:2] == b"\x00\x15":
         return {
             "direction": "client_to_server",
@@ -352,7 +375,7 @@ class Observer:
                 "selected_zone_port": self._zone_port,
                 "error": self._error,
                 "rows": deepcopy(self._rows),
-                "scope": "Selected zone reliable replies and peer session ACKs only",
+                "scope": "Selected zone reliable replies, peer session ACKs and client OP_AutoAttack only",
             }
 
 
@@ -372,7 +395,7 @@ def correlate(observation: dict) -> list[dict]:
         raise ObserverError(f"observer error: {observation['error']}")
 
     rows = observation["rows"]
-    acks = [row for row in rows if row["direction"] == "client_to_server"]
+    acks = [row for row in rows if row["direction"] == "client_to_server" and "ACK" in row]
     correlations = []
     for reply in rows:
         if reply["direction"] != "server_to_client":
@@ -485,6 +508,11 @@ def self_check(character: str) -> dict:
                 client.sendto(ack_payload, server_address)
                 if server.recvfrom(1024) != (ack_payload, client_address):
                     raise ObserverError("self-check server received an unexpected ACK")
+                # One known client OP_AutoAttack on (reliable sequence 3).
+                attack = b"\x00\x09" + (3).to_bytes(2, "big") + OPCODE_AUTO_ATTACK.to_bytes(2, "little") + bytes([1, 0, 0, 0])
+                client.sendto(attack, server_address)
+                if server.recvfrom(1024) != (attack, client_address):
+                    raise ObserverError("self-check server received an unexpected attack packet")
                 time.sleep(0.1)
             finally:
                 observation = observer.stop()
@@ -500,6 +528,9 @@ def self_check(character: str) -> dict:
             raise ObserverError(f"self-check decoded an unexpected reply for {expected_reply['sequence']}")
         if pair["ack"]["ACK"] != 12:
             raise ObserverError(f"self-check captured an unexpected ACK for {reply['sequence']}")
+    attacks = [r for r in observation["rows"] if r.get("opcode") == "0x109d"]
+    if [(r["direction"], r["sequence"], r["on"]) for r in attacks] != [("client_to_server", 3, 1)]:
+        raise ObserverError(f"self-check expected one client OP_AutoAttack on, got {attacks}")
     return {
         "status": "PASS",
         "scope": "Known loopback UDP traffic only",

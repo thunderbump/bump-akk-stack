@@ -271,6 +271,46 @@ class Kill(unittest.TestCase):
             self.chain(late.gameplay("melee_hit"), late.gameplay("npc_died")[0])
 
 
+class HeldAttack(unittest.TestCase):
+    """The kill-respawn resume assertion: one OP_AutoAttack 1 (the re-arm), no 0."""
+
+    def sources(self, observer_extra=(), trace_extra=()):
+        return {"observer": [{"on": 1, "sequence": 9, "t": 5.0}, *observer_extra],
+                "client_trace": [{"on": 1, "wire_seq": 9, "n": 25, "command_id": "journey-attack-k1"}, *trace_extra]}
+
+    def check(self, sources):
+        checks.auto_attack_window(sources, died_at=20.0, rearm_command="journey-attack-k1")
+
+    def test_clean(self):
+        self.check(self.sources())
+        self.check({"client_trace": self.sources()["client_trace"]})  # client-api mode
+
+    def test_failures(self):
+        cases = [
+            self.sources(observer_extra=[{"on": 1, "sequence": 14, "t": 31.0}]),  # new attack-on after the kill
+            self.sources(trace_extra=[{"on": 1, "wire_seq": 14, "n": 60, "command_id": "journey-target-respawned"}]),
+            self.sources(observer_extra=[{"on": 0, "sequence": 12, "t": 24.0}]),  # attack dropped while held
+            self.sources(trace_extra=[{"on": None, "wire_seq": 12, "n": 40, "command_id": None}]),  # undecodable
+            {"observer": [{"on": 1, "sequence": 9, "t": 25.0}]},  # only ON is after the death
+            {"client_trace": [{"on": 1, "wire_seq": 9, "n": 25, "command_id": "journey-attack-hold-3"}]},
+            {"observer": [{"on": 1, "sequence": 9, "t": 5.0}],
+             "client_trace": [{"on": 1, "wire_seq": 10, "n": 25, "command_id": "journey-attack-k1"}]},  # disagree
+            {"observer": [], "client_trace": self.sources()["client_trace"]},  # observer missed the re-arm
+        ]
+        for case in cases:
+            with self.assertRaises(checks.CheckFailed, msg=case):
+                self.check(case)
+
+    def test_renewal_receipts(self):
+        good = {"terminal": True, "status": "applied_local",
+                "evidence": {"kind": "lease_extended", "extends": "journey-attack-k1", "lease_ms": 5000}}
+        self.assertIsNone(checks.renewal_ok(good, "journey-attack-k1"))
+        for bad in ({**good, "terminal": False}, {**good, "status": "refused", "reason": "not_ready"},
+                    {**good, "evidence": {"kind": "attack_on"}},
+                    {**good, "evidence": {"kind": "lease_extended", "extends": None}}):
+            self.assertIsNotNone(checks.renewal_ok(bad, "journey-attack-k1"), bad)
+
+
 class Pose(unittest.TestCase):
     def test_round_trip(self):
         pose = checks.parse_pose(b"qeynos2-pose-v1 Clientab 2 -931.25 1194 3.125 1536\n")
