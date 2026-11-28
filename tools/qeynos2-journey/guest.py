@@ -18,6 +18,7 @@ import secrets
 import signal
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.error
@@ -124,6 +125,29 @@ class Api:
 
     def receipt(self, name: str) -> dict:
         return self.call("commands/" + name)
+
+
+class LeaseKeeper(threading.Thread):
+    """Renews the client's attack lease every F.HOLD_RENEW seconds until stopped."""
+
+    def __init__(self, journey):
+        super().__init__(daemon=True)
+        self.journey = journey
+        self.halt = threading.Event()
+        self.answers = []
+
+    def run(self):
+        while not self.halt.is_set():
+            n = len(self.answers) + 1
+            answer = self.journey.try_command(f"journey-attack-hold-{n}",
+                                              {"kind": "attack", "lease_ms": F.KILL_LEASE_MS})
+            self.answers.append({"n": n, "t": round(time.monotonic() - self.journey.died_seen_at, 3), **answer})
+            self.halt.wait(F.HOLD_RENEW)
+
+    def stop(self):
+        self.halt.set()
+        if self.is_alive():
+            self.join(timeout=5)
 
 
 class Journey:
@@ -269,6 +293,9 @@ class Journey:
         return self.result
 
     def cleanup(self):
+        keeper = getattr(self, "lease_keeper", None)
+        if keeper:
+            keeper.stop()
         if self.wire_source:
             try:
                 self.save_evidence("wire-final", self.wire_source.snapshot())
@@ -414,8 +441,34 @@ class Journey:
             require(self.wire_source.error is None, f"observer: {self.wire_source.error}")
 
     def start_client_evidence(self):
+        # The client's own packet trace: the wire source in client-api mode and a
+        # second, client-reported source in observer mode.
+        self.client_trace = W.ApiSource(self.api, F.CHARACTER)
         if self.evidence_mode == "client-api":
-            self.wire_source = W.ApiSource(self.api, F.CHARACTER)
+            self.wire_source = self.client_trace
+
+    def auto_attack_rows(self, start: float, end: float) -> dict:
+        """Client OP_AutoAttack packets between two host-monotonic moments, per source.
+
+        observer: reliable packets seen on the wire, first copy per sequence.
+        client_trace: the client's own outbound send records, windowed by the
+        client clock offset measured from this guest's API calls.
+        """
+        out = {}
+        if self.evidence_mode == "observer":
+            seen, rows = set(), []
+            for r in self.wire_source.rows:
+                if r.get("opcode") == "0x109d" and r["direction"] == "client_to_server" and r["sequence"] not in seen:
+                    seen.add(r["sequence"])
+                    if start <= r["monotonic"] <= end:
+                        rows.append({"on": r["on"], "sequence": r["sequence"], "t": round(r["monotonic"], 3)})
+            out["observer"] = rows
+        rows = []
+        for r in self.client_trace.outbound("OP_AUTO_ATTACK"):
+            if r.get("n") is not None and self.api_window[0] <= r["n"] <= self.api_window[1]:
+                rows.append({"on": r["first_byte"], "n": r["n"], "at_ms": r["at_ms"], "command_id": r.get("command_id")})
+        out["client_trace"] = rows
+        return out
 
     def m_entry(self, ev):
         self.client = self.start_client("client1", self.endpoints)
@@ -470,6 +523,14 @@ class Journey:
         trace = self.trace(self.server)
         lines = trace.gameplay("moved", "stopped")
         ev["server_samples"] = [l.raw for l in lines]
+        # Observation (bump-eqoxide PR 8): the client's own reason per outbound
+        # update the move command drove, ending with the rest update.
+        try:
+            updates = [r for r in self.client_trace.outbound("OP_CLIENT_UPDATE")
+                       if r.get("command_id") == "journey-move-1"]
+            ev["move_to_rest_reasons"] = [(r["fields"].get("sequence"), r["fields"].get("reason")) for r in updates]
+        except (OSError, obs.ObserverError) as error:
+            ev["move_to_rest_reasons_error"] = repr(error)
         moves, stop = checks.ordered_movement(lines, self.attempt, F.SEED_XYZ)
         self.stop_line = stop
         self.stop_samples = [l.raw for l in lines]
@@ -595,12 +656,18 @@ class Journey:
 
         # Re-arm, then renew only at fixed offsets after each observed hit, so a
         # renewal never races the next due swing (repeat 3.5 s, melee.rs:10).
+        self.client_trace.refresh()
+        self.rearm_mark = (attack_at, self.client_trace.after)  # host time, last API row before re-arm
         renew()
         seen_hits, due = 0, []
         while True:
             trace = self.trace(self.server)
             if trace.gameplay("npc_died"):
                 self.died_seen_at = time.monotonic()
+                # Keep attack on through the death and respawn: a renewal while
+                # on sends nothing and needs no target (eqoxide 74394d3).
+                self.lease_keeper = LeaseKeeper(self)
+                self.lease_keeper.start()
                 break
             require(time.monotonic() < deadline, f"rat not dead {F.KILL_TIMEOUT}s after re-arm")
             require(self.server.alive() and self.client.alive(), "a process exited during the kill")
@@ -682,10 +749,11 @@ class Journey:
     def m_no_swing_after_death(self, ev):
         """No action resolves against the dead incarnation.
 
-        At 75e8ffd the server's kill path clears every attacker's target and
-        cancels its auto-attack silently (src/rof2/zone.rs:524-531), so no due
-        swing reaches the dead incarnation and `melee_refused reason=stale_target`
-        is unreachable from the client. The black-box check is therefore: while
+        The server's kill path clears every attacker's target silently; at
+        75e8ffd it also cancelled auto-attack (src/rof2/zone.rs:524-531), and
+        from b395aee it keeps auto-attack waiting with no target (zone.rs:535),
+        so no swing resolves against the dead incarnation and
+        `melee_refused reason=stale_target` is unreachable from the client. The black-box check is therefore: while
         the client still holds auto-attack on for one full swing interval after
         the death, the server resolves no swing (no attack_armed, melee_hit or
         melee_refused). The server-side stale_target paths stay with the
@@ -799,17 +867,59 @@ class Journey:
         self.wait(lambda: len([l for l in self.client.text().splitlines()
                                if f"server forced target to spawn {rat}" in l]) > before,
                   F.TARGET_TIMEOUT, "client applies the retarget")
-        # Observation only: does the server arm a swing on the new incarnation
-        # after a retarget with no fresh attack-on? The client's lease (at most
-        # 5 s) ends before the 10 s respawn and it cannot renew without a live
-        # target, so attack_on is normally false here.
-        time.sleep(F.RETARGET_OBSERVE)
-        trace = self.trace(self.server)
-        after = [l.raw for l in trace.lines if l.index > targeted[0].index
-                 and l.kind == "gameplay" and l.outcome in swings]
-        ev["observation_retarget_without_attack_on"] = {
-            "client_attack_on_at_retarget": attack_on_at_retarget,
-            "observed_seconds": F.RETARGET_OBSERVE, "server_swing_lines": after}
+        # Swings resume on the new incarnation with no new attack-on: the client
+        # held attack on through the kill (lease renewals send nothing), the
+        # server kept auto-attack waiting (b395aee zone.rs `attack.wait`), and
+        # the re-target resumes it (play.rs `attack.resume`), as native does.
+        ev["client_attack_on_at_retarget"] = attack_on_at_retarget
+        require(attack_on_at_retarget, "client no longer reports attack on at the re-target")
+        resumed = self.wait(lambda: [l for l in self.trace(self.server).gameplay("melee_hit")
+                                     if int(l.fields["incarnation"]) == incarnation],
+                            F.RESUME_TIMEOUT, "server swing on the new incarnation after the re-target",
+                            interval=0.02, watch=[self.server, self.client])
+        hit = resumed[0]
+        damage = int(hit.fields["damage"])
+        ev["server_resumed_hit"] = hit.raw
+        require(hit.index > targeted[0].index and hit.attempt == self.attempt
+                and int(hit.fields["source_entity"]) == self.player and int(hit.fields["target_entity"]) == rat
+                and int(hit.fields["spawn_id"]) == F.RAT_SPAWN_ID and int(hit.fields["npc_type"]) == F.RAT_NPC_TYPE,
+                f"resumed hit attribution {hit.raw}")
+        require(F.DAMAGE_RANGE[0] <= damage <= F.DAMAGE_RANGE[1] and int(hit.fields["hp_before"]) == F.RAT_MAX_HP
+                and int(hit.fields["hp_after"]) == F.RAT_MAX_HP - damage, f"resumed hit arithmetic {hit.raw}")
+        between = [l.raw for l in self.trace(self.server).lines if targeted[0].index < l.index < hit.index
+                   and l.kind == "gameplay" and l.outcome in ("attack_armed", "melee_refused", "attack_off")]
+        require(not between, f"server lines between the re-target and the resumed hit: {between}")
+
+        def effects(rows):
+            d = [r for r in checks.unique_replies(rows, "0x6f15") if checks.forward(after_spawn, r["sequence"])]
+            h = [r for r in checks.unique_replies(rows, "0x37b1") if checks.forward(after_spawn, r["sequence"])]
+            return d + h if d and h else None
+
+        proof = self.wire(effects, "resumed damage and health replies ACKed")
+        checks.melee_wire([hit], proof, player=self.player, rat=rat, max_hp=F.RAT_MAX_HP)
+        resumed_damage = [p["reply"] for p in proof if p["reply"]["opcode"] == "0x6f15"][0]
+        # Stop holding attack; then read both sources for the whole span.
+        self.lease_keeper.stop()
+        ev["lease_renewals_after_kill"] = self.lease_keeper.answers
+        require(self.lease_keeper.answers and all(a["accepted_by_client"] for a in self.lease_keeper.answers),
+                f"a lease renewal after the kill was refused: {self.lease_keeper.answers}")
+        self.client_trace.refresh()
+        api_damage = [r for r in self.client_trace.raw if r.get("dir") == "in" and r.get("opcode_name") == "OP_DAMAGE"
+                      and r.get("wire_seq") == resumed_damage["sequence"]]
+        require(api_damage, "client trace lacks the resumed OP_Damage row")
+        self.api_window = (self.rearm_mark[1] + 1, api_damage[0]["n"])
+        end = resumed_damage["monotonic"] if self.evidence_mode == "observer" else time.monotonic()
+        attacks = self.auto_attack_rows(self.rearm_mark[0], end)
+        ev["auto_attack_from_rearm_to_resumed_damage"] = attacks
+        for source, rows in attacks.items():
+            ons = [r for r in rows if r["on"] == 1]
+            offs = [r for r in rows if r["on"] == 0]
+            require(len(ons) == 1, f"{source}: {len(ons)} OP_AutoAttack 1 between the re-arm and the resumed "
+                                   f"damage (expected exactly the re-arm): {rows}")
+            require(not offs, f"{source}: OP_AutoAttack 0 while attack was held: {offs}")
+        self.api.command("journey-attack-off-respawn", {"kind": "attack_off"})
+        self.wait(lambda: [l for l in self.trace(self.server).gameplay("attack_off") if l.index > hit.index],
+                  F.TARGET_TIMEOUT, "server attack_off after the resumed hit", watch=[self.server, self.client])
 
     def m_camp(self, ev):
         camp_at = time.monotonic()

@@ -86,6 +86,7 @@ import struct
 import threading
 import time
 
+OPCODE_AUTO_ATTACK = 0x109D  # client to server
 OPCODE_POSITION = 0x7DFC
 OPCODE_TARGET = 0x58E2
 OPCODE_DAMAGE = 0x6F15
@@ -125,6 +126,17 @@ def decode_datagram(
     self spawns, malformed deletions and new spawns outside the NPC layout
     return None.
     """
+    if (dst_port == zone_port and len(udp_payload) == 10 and udp_payload[:2] == b"\x00\x09"
+            and int.from_bytes(udp_payload[4:6], "little") == OPCODE_AUTO_ATTACK):
+        # The client's own reliable OP_AutoAttack: byte 0 of the 4-byte body is
+        # 1 for on, 0 for off (eqoxide action_loop.rs drain_combat).
+        return {
+            "direction": "client_to_server",
+            "sequence": int.from_bytes(udp_payload[2:4], "big"),
+            "opcode": "0x109d",
+            "on": udp_payload[6],
+            "payload_hex": udp_payload[6:].hex(),
+        }
     if dst_port == zone_port and len(udp_payload) == 4 and udp_payload[:2] == b"\x00\x15":
         return {
             "direction": "client_to_server",
@@ -372,7 +384,7 @@ def correlate(observation: dict) -> list[dict]:
         raise ObserverError(f"observer error: {observation['error']}")
 
     rows = observation["rows"]
-    acks = [row for row in rows if row["direction"] == "client_to_server"]
+    acks = [row for row in rows if row["direction"] == "client_to_server" and "ACK" in row]
     correlations = []
     for reply in rows:
         if reply["direction"] != "server_to_client":

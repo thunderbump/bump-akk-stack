@@ -250,6 +250,35 @@ class DuplicatedHit(unittest.TestCase):
             checks.melee_wire(HIT, proof(self.rows(11, 12)), player=1, rat=2, max_hp=11)
 
 
+class ClientAutoAttack(unittest.TestCase):
+    def test_observer_selects_client_auto_attack(self):
+        for on in (0, 1):
+            datagram = b"\0\x09" + (7).to_bytes(2, "big") + (0x109D).to_bytes(2, "little") + bytes([on, 0, 0, 0])
+            row = observer.decode_datagram(datagram, PEER, ZONE, ZONE, CHARACTER)
+            self.assertEqual((row["direction"], row["opcode"], row["sequence"], row["on"]), ("client_to_server", "0x109d", 7, on))
+        wrong = b"\0\x09" + (7).to_bytes(2, "big") + (0x109D).to_bytes(2, "little") + bytes([1, 0, 0])
+        self.assertIsNone(observer.decode_datagram(wrong, PEER, ZONE, ZONE, CHARACTER))
+        other = b"\0\x09" + (7).to_bytes(2, "big") + (0x075D).to_bytes(2, "little") + bytes(4)
+        self.assertIsNone(observer.decode_datagram(other, PEER, ZONE, ZONE, CHARACTER))
+
+    def test_correlate_ignores_client_attack_rows(self):
+        reply = observed(12, 0x37B1, struct.pack("<HB", 2, 81))
+        attack = {"direction": "client_to_server", "sequence": 13, "opcode": "0x109d", "on": 1,
+                  "monotonic": 20.0, "src_port": PEER, "dst_port": ZONE}
+        with self.assertRaises(observer.ObserverError):  # an attack packet is not an ACK
+            observer.correlate({"error": None, "rows": [reply, attack]})
+
+    def test_api_outbound_first_byte(self):
+        rows = [api_row(1, "OP_AUTO_ATTACK", {}, 5, direction="out", payload_hex="01000000", ack=False),
+                api_row(2, "OP_AUTO_ATTACK", {}, 6, direction="out", payload_hex="00000000", ack=False),
+                api_row(3, "OP_MOB_HEALTH", {"entity": 2, "percent": 81}, 12)]
+        source = wire.ApiSource(LiveTrace(rows), CHARACTER)
+        out = source.outbound("OP_AUTO_ATTACK")
+        self.assertEqual([(r["n"], r["first_byte"], r["evidence"]) for r in out],
+                         [(1, 1, "client_reported"), (2, 0, "client_reported")])
+        self.assertTrue(all("payload_hex" not in r for r in source.raw))
+
+
 class Ordering(unittest.TestCase):
     def test_melee_order_is_wrap_aware(self):
         hits = Trace("".join(

@@ -155,7 +155,7 @@ checkpointed in `progress.json` fails instead.
 | `server_start` | The endpoint line is first, with `zone_id=2`. The empty state directory reports `load outcome=seeded` at the seed pose. |
 | `entry` | The client reports Ready in zone 2, with the pinned geometry digest and ready region data. The seven `entry` stages appear in order on one attempt, all `ok`. The ACKed self spawn is at the seed pose. |
 | `move` | One 200 ms westward `move_for` runs and the client's lease ends on its own. The server reports at least one `moved` sample. |
-| `stop` | After `stop`, the server reports exactly one `stopped`, within 8 s. All samples move strictly west on unchanged Y/Z, with sequences moving forward, and the stop equals the **final** accepted sample. Each sample has one ACKed `0x7dfc` reply with the same position. A rest sample at a new position (server PR 14) logs `moved` then `stopped` with one sequence and one reply, and counts as one sample. |
+| `stop` | After `stop`, the server reports exactly one `stopped`, within 8 s. All samples move strictly west on unchanged Y/Z, with sequences moving forward, and the stop equals the **final** accepted sample. Each sample has one ACKed `0x7dfc` reply with the same position. A rest sample at a new position (server PR 14) logs `moved` then `stopped` with one sequence and one reply, and counts as one sample.  As an observation only, `stop.evidence.move_to_rest_reasons` records the client's own send `reason` for each update the move command drove (bump-eqoxide PR 8): `[moving, rest]` or `[rest]` alone. |
 | `target` | The rat is selected from the roster by name. The server's `targeted` line matches its entity, incarnation, spawn and NPC type. The `0x58e2` reply is ACKed, and the client log shows the target applied. |
 | `hit` | Exactly one attributed `melee_hit` occurs with 1–3 damage from 11 HP, followed by `attack_off`. The `0x6f15` and `0x37b1` replies match the trace and are ACKed. The client logs the hit. |
 | `camp` | The client exits 0 on its own within 60 s. The server logs `camp_started`, `camp_completed` and one `save outcome=ok`. The save line, the pose file and the stop pose agree. |
@@ -231,7 +231,7 @@ unchanged and remains the default.
 | `kill` | After the routine hit's `attack_off`, the variant re-arms. It renews the attack lease 1.0, 2.0 and 3.0 s after each observed hit, clear of the next swing due at 3.5 s, until `npc_died`, within 60 s. Any refused renewal fails. Every `melee_hit`, including the routine first hit, is attributed to player→rat incarnation 1. HP falls from 11 to 0, each `hp_before` equals the previous `hp_after`, each hit does 1–3 damage, and only the last hit reaches 0. 4–11 hits are required in total. Each hit has one ACKed `0x6f15` and `0x37b1` matching the trace, and the last health is 0 %. The client logs every hit, in order, with the same damage. No swing is refused before the death. |
 | `death` | Exactly one `npc_died` occurs for the rat's entity, incarnation, spawn and NPC type on the active attempt, after the final hit. One ACKed `OP_DeleteSpawn` `0x7280` names the rat, no `OP_NewSpawn` has arrived yet, and the client's ready, untruncated roster drops the rat's entry. |
 | `no_swing_after_death` | For 4.5 s after the death was first seen (one 3.5 s swing interval plus margin), the client still reports `attack_on` after the full interval, and the server logs no `attack_armed`, `melee_hit` or `melee_refused`, including in the final snapshot. As an observation only, the variant also sends a `target` for the dead ID and records the client's answer and final receipt. Headless refuses it locally. If the client reports it as sent, the server must log exactly `rejected unpublished_target opcode=0x075d`: the kill removed the peer's binding, so the ID resolves to nothing. No `targeted` line may follow the death. |
-| `respawn` | Exactly one `zone outcome=npc_respawned` occurs for the same entity, spawn and NPC type with a higher incarnation. One ACKed `OP_NewSpawn` `0x6097` arrives for that entity, an NPC named `a_large_rat` at 100 % HP, 5–20 s after the delete on the wire. The roster regains the rat, and re-targeting yields `targeted ... incarnation=<new>` with an ACKed `0x58e2` echo that the client applies. No swing or target is logged between the death and that re-target. As an observation only, the variant records `attack_on` at re-target and any swing lines in the following 1.5 s without a fresh attack-on. |
+| `respawn` | Exactly one `zone outcome=npc_respawned` occurs for the same entity, spawn and NPC type with a higher incarnation. One ACKed `OP_NewSpawn` `0x6097` arrives for that entity, an NPC named `a_large_rat` at 100 % HP, 5–20 s after the delete on the wire. The roster regains the rat, and re-targeting yields `targeted ... incarnation=<new>` with an ACKed `0x58e2` echo that the client applies. No swing or target is logged between the death and that re-target. **Swings then resume with no new attack-on.** The client still reports `attack_on` at the re-target. Within 4.5 s the server logs a `melee_hit` from the player on the new incarnation, from 11 HP, with ACKed damage and health replies that match. No `attack_armed`, `melee_refused` or `attack_off` comes in between. From the re-arm to that resumed `OP_Damage`, there is exactly one client `OP_AutoAttack 1` (the re-arm, before the kill) and no `OP_AutoAttack 0`. This is checked on the wire by the observer (observer mode) and in the client's own packet trace (both modes). Then the variant sends `attack_off`. |
 
 Server facts at bump-eqemu-rust `75e8ffdf8393be1e6a38697c4798e13d7818073c`:
 
@@ -254,17 +254,25 @@ Server facts at bump-eqemu-rust `75e8ffdf8393be1e6a38697c4798e13d7818073c`:
 * `zone outcome=npc_respawned ...` has no attempt field
   (`src/rof2/trace.rs:233-240`). `npc_died` is a gameplay line
   (`trace.rs:264-271`).
-* `kill()` clears the target and cancels the auto-attack of every player who
-  had the dead NPC targeted, without a trace line (`src/rof2/zone.rs:524-531`).
-  A client therefore cannot reach the server's three `stale_target` paths
-  after a kill: a due swing is never scheduled, and headless refuses a
+* `kill()` clears the target of every player who had the dead NPC targeted,
+  without a trace line. At 75e8ffd it also cancelled their auto-attack
+  (`src/rof2/zone.rs:524-531`). From b395aee it keeps auto-attack waiting
+  without a target (`zone.rs:535`, `melee.rs:48`), so no swing resolves
+  until a new target. A client therefore cannot reach the server's three
+  `stale_target` paths after a kill: no due swing has a target, and headless refuses a
   `target` or `attack` for an entity missing from its roster. The three server
   `stale_target` paths (`OP_TargetMouse`, `OP_AutoAttack` and a due swing) are
   covered by the server's own tests, not by this journey.
-* The client's attack lease lasts at most 5000 ms, and headless refuses
-  `attack` without a live target. At the 10 s respawn the client therefore
-  normally reports `attack_on` false, so the re-target observation cannot
-  show a client that still believes attack is on.
+* After the kill the server keeps auto-attack waiting without a target
+  (`src/rof2/zone.rs:535`, `melee.rs:48`). A re-target resumes it from the
+  existing timer (`play.rs:168`, `melee.rs:58`), as native does: native
+  clears only the killer's target, and `auto_attack` clears only on
+  `OP_AutoAttack 0`. The variant keeps the client's attack on across the
+  10 s respawn by renewing the 5000 ms lease every 2 s from the death, which
+  needs bump-eqoxide 74394d3 or later. There a renewal while attack is on
+  sends nothing on the wire and needs no target. Older clients refuse the
+  renewal without a target, or re-send `OP_AutoAttack 1`, so they fail
+  `respawn`.
 
 ## Result
 
