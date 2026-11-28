@@ -50,6 +50,17 @@ class Parse(unittest.TestCase):
             self.assertTrue(parsed["problems"], line)
             self.assertIsNone(parsed["exit"] if "EXIT" in line else parsed["ready"], line)
 
+    def test_never_raises_and_bounds(self):
+        hostile = ["API_PORT=" + "9" * 4301, "EQOXIDE_EXIT " + "[" * 200000,
+                   'EQOXIDE_EXIT {"status":"camped","reason":null,"command_id":null,"observed":null,"clock_ms":18446744073709551616}',
+                   'EQOXIDE_READY {"api_port":18766,"session":"8-1","zone_epoch":18446744073709551616}']
+        for line in hostile:
+            parsed = L.parse(line + "\n")
+            self.assertTrue(parsed["problems"], line[:40])
+        many = L.parse("noise\n" * 500)
+        self.assertEqual(len(many["problems"]), L.MAX_PROBLEMS + 1)
+        self.assertIn("480 more problems", many["problems"][-1])
+
     def test_reason_and_observed(self):
         parsed = L.parse("API_PORT=18766\n" + READY + "\n" + CAMPED + "\n")
         self.assertEqual(L.exit_problems(parsed, 0, status="camped", observed="camp_timer_completed_logout_sent",
@@ -80,6 +91,22 @@ class Parse(unittest.TestCase):
         self.assertEqual({k for k, v in L.EXIT_CODES.items() if v == 0}, {"camped", "signal_logout"})
         self.assertEqual(L.EXIT_CODES["login_failed"], 4)
         self.assertEqual(L.EXIT_CODES["never_ready"], 7)
+
+
+class ChildText(unittest.TestCase):
+    def test_merged_stream_partial_line_untouched_and_split_streams_joined(self):
+        import tempfile
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "qeynos2-journey"))
+        import guest
+        with tempfile.TemporaryDirectory() as tmp:
+            log, out = Path(tmp) / "a.log", Path(tmp) / "a.stdout.log"
+            merged = guest.Child("server", ["sh", "-c", "printf 'gameplay attempt=1 outcome=camp_'"], log)
+            merged.process.wait(); merged.handle.close()
+            self.assertEqual(merged.text(), "gameplay attempt=1 outcome=camp_")
+            split = guest.Child("client", ["sh", "-c", "printf 'log tail' >&2; printf 'API_PORT=1'"],
+                                Path(tmp) / "b.log", stdout_log=out)
+            split.process.wait(); split.handle.close(); split.out_handle.close()
+            self.assertEqual(split.text(), "log tail\nAPI_PORT=1")
 
 
 class CampAttackOff(unittest.TestCase):

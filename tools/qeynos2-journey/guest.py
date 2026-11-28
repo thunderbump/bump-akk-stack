@@ -57,8 +57,14 @@ class Child:
         self.exit = None
         self.signal_sent = None
 
-    def stdout(self) -> str:
-        return self.stdout_log.read_bytes().decode("utf-8", "replace") if self.stdout_log else ""
+    def stdout(self, limit: int | None = None) -> str:
+        if not self.stdout_log:
+            return ""
+        with self.stdout_log.open("rb") as handle:
+            data = handle.read(limit + 1 if limit else -1)
+        if limit and len(data) > limit:
+            raise CheckFailed(f"{self.name} stdout exceeds {limit} bytes; the launcher contract allows three records")
+        return data.decode("utf-8", "replace")
 
     def alive(self) -> bool:
         return self.process.poll() is None
@@ -66,6 +72,8 @@ class Child:
     def text(self) -> str:
         """All output: stderr log plus stdout. Clients before 1097f46 log on stdout."""
         err = self.log.read_bytes().decode("utf-8", "replace")
+        if not self.stdout_log:
+            return err  # one merged stream: never alter its partial last line
         if err and not err.endswith("\n"):
             err += "\n"
         return err + self.stdout()
@@ -420,12 +428,12 @@ class Journey:
     def check_ready_line(self, client: Child) -> None:
         """EQOXIDE_READY must agree with the state poll (contract clients only)."""
         def line():
-            parsed = L.parse(client.stdout())
+            parsed = L.parse(client.stdout(F.STDOUT_LIMIT) if self.contract_required() else client.stdout()[:F.STDOUT_LIMIT])
             return parsed if parsed["ready"] is not None else None
         if self.contract_required():
             parsed = self.wait(line, F.READY_LINE_TIMEOUT, "EQOXIDE_READY on client stdout", watch=[client])
         else:
-            parsed = L.parse(client.stdout())
+            parsed = L.parse(client.stdout()[:F.STDOUT_LIMIT])
         fence = self.api.fence or {}
         problems = L.ready_problems(parsed, api_port=API_PORT, session=fence.get("session"),
                                     zone_epoch=fence.get("zone_epoch"))
@@ -436,7 +444,7 @@ class Journey:
 
     def check_exit_line(self, client: Child, code: int, *, status: str, command_id=None, reason=None,
                         observed=None, check_reason=False, check_observed=False, extra=()) -> None:
-        parsed = L.parse(client.stdout())
+        parsed = L.parse(client.stdout(F.STDOUT_LIMIT) if self.contract_required() else client.stdout()[:F.STDOUT_LIMIT])
         problems = L.exit_problems(parsed, code, status=status, command_id=command_id, reason=reason,
                                    observed=observed, check_reason=check_reason,
                                    check_observed=check_observed) + list(extra(parsed) if extra else [])
@@ -1047,8 +1055,10 @@ class Journey:
             with self.lease_keeper.lock:
                 self.lease_keeper.renew("journey-attack-hold-camp")
             require(self.api.state()["self"]["attack_on"], "client attack not on at camp")
-        self.client_trace.refresh()
-        trace_cursor = self.client_trace.after
+        trace_cursor = None
+        if attack_on:  # older clients (d034b7e) have no packet trace endpoint
+            self.client_trace.refresh()
+            trace_cursor = self.client_trace.after
         camp_at = time.monotonic()
         self.api.command("journey-camp-1", {"kind": "camp"})
         trace_rows = None
@@ -1158,6 +1168,7 @@ class Journey:
             self.client_trace.refresh()
         except (OSError, obs.ObserverError) as error:
             ev["trace_refresh_before_sigterm_error"] = repr(error)
+        before_sigterm = len(self.trace(self.server).lines)
         self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
         ev["client2_sigterm_exit"] = self.client.exit
         require(self.client.exit["signal_sent"] == "SIGTERM", f"client2 needed {self.client.exit['signal_sent']}")
@@ -1166,7 +1177,8 @@ class Journey:
         if self.contract_required():
             require(self.client.exit["exit"] == 0, f"client2 SIGTERM exit {self.client.exit['exit']}")
             # The server saw the logout the client says it sent.
-            logout = self.wait(lambda: self.trace(self.server).gameplay("logout_without_camp"), F.TARGET_TIMEOUT,
+            logout = self.wait(lambda: [l for l in self.trace(self.server).gameplay("logout_without_camp")
+                                        if l.index >= before_sigterm and l.attempt == ev["attempt"]], F.TARGET_TIMEOUT,
                                "server logout_without_camp after SIGTERM", watch=[self.server])
             ev["server_logout"] = [l.raw for l in logout]
 

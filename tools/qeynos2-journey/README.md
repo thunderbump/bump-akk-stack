@@ -59,13 +59,18 @@ Census record at the 1097f46 pin (2026-11-28), against Rust b395aee, with
 `run --census` from this harness (Stack ece5691). The comparison covers the
 normal journeys only, not loss paths such as link silence:
 
-* **Identical in every recorded field.** Reliable packets are identical in
-  order, opcode, first payload byte and length (20 routine, 24
-  kill-and-respawn). Unreliable packets are identical in order, opcode,
-  first payload byte and length (26 and 43 46-byte `OP_ClientUpdate`). For
-  `OP_ClientUpdate` the first byte is the low byte of the client's own
-  update sequence, which ran 0, 1, 2, … in both. Every datagram count
-  matched, and there were no server retransmissions.
+* **Identical in every client packet field and every datagram count.**
+  Reliable packets are identical in order, opcode, first payload byte and
+  length (20 routine, 24 kill-and-respawn). Unreliable packets are identical
+  in order, opcode, first payload byte and length (26 and 43 46-byte
+  `OP_ClientUpdate`). For `OP_ClientUpdate` the first byte is the low byte
+  of the client's own update sequence, which ran 0, 1, 2, … in both. Every
+  datagram count matched, and there were no server retransmissions. Capture
+  timestamps and zone ports differ per run, as always.
+* **Kill-and-respawn: the stop position differed.** The server's `moved` and
+  `stopped` lines were at X −931.25 (1097f46) against −931.875 (74394d3),
+  with no count change. This is the move-to-rest variation described below.
+  The routine pair's server lines matched.
 * `OP_AutoAttack` in kill-and-respawn, which now camps with attack on: on,
   off (routine hit), on (re-arm), and off at the camp, tagged
   `journey-camp-1`, in both clients.
@@ -77,7 +82,7 @@ normal journeys only, not loss paths such as link silence:
   reliable sequences. Its routine runs differed by one sample at the stop:
   27 vs 26 updates, 13 vs 12 server packets, 21 vs 20 client ACKs, and stop
   X −931.875 vs −931.25. That is the move-to-rest variation described
-  below. It did not recur in the pair above.
+  below.
 
 Census record at the 74394d3 pin, against 64492b6. The only reliable
 difference: 64492b6 sent an `OP_AutoAttack` (first byte 1, 4 bytes) on
@@ -300,7 +305,7 @@ unchanged and remains the default.
 | `kill` | After the routine hit's `attack_off`, the variant re-arms. It renews the attack lease 1.0, 2.0 and 3.0 s after each observed hit, clear of the next swing due at 3.5 s, until `npc_died`, within 60 s. Any refused renewal fails. Every `melee_hit`, including the routine first hit, is attributed to player→rat incarnation 1. HP falls from 11 to 0, each `hp_before` equals the previous `hp_after`, each hit does 1–3 damage, and only the last hit reaches 0. 4–11 hits are required in total. Each hit has one ACKed `0x6f15` and `0x37b1` matching the trace, and the last health is 0 %. The client logs every hit, in order, with the same damage. No swing is refused before the death. |
 | `death` | Exactly one `npc_died` occurs for the rat's entity, incarnation, spawn and NPC type on the active attempt, after the final hit. One ACKed `OP_DeleteSpawn` `0x7280` names the rat, no `OP_NewSpawn` has arrived yet, and the client's ready, untruncated roster drops the rat's entry. |
 | `no_swing_after_death` | For 4.5 s after the death was first seen (one 3.5 s swing interval plus margin), the client still reports `attack_on` after the full interval, and the server logs no `attack_armed`, `melee_hit` or `melee_refused`, including in the final snapshot. As an observation only, the variant also sends a `target` for the dead ID and records the client's answer and final receipt. Headless refuses it locally. If the client reports it as sent, the server must log exactly `rejected unpublished_target opcode=0x075d`: the kill removed the peer's binding, so the ID resolves to nothing. No `targeted` line may follow the death. |
-| `respawn` | Exactly one `zone outcome=npc_respawned` occurs for the same entity, spawn and NPC type with a higher incarnation. One ACKed `OP_NewSpawn` `0x6097` arrives for that entity, an NPC named `a_large_rat` at 100 % HP, 5–20 s after the delete on the wire. The roster regains the rat, and re-targeting yields `targeted ... incarnation=<new>` with an ACKed `0x58e2` echo that the client applies. No swing or target is logged between the death and that re-target. **Swings then resume with no new attack-on.** The client still reports `attack_on` at the re-target. Within 4.5 s the server logs a `melee_hit` from the player on the new incarnation, from 11 HP, with ACKed damage and health replies that match. No `attack_armed`, `melee_refused` or `attack_off` comes in between. From the re-arm to that resumed `OP_Damage`, there is exactly one client `OP_AutoAttack 1` and no `OP_AutoAttack 0`. That one packet must be the re-arm, sent before the death, with `command_id` `journey-attack-k1`, and its reliable sequence must be the same in both sources. Any row whose on/off byte cannot be read fails. Every lease renewal must settle to `applied_local` with `lease_extended` evidence extending `journey-attack-k1`. The renewals are serialized with the variant's own commands, and the last one is made just before the re-target. This is checked on the wire by the observer (observer mode) and in the client's own packet trace (both modes). Attack stays on into `camp`. Before the camp command the variant makes one settled renewal and confirms `attack_on`. Camping with attack on must then send exactly one `OP_AutoAttack 0` and no `OP_AutoAttack 1`, checked by the observer and by the client trace (read during the camp, while the client is still running), with the same reliable sequence in both. |
+| `respawn` | Exactly one `zone outcome=npc_respawned` occurs for the same entity, spawn and NPC type with a higher incarnation. One ACKed `OP_NewSpawn` `0x6097` arrives for that entity, an NPC named `a_large_rat` at 100 % HP, 5–20 s after the delete on the wire. The roster regains the rat, and re-targeting yields `targeted ... incarnation=<new>` with an ACKed `0x58e2` echo that the client applies. No swing or target is logged between the death and that re-target. **Swings then resume with no new attack-on.** The client still reports `attack_on` at the re-target. Within 4.5 s the server logs a `melee_hit` from the player on the new incarnation, from 11 HP, with ACKed damage and health replies that match. No `attack_armed`, `melee_refused` or `attack_off` comes in between. From the re-arm to that resumed `OP_Damage`, there is exactly one client `OP_AutoAttack 1` and no `OP_AutoAttack 0`. That one packet must be the re-arm, sent before the death, with `command_id` `journey-attack-k1`, and its reliable sequence must be the same in both sources. Any row whose on/off byte cannot be read fails. Every lease renewal must settle to `applied_local` with `lease_extended` evidence extending `journey-attack-k1`. The renewals are serialized with the variant's own commands, and the last one is made just before the re-target. This is checked on the wire by the observer (observer mode) and in the client's own packet trace (both modes). Attack stays on into `camp`. Only observer mode covers the whole camp. The client trace dies with the client, so in client-api mode the check covers the camp up to the last trace read before exit, at most about 0.1 s earlier, and records that gap as `client_trace_last_read_before_exit_s`. Before the camp command the variant makes one settled renewal and confirms `attack_on`. Camping with attack on must then send exactly one `OP_AutoAttack 0` and no `OP_AutoAttack 1`, checked by the observer and by the client trace (read during the camp, while the client is still running), with the same reliable sequence in both. |
 
 Server facts at bump-eqemu-rust `75e8ffdf8393be1e6a38697c4798e13d7818073c`:
 

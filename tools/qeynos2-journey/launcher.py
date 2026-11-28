@@ -27,7 +27,9 @@ EXIT_CODES = {
     "logout_incomplete": 6, "signal_forced": 6,
     "never_ready": 7,
 }
-API_PORT_RE = re.compile(r"API_PORT=(\d+)")
+API_PORT_RE = re.compile(r"API_PORT=(\d{1,5})")  # u16: never convert an unbounded digit run
+U64_MAX = 2**64 - 1
+MAX_PROBLEMS = 20
 READY_KEYS = ("api_port", "session", "zone_epoch")
 EXIT_KEYS = ("status", "reason", "command_id", "observed", "clock_ms")
 
@@ -44,9 +46,9 @@ def _opt_str(value) -> bool:
 # Readiness {api_port: u16, session: &str, zone_epoch: u64};
 # Exit {status: Status, reason/observed: Option<&str>, command_id: Option<String>, clock_ms: u64}.
 READY_TYPES = {"api_port": lambda v: _uint(v, 65535) and v > 0, "session": lambda v: isinstance(v, str) and v != "",
-               "zone_epoch": _uint}
+               "zone_epoch": lambda v: _uint(v, U64_MAX)}
 EXIT_TYPES = {"status": lambda v: isinstance(v, str) and v in EXIT_CODES, "reason": _opt_str,
-              "command_id": _opt_str, "observed": _opt_str, "clock_ms": _uint}
+              "command_id": _opt_str, "observed": _opt_str, "clock_ms": lambda v: _uint(v, U64_MAX)}
 
 
 def _strict_json(body: str):
@@ -83,7 +85,7 @@ def parse(stdout: str) -> dict:
             continue
         try:
             record = _strict_json(body)
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             out["problems"].append(f"{kind} body is not strict JSON (line {i}): {error}")
             continue
         keys = READY_KEYS if kind == "EQOXIDE_READY" else EXIT_KEYS
@@ -105,6 +107,9 @@ def parse(stdout: str) -> dict:
             if i != len(complete) - 1:
                 out["problems"].append(f"EQOXIDE_EXIT is not the last line (line {i})")
             out["exit"] = record
+    if len(out["problems"]) > MAX_PROBLEMS:  # bounded evidence, with the total kept
+        total = len(out["problems"])
+        out["problems"] = out["problems"][:MAX_PROBLEMS] + [f"... {total - MAX_PROBLEMS} more problems"]
     return out
 
 
