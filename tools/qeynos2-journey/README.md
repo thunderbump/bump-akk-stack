@@ -56,24 +56,28 @@ trust. The census compares ACK, keepalive and session datagrams by count only;
 it records opcode, first payload byte and length for every client packet.
 
 Census record at the 1097f46 pin (2026-11-28), against Rust b395aee, with
-`run --census` from Stack 1f7e7e2. The differences found, all listed:
+`run --census` from this harness (Stack ece5691). The comparison covers the
+normal journeys only, not loss paths such as link silence:
 
-* **Reliable packets: none.** Both journeys' outbound reliable sequences are
-  identical to 74394d3 in order, opcode, first payload byte and length (20
-  and 24 packets). That includes `OP_AutoAttack`: on, off (routine) and on,
-  off, on, off (kill-and-respawn). There are no server retransmissions.
-* **Routine: a one-sample difference at the stop.** 1097f46 sent 27
-  `OP_ClientUpdate`, where 74394d3 sent 26, with 13 vs 12 server reliable
-  packets and 21 vs 20 client ACKs. This is the move-to-rest variation
-  described below, seen again. Kill-and-respawn matched (42 vs 42).
-* All unreliable traffic is 46-byte `OP_ClientUpdate`. From this pin the
-  census also records the first payload byte of unreliable packets. For
-  `OP_ClientUpdate` that byte is the low byte of the client's own update
-  sequence, so it changes with every packet and is not compared across
-  clients.
-* Census runs: `20261128T222001Z-502a74` (1097f46 routine),
-  `…222040Z-cce9a5` (74394d3 routine), `…222118Z-5cb1d7` (1097f46
-  kill-respawn) and `…222216Z-738c4f` (74394d3 kill-respawn).
+* **Identical in every recorded field.** Reliable packets are identical in
+  order, opcode, first payload byte and length (20 routine, 24
+  kill-and-respawn). Unreliable packets are identical in order, opcode,
+  first payload byte and length (26 and 43 46-byte `OP_ClientUpdate`). For
+  `OP_ClientUpdate` the first byte is the low byte of the client's own
+  update sequence, which ran 0, 1, 2, … in both. Every datagram count
+  matched, and there were no server retransmissions.
+* `OP_AutoAttack` in kill-and-respawn, which now camps with attack on: on,
+  off (routine hit), on (re-arm), and off at the camp, tagged
+  `journey-camp-1`, in both clients.
+* Runs: `20261128T223927Z-55b434` (1097f46 routine), `…224006Z-7594d4`
+  (74394d3 routine), `…224044Z-2c7f09` (1097f46 kill-respawn) and
+  `…224145Z-22a205` (74394d3 kill-respawn).
+* An earlier pair on the previous harness (Stack 1f7e7e2: `…222001Z-502a74`,
+  `…222040Z-cce9a5`, `…222118Z-5cb1d7` and `…222216Z-738c4f`) had identical
+  reliable sequences. Its routine runs differed by one sample at the stop:
+  27 vs 26 updates, 13 vs 12 server packets, 21 vs 20 client ACKs, and stop
+  X −931.875 vs −931.25. That is the move-to-rest variation described
+  below. It did not recur in the pair above.
 
 Census record at the 74394d3 pin, against 64492b6. The only reliable
 difference: 64492b6 sent an `OP_AutoAttack` (first byte 1, 4 bytes) on
@@ -231,7 +235,15 @@ A pinned client whose `fixture.VALIDATION_CLIENTS` entry has
 * an EXIT status that does not match the exit code.
 
 For any other client the mode is `auto`: the records are parsed and recorded
-under `guest.launcher`, and problems are reported but not enforced.
+under `launcher` in `output/guest-result.json`, and problems are reported but
+not enforced. `run --launcher-contract required` enforces the contract for an
+unpinned candidate. Expected EXIT records are:
+
+* camp: `camped`, `reason` null, `observed` `camp_timer_completed_logout_sent`;
+* SIGTERM after Ready: `signal_logout`, `reason` null, `observed`
+  `logout_sent`, corroborated by the server's `logout_without_camp`;
+* wrong password: `login_failed` with `reason` and `observed` null, preceded
+  only by `API_PORT` (no READY).
 
 `run --variant login-failure` starts the server, then a client whose
 password is wrong. A launcher-contract client must exit 4 with `EQOXIDE_EXIT`
