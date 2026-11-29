@@ -211,8 +211,10 @@ class Journey(motion.MotionMilestones):
         self.client_bin = args.client
         self.maps = Path(args.maps)
         self.variant = getattr(args, "variant", "routine")
-        self.server_mode = F.VARIANTS[self.variant]["server_mode"]
-        self.milestones = F.VARIANTS[self.variant]["milestones"]
+        area = getattr(args, "server_area", "none")
+        self.server_area = None if area in (None, "none") else area
+        self.server_mode = F.variant_server_mode(self.variant, self.server_area)
+        self.milestones = F.variant_milestones(self.variant, self.server_area)
         # Exact `entry ... stage=gameplay outcome=rejected <detail>` texts a
         # milestone currently expects; any other rejection still fails.
         self.allowed_rejections: set[str] = set()
@@ -1219,6 +1221,8 @@ class Journey(motion.MotionMilestones):
         self.attack_held_into_camp = True
 
     def m_camp(self, ev):
+        if self.variant == "motion":  # the whole session's server lines, then the final stop for the save checks
+            self.record_motion_end(ev)
         camp_at = time.monotonic()
         if self.evidence_mode == "client-api":
             # The client's packet history ends with its process: read session 1 now.
@@ -1423,7 +1427,10 @@ def main(argv=None) -> int:
     parser.add_argument("--evidence", choices=("observer", "client-api"), default="observer")
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
     parser.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto")
+    parser.add_argument("--server-area", choices=sorted(F.SERVER_AREAS) + ["none"], default="none")
     args = parser.parse_args(argv)
+    if args.variant == "motion" and args.server_area == "none":
+        parser.error("the motion variant needs --server-area")
     os.umask(0o077)
 
     def terminate(signum, frame):

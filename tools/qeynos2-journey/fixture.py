@@ -119,6 +119,12 @@ KILL_RESPAWN = GUEST[:GUEST.index("hit") + 1] + ("kill", "attack_receipt", "deat
 # Motion: goto, face and jump (bump-eqoxide fb883ca), all on the server's strip.
 MOTION = ("observer_self_check", "server_start", "entry", "goto_stopped", "goto_arrived", "goto_timeout",
           "goto_z_mismatch", "face_heading", "face_entity", "jump", "jump_stop", "camp", "restart", "relog")
+# On the box profile (bump-eqemu-rust f44aee1) the motion variant also goes
+# 30-60 units, jumps while running, approaches the rat from the north and
+# leaves the accepted area.
+MOTION_BOX = MOTION[:MOTION.index("jump_stop") + 1] + (
+    "goto_long", "jump_running", "goto_outside", "approach_rat", "target", "hit", "kill", "attack_receipt",
+    "death", "no_swing_after_death", "respawn") + MOTION[MOTION.index("camp"):]
 VARIANTS = {
     "routine": {"server_mode": SERVER_MODE, "milestones": GUEST},
     # A wrong password ends a launcher-contract client with exit 4 (login_failed).
@@ -129,8 +135,48 @@ VARIANTS = {
 }
 
 
-def milestones(variant: str) -> tuple:
-    return HOST_PRE + VARIANTS[variant]["milestones"] + HOST_POST
+def variant_milestones(variant: str, area: str | None = None) -> tuple:
+    if variant == "motion" and area == "box":
+        return MOTION_BOX
+    return VARIANTS[variant]["milestones"]
+
+
+def variant_server_mode(variant: str, area: str | None = None) -> str:
+    """The box motion run kills the rat and waits for its respawn: the fast-respawn mode."""
+    if variant == "motion" and area == "box":
+        return "qeynos2-hunting-fast"
+    return VARIANTS[variant]["server_mode"]
+
+
+def milestones(variant: str, area: str | None = None) -> tuple:
+    return HOST_PRE + variant_milestones(variant, area) + HOST_POST
+
+
+# Rust servers by source revision. `area` is the server's accepted movement
+# area, which the motion variant's goals and checks follow; `run --server-area`
+# overrides it, and a motion run needs one. The binary hash is the build
+# Stack's `build-server` produced for that revision; a different binary is
+# recorded, not refused.
+SERVER_REVISIONS = {
+    "f44aee173cc9dde6c730018aac724f270507d17f": {
+        "role": "routine", "area": "box",
+        "binary_sha256": "ca977b73636a43374b853a33db8e720ba4601a1b1f1ab87744ac3e0e867d58fa"},
+    "b395aee6ac435a8c4e166b7add2557264125c4b1": {
+        "role": "previous", "area": "strip",
+        "binary_sha256": "c680d05228336ac290b5f017ab61bd59acd5b7827d8a9969a5789530eac6e915"},
+}
+# The server's position rule (bump-eqemu-rust src/rof2/play.rs ``update``).
+# strip (b395aee): x/y on the strip and |z - floor| <= snap, z stored as the
+# floor, a stop needs only a zero planar delta. box (f44aee1, content.rs
+# ``Walkable``): x/y in the box; z within snap of the floor is grounded and
+# snaps to it, up to floor + max_rise it is airborne and truncated to 1/8; a z
+# change is a move; only a grounded sample can stop.
+SERVER_AREAS = {
+    "strip": {"x": (-934.0, -924.0), "y": (1193.5, 1194.5), "floor_z": 3.125, "snap": 1.0, "max_rise": None,
+              "rejection": "outside_hunting_approach"},
+    "box": {"x": (-985.0, -865.0), "y": (1134.0, 1254.0), "floor_z": 3.125, "snap": 1.0, "max_rise": 8.0,
+            "rejection": "outside_walkable_area"},
+}
 
 
 # Kill-and-respawn timing. Swings repeat every 3.5 s (src/rof2/melee.rs:10);
@@ -221,6 +267,10 @@ SERVER_STEP = 0.125  # the server truncates coordinates to 1/8
 MOTION_SETTLE = 0.2
 REST_FINAL_WATCH = 0.35  # past one 280 ms moving throttle: a stray moving update after a rest would show
 GROUND_WIRE_Z = 3.125  # the strip's floor on the wire (the state reports feet, 3.125 lower)
+# The client's collision floor across the field is flat to float noise: a live
+# rest 50 units north had wire z 3.1249924 (feet -7.6e-6). Far below the
+# server's 1/8 grid and any real elevation.
+GROUND_Z_NOISE = 0.01
 SERVER_STOP_WAIT = 2.0
 CAPTURE_DRAIN = 1.0  # wait for the observer to hold every traced update
 SERVER_STOP_POLL = 0.005  # server log polling while timing its stop
@@ -234,3 +284,17 @@ JUMP_AFTER_LAND = 1.0  # watch this long after the landing rest; the next keepal
 STRIP_MIDDLE_X = -929.0
 JUMP_STOP_WEST = (-933.5, 1194.0)
 JUMP_STOP_EAST = (-924.5, 1194.0)
+
+# Box profile (f44aee1) motion goals, all on the flat field (content.rs QEYNOS2_FIELD).
+GOTO_LONG_NORTH = 50.0  # units north of wherever jump_stop ended
+JUMP_RUN_WEST = 40.0
+JUMP_RUN_AFTER = 0.4  # seconds into the run before the jump
+RAT_XYZ = (-935.0, 1194.0, 9.125)  # content.rs LARGE_RAT; melee reach 8 in 3-D (melee.rs REACH)
+APPROACH_RAT_GOAL = (-935.0, 1198.0)  # north of the rat: planar <= 5.29 keeps it in reach at dz 6
+OUTSIDE_GOAL_X = -995.0  # 10 units past the box's west edge
+RETURN_GOAL_X = -975.0
+MELEE_REACH = 8.0  # bump-eqemu-rust f44aee1 src/rof2/melee.rs REACH, 3-D
+MODEL_SYNC = 1.0  # wait this long for the server's lines to catch up with its rule
+JUMP_AIR_MS = 450  # under the documented 0.52 s in the air (docs "No rest update in mid-air")
+JUMP_STOP_BOX_WEST = 20.0  # box profile: jump_stop's goto lasts about 0.57 s, past the jump and the stop
+FEET_TO_ORIGIN = 3.125  # RoF2 model origin above the feet (the state reports feet, the wire the origin)
