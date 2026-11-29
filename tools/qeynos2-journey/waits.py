@@ -252,24 +252,34 @@ class CtlWaitMilestones:
                 return None
             time.sleep(0.02)
 
-    def caused(self, record: dict, cause: float | None, source: str, *, before_ok: bool = False) -> None:
-        """Time a satisfied wait against its cause; flag a return before the cause was visible."""
+    def caused(self, record: dict, cause: float | None, source: str, *, consequence: bool = False) -> None:
+        """Time a satisfied wait against the wire packet for its condition.
+
+        ``consequence``: the packet is one the client sends because of the condition (its own rest,
+        OP_AutoAttack), so the client can publish the condition first. A return before such a packet
+        is flagged `before_wire_consequence`, a finding that does not fail the run. A return before a
+        server packet that causes the condition is flagged `before_cause` and fails it.
+        """
         record["cause_source"] = source
+        record["cause_kind"] = "client consequence" if consequence else "cause"
         if cause is None:
             record["after_cause_ms"] = None
             return
         record["after_cause_ms"] = round((record["end"] - cause) * 1000, 1)
         record["cause_before_wait_start"] = cause < record["start"]
-        if record["end"] < cause and not before_ok:
-            record["flags"].append("before_cause")
+        if record["end"] < cause:
+            record["flags"].append("before_wire_consequence" if consequence else "before_cause")
 
     def wire_update(self, seq: int):
         return lambda r: (r.get("opcode") == "0x7dfc" and r["direction"] == "client_to_server"
                           and r.get("update_sequence") == seq)
 
-    def completion(self, command_id: str) -> dict:
-        completion = self.receipt(command_id).get("completion")
-        require(isinstance(completion, dict), f"{command_id} has no completion")
+    def completion(self, receipt: dict) -> dict:
+        """The command_completed event's completion (the receipt keeps only its result and time)."""
+        event = self.completed(receipt["id"])(self.ctl_events(self.ctl_run, receipt["event_cursor"],
+                                                              self.completed(receipt["id"]), F.CTL_EVENT_TIMEOUT))
+        completion = event.get("completion")
+        require(isinstance(completion, dict), f"{receipt['id']} has no completion")
         return completion
 
     def named_rest(self, completion: dict) -> int:
@@ -281,11 +291,19 @@ class CtlWaitMilestones:
         receipt, sent = self.submit(kind, body, label=f"command {step}")
         rec = self.ctl_wait(step, {"command": receipt["id"], "completed": True, "result": result})
         rec["id"] = receipt["id"]
-        completion = self.completion(receipt["id"])
+        completion = self.completion(receipt)
         rec["completion"] = {k: completion.get(k) for k in ("result", "final_position", "heading", "rest_update",
                                                              "update")}
-        row = self.first_row(self.wire_update(self.named_rest(completion)), sent)
-        self.caused(rec, row and row["monotonic"], "observer: the named update on the wire")
+        if (completion.get("rest_update") or completion.get("update")) is None:
+            # move_for names no update: its rest is the owned OP_ClientUpdate with reason rest.
+            rests = [r for r in self.client_rows(receipt["id"]) if r.get("opcode_name") == "OP_CLIENT_UPDATE"
+                     and (r.get("fields") or {}).get("reason") == "rest"]
+            require(len(rests) == 1, f"{step}: {len(rests)} owned rest updates")
+            seq, source = rests[0]["fields"]["sequence"], "observer: the owned rest (from the client trace) on the wire"
+        else:
+            seq, source = self.named_rest(completion), "observer: the named update on the wire"
+        row = self.first_row(self.wire_update(seq), sent)
+        self.caused(rec, row and row["monotonic"], source, consequence=True)
         return rec
 
     def client_rows(self, command_id: str) -> list[dict]:
@@ -316,11 +334,11 @@ class CtlWaitMilestones:
                                              "timeout_ms": F.WAIT_FAR_TIMEOUT_MS}, label="command goto (times out)")
         rec = self.ctl_wait("goto timeout", {"command": receipt["id"], "completed": True, "result": "arrived"},
                             want="impossible")
-        completion = self.completion(receipt["id"])
+        completion = self.completion(receipt)
         rec["completion"] = {k: completion.get(k) for k in ("result", "final_position", "rest_update")}
         require(completion.get("result") == "timeout", f"the short goto completed {completion.get('result')}")
         row = self.first_row(self.wire_update(self.named_rest(completion)), sent)
-        self.caused(rec, row and row["monotonic"], "observer: the timeout's rest on the wire")
+        self.caused(rec, row and row["monotonic"], "observer: the timeout's rest on the wire", consequence=True)
         rec["after_goto_deadline_ms"] = round((rec["end"] - sent) * 1000 - F.WAIT_FAR_TIMEOUT_MS, 1)
         require(rec["wall_ms"] < F.WAIT_PROMPT_MS, f"the impossible wait took {rec['wall_ms']} ms")
         legs.append(rec)
@@ -351,13 +369,17 @@ class CtlWaitMilestones:
         attack, sent = self.submit("attack", {"lease_ms": F.KILL_LEASE_MS}, label="command attack")
         rec = self.ctl_wait("attack on", {"state": {"pointer": "/self/attack_on", "eq": True}})
         on = self.first_row(lambda r: r.get("opcode") == "0x109d" and r.get("on") == 1, sent)
-        self.caused(rec, on and on["monotonic"], "observer: OP_AutoAttack 1 from the client", before_ok=True)
-        rec["note"] = "attack_on is set when the command runs; the packet is its consequence, not its cause"
+        self.caused(rec, on and on["monotonic"], "observer: OP_AutoAttack 1 from the client", consequence=True)
         waits.append(rec)
         rec = self.ctl_wait("attack confirmed", {"command": attack["id"], "status": ["confirmed"]})
-        hit = self.first_row(lambda r: r.get("opcode") == "0x6f15" and r["direction"] == "server_to_client", sent)
-        self.caused(rec, hit and hit["monotonic"], "observer: the server's damage packet (confirmation is held "
-                                                   f"{F.RIPOSTE_HOLD_MS} ms after the swing)")
+        hits = sorted(r["monotonic"] for r in self.wire_source.rows if r.get("opcode") == "0x6f15"
+                      and r["direction"] == "server_to_client" and sent <= r["monotonic"])
+        before = [h for h in hits if h <= rec["end"]]
+        rec["damage_packets_before_return"] = len(before)
+        rec["after_first_damage_ms"] = round((rec["end"] - hits[0]) * 1000, 1) if hits else None
+        self.caused(rec, before[-1] if before else (hits[0] if hits else None),
+                    "observer: the server's last damage packet before the return (the qualifying swing is held "
+                    f"{F.RIPOSTE_HOLD_MS} ms before it confirms)")
         rec["hold_ms"] = F.RIPOSTE_HOLD_MS
         waits.append(rec)
 
@@ -370,18 +392,21 @@ class CtlWaitMilestones:
         waits.append(rec)
         rec = self.ctl_wait("lease expiry", {"event": {"kind": "attack_lease_expired"}, "after": cursor})
         off = self.first_row(lambda r: r.get("opcode") == "0x109d" and r.get("on") == 0, sent)
-        self.caused(rec, off and off["monotonic"], "observer: OP_AutoAttack 0 from the client at expiry")
+        self.caused(rec, off and off["monotonic"], "observer: OP_AutoAttack 0 from the client at expiry",
+                    consequence=True)
         rec["event"] = (rec["out"].get("matches") or [{}])[0].get("event")
         rec["after_renewal_ms"] = round((rec["end"] - sent) * 1000, 1)
         waits.append(rec)
         rec = self.ctl_wait("attack off state", {"state": {"pointer": "/self/attack_on", "eq": False}})
-        self.caused(rec, off and off["monotonic"], "observer: OP_AutoAttack 0 from the client at expiry")
+        self.caused(rec, off and off["monotonic"], "observer: OP_AutoAttack 0 from the client at expiry",
+                    consequence=True)
         waits.append(rec)
         stop, sent = self.submit("attack_off", None, label="command attack_off")
         rec = self.ctl_wait("attack_off", {"command": stop["id"], "terminal": True})
         late = self.first_row(lambda r: r.get("opcode") == "0x109d", sent, timeout=0.3)
         rec["wire_after_attack_off"] = late and {"on": late.get("on")}
-        self.caused(rec, None, "none on the wire: attack was already off")
+        self.caused(rec, late and late["monotonic"], "observer: OP_AutoAttack sent for attack_off (attack was "
+                                                     "already off)" if late else "none on the wire", consequence=True)
         rec["status"] = (rec["out"].get("matches") or [{}])[0].get("status")
         waits.append(rec)
 
@@ -393,7 +418,7 @@ class CtlWaitMilestones:
             offset = self.client_offset()
             first = min(rows, key=lambda r: r["at_ms"]) if rows else None
             cause = None if first is None else (first["at_ms"] - offset["offset_ms"]) / 1000
-            self.caused(rec, cause, f"client-reported: its own {first and first.get('opcode_name')} send record "
+            self.caused(rec, cause, consequence=True, source=f"client-reported: its own {first and first.get('opcode_name')} send record "
                                     f"(clock offset ±{offset['uncertainty_ms']} ms); the observer does not decode it")
             rec["status"] = (rec["out"].get("matches") or [{}])[0].get("status")
             waits.append(rec)
@@ -489,6 +514,7 @@ class CtlWaitMilestones:
         ev["waits"] = [self.public(r) for r in self.wait_log]
         flagged = [(r["step"], r["flags"]) for r in self.wait_log if r["flags"]]
         ev["flagged"] = flagged
+        failing = [(s, f) for s, f in flagged if set(f) - {"before_wire_consequence"}]
         timed = [r["after_cause_ms"] for r in self.wait_log if r.get("after_cause_ms") is not None
                  and r["result"] == "satisfied"]
         ev["satisfied_after_cause_ms"] = {"n": len(timed), "min": min(timed, default=None),
@@ -497,7 +523,7 @@ class CtlWaitMilestones:
         require(rc == 0 and record.get("status") == "signal_logout", f"ctl stop exited {rc}")
         ev["scan"] = self.leak_scan()
         require(not ev["scan"]["hits"], f"credential leak: {ev['scan']['hits']}")
-        require(not flagged, f"flagged waits: {flagged}")
+        require(not failing, f"flagged waits: {failing}")
 
     # ---- helpers ---------------------------------------------------------------
     @staticmethod
