@@ -81,6 +81,13 @@ starting with ``00 15`` (session ACK)::
 
     {"direction": "client_to_server", "ACK": u16be(payload[2:4])}
 
+The same 4-byte session ACK from ``zone_port`` (the server acknowledging the
+client's reliable packets) is kept as::
+
+    {"direction": "server_to_client", "ACK": u16be(payload[2:4])}
+
+It has no ``sequence``; ``correlate`` skips it.
+
 Every retained row additionally gets ``monotonic`` (``time.monotonic()`` at
 capture), ``src_port``, ``dst_port`` and ``packet_type``.
 """
@@ -151,6 +158,13 @@ def decode_datagram(
     if dst_port == zone_port and len(udp_payload) == 4 and udp_payload[:2] == b"\x00\x15":
         return {
             "direction": "client_to_server",
+            "ACK": int.from_bytes(udp_payload[2:4], "big"),
+        }
+    if src_port == zone_port and len(udp_payload) == 4 and udp_payload[:2] == b"\x00\x15":
+        # The server's standalone session ACK: when the client's reliable
+        # packets (such as an OP_AutoAttack) were acknowledged.
+        return {
+            "direction": "server_to_client",
             "ACK": int.from_bytes(udp_payload[2:4], "big"),
         }
     if src_port != zone_port or len(udp_payload) < 6 or udp_payload[:2] != b"\x00\x09":
@@ -375,7 +389,7 @@ class Observer:
                 "selected_zone_port": self._zone_port,
                 "error": self._error,
                 "rows": deepcopy(self._rows),
-                "scope": "Selected zone reliable replies, peer session ACKs and client OP_AutoAttack only",
+                "scope": "Selected zone reliable replies, session ACKs both ways and client OP_AutoAttack only",
             }
 
 
@@ -398,7 +412,7 @@ def correlate(observation: dict) -> list[dict]:
     acks = [row for row in rows if row["direction"] == "client_to_server" and "ACK" in row]
     correlations = []
     for reply in rows:
-        if reply["direction"] != "server_to_client":
+        if reply["direction"] != "server_to_client" or "ACK" in reply:
             continue
         ack = next((
             row for row in acks
