@@ -29,6 +29,7 @@ import checks
 import fixture as F
 import launcher as L
 import ctl as C
+import waits as WT
 import motion
 import observer as obs
 import wire as W
@@ -203,7 +204,7 @@ class LeaseKeeper(threading.Thread):
         require(not self.is_alive(), "lease keeper did not stop")
 
 
-class Journey(motion.MotionMilestones, C.CtlMilestones):
+class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
     def __init__(self, args):
         self.out = Path(args.output)
         self.logs = self.out / "logs"
@@ -238,6 +239,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones):
         self.launcher_contract = getattr(args, "launcher_contract", "auto")
         self.attack_confirmation = getattr(args, "attack_confirmation", "auto")
         self.ctl_bin = getattr(args, "ctl", None)
+        self.parked_waits = getattr(args, "parked_waits", 0) or 0
+        self.wait_route = not getattr(args, "no_wait_route", False)
+        self.parker = None
         self.ctl_wrong_passwords = []
         self.secrets: list[str] = []
         self.api = None
@@ -347,6 +351,11 @@ class Journey(motion.MotionMilestones, C.CtlMilestones):
                     break
                 finally:
                     record["seconds"] = round(time.monotonic() - at, 3)
+                    if self.parker is None and self.parked_waits and self.api is not None:
+                        self.parker = WT.WaitParker(API_PORT, self.api.token, self.parked_waits)
+                        self.parker.start()  # after server_start: it parks on each client as it comes up
+                    elif self.parker is not None:
+                        record["parked_probe"] = self.parker.probe(name, self.journey_client_up())
         finally:
             try:
                 self.cleanup()
@@ -358,15 +367,28 @@ class Journey(motion.MotionMilestones, C.CtlMilestones):
                 if name not in done:
                     self.result["milestones"].append({"name": name, "status": "not_run"})
             self.result["finished_utc"] = utc()
+            # Run-level checks outside any milestone; the host fails its `guest_verdict` row on them.
+            verdict = []
+            if self.result.get("ctl_leak"):
+                verdict.append("credential leak in the final scan after cleanup")
+            verdict += (self.result.get("parked_waits") or {}).get("problems") or []
+            self.result["verdict_failures"] = verdict
             self.result["status"] = (
                 "PASS" if all(F.passing(m, self.evidence_mode, self.attack_confirmation)
-                              for m in self.result["milestones"]) and not self.result.get("ctl_leak") else "FAIL"
+                              for m in self.result["milestones"]) and not verdict else "FAIL"
             )
             self.result["command_receipts"] = self.api.receipts if self.api else []
             self.write_json(self.out / "guest-result.json", self.result)
         return self.result
 
     def cleanup(self):
+        if self.parker is not None:
+            try:
+                summary = self.parker.stop()
+                summary["problems"] = WT.WaitParker.problems(summary)
+            except Exception as error:
+                summary = {"problems": [f"parker stop: {error!r}"]}
+            self.result["parked_waits"] = summary
         self.ctl_reaped = True
         try:
             self.ctl_reaped = self.stop_all_ctl()  # sessions the CLI supervises are not this guest's children
@@ -447,7 +469,15 @@ class Journey(motion.MotionMilestones, C.CtlMilestones):
         require(state["geometry"]["digest"] == self.geometry_digest, f"geometry {state['geometry']['digest']}")
         require(state["geometry"]["region"]["status"] == "ready", "client region data not ready")
         self.check_ready_line(client)
+        if self.parker is not None:  # every waiting slot re-parked on this client
+            # At Ready the API has just answered: the full set is required here, a refusal is not a logout.
+            self.parker.probe(f"{client.name} ready", True, until_full=F.PARKED_READY_TIMEOUT, required=True)
         return state
+
+    def journey_client_up(self) -> bool:
+        """The journey's current client process is running (so its API must answer)."""
+        client = getattr(self, "client", None)
+        return client is not None and client.alive()
 
     def contract_required(self) -> bool:
         return self.launcher_contract == "required"
@@ -1447,6 +1477,9 @@ def main(argv=None) -> int:
     parser.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto")
     parser.add_argument("--server-area", choices=sorted(F.SERVER_AREAS) + ["none"], default="none")
     parser.add_argument("--ctl", help="eqoxide-headless-ctl, beside a copy of the client named eqoxide-headless")
+    parser.add_argument("--parked-waits", type=int, default=0, help="hold this many predicate waits for the journey")
+    parser.add_argument("--no-wait-route", action="store_true",
+                        help="a pinned client before POST /v2/player/wait: `ctl wait` exits 8 (wait_not_available)")
     args = parser.parse_args(argv)
     if args.variant == "motion" and args.server_area == "none":
         parser.error("the motion variant needs --server-area")

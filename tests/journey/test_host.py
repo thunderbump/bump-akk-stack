@@ -59,15 +59,19 @@ class Inputs(unittest.TestCase):
         roles = {v["role"] for v in F.VALIDATION_CLIENTS.values()}
         self.assertEqual(roles, {"routine", "older_client_check", "previous_routine", "historical"})
         self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v["role"] == "routine"],
+                         ["eb68b874a8cc2eb785511f712b4a572e23616e1c"])
+        self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v["role"] == "previous_routine"],
                          ["4e01bd7345576ef511e86f928a5015eeed828653"])
+        self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("wait_route")],
+                         ["eb68b874a8cc2eb785511f712b4a572e23616e1c"])
         contract = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("launcher_contract")]
-        self.assertEqual(contract, ["4e01bd7345576ef511e86f928a5015eeed828653", "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
+        self.assertEqual(contract, ["eb68b874a8cc2eb785511f712b4a572e23616e1c", "4e01bd7345576ef511e86f928a5015eeed828653", "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
                                     "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
                                     "a297c1a2491590dc31f8bfd0fb0a525c45855d4e",
                                     "ab56712f65c455990b4d05d882da733a5347e584",
                                     "1097f4689e4889c59fba7a1244d962c353406b31"])
         confirm = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("attack_confirmation")]
-        self.assertEqual(confirm, ["4e01bd7345576ef511e86f928a5015eeed828653", "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
+        self.assertEqual(confirm, ["eb68b874a8cc2eb785511f712b4a572e23616e1c", "4e01bd7345576ef511e86f928a5015eeed828653", "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
                                    "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
                                    "a297c1a2491590dc31f8bfd0fb0a525c45855d4e"])
 
@@ -373,6 +377,91 @@ class RunVerdict(unittest.TestCase):
         self.argv += ["--variant", "ctl"]
         code, result = self.run_with(guest=guest_result())
         self.assertEqual(code, host.EXIT_USAGE)
+
+    def test_ctl_wait_variant_needs_the_cli(self):
+        self.argv += ["--variant", "ctl-wait"]
+        code, result = self.run_with(guest=guest_result())
+        self.assertEqual(code, host.EXIT_USAGE)
+
+    def test_ctl_wait_is_observer_only(self):
+        (self.root / "ctl").write_bytes(b"ctl-bytes")
+        self.argv += ["--variant", "ctl-wait", "--ctl", str(self.root / "ctl"), "--evidence", "client-api"]
+        code, result = self.run_with(guest=guest_result())
+        self.assertEqual(code, host.EXIT_USAGE)
+        self.assertIn("observer mode only", result["failure"]["message"])
+
+    def test_parked_waits_passed_to_the_guest(self):
+        self.argv += ["--variant", "kill-respawn", "--parked-waits", "16"]
+        code, result = self.run_with(guest=guest_result(names=F.VARIANTS["kill-respawn"]["milestones"]))
+        i = FakeContainer.last_argv.index("--parked-waits")
+        self.assertEqual((FakeContainer.last_argv[i + 1], result["parked_waits"]), ("16", 16))
+
+    def test_parked_waits_bounds_and_variants(self):
+        for extra in (["--parked-waits", "17"], ["--parked-waits", "-1"], ["--parked-waits", "8"],
+                      ["--parked-waits", "4", "--variant", "login-failure"]):
+            with self.subTest(extra=extra):
+                saved = list(self.argv)
+                self.argv += extra
+                code, result = self.run_with(guest=guest_result())
+                self.argv[:] = saved
+                self.assertEqual(code, host.EXIT_USAGE)
+                for f in (self.root / "runs").glob("*/result.json"):
+                    f.unlink()
+
+    def test_wait_features_refused_for_a_pinned_client_without_the_route(self):
+        client = host.sha256(self.root / "client")
+        for pin, extra, expected in (({"revision": "a" * 40, "role": "historical"}, ["--parked-waits", "16"], False),
+                                     ({"revision": "b" * 40, "role": "routine", "wait_route": True},
+                                      ["--parked-waits", "16"], True)):
+            with self.subTest(pin=pin["revision"][:1]):
+                saved = list(self.argv)
+                self.argv += extra
+                with mock.patch.dict(F.VALIDATION_CLIENTS, {client: pin}):
+                    code, result = self.run_with(guest=guest_result())
+                self.argv[:] = saved
+                if expected:
+                    self.assertEqual(result["parked_waits"], 16)
+                else:
+                    self.assertEqual(code, host.EXIT_USAGE)
+                    self.assertIn("POST /v2/player/wait", result["failure"]["message"])
+                for f in (self.root / "runs").glob("*/result.json"):
+                    f.unlink()
+
+    def test_guest_verdict_failure_fails_the_host(self):
+        """A run-level guest failure (parked waits, final leak scan) with every milestone row passing."""
+        for failures in (["not every wait was parked after ['move']"], ["credential leak in the final scan after cleanup"],
+                         []):
+            with self.subTest(failures=failures):
+                guest = {**guest_result(status="FAIL"), "verdict_failures": failures,
+                         "parked_waits": {"problems": failures}}
+                code, result = self.run_with(guest=guest, run={"exit": 1, "oom_killed": False, "timed_out": False})
+                self.assertEqual((code, result["status"], result["first_failed_milestone"]),
+                                 (host.EXIT_FAIL, "FAIL", "guest_verdict"))
+                if failures:
+                    self.assertIn(failures[0], result["failure"]["message"])
+                for f in (self.root / "runs").glob("*/result.json"):
+                    f.unlink()
+
+    def test_passing_guest_has_no_verdict_row(self):
+        code, result = self.run_with(guest={**guest_result(), "verdict_failures": []})
+        self.assertNotIn("guest_verdict", [m["name"] for m in result["milestones"]])
+        self.assertEqual(result["status"], "PASS")
+
+    def test_no_wait_route_flag_for_an_old_pin_only(self):
+        client = host.sha256(self.root / "client")
+        for pin, flagged in ((None, False), ({"revision": "a" * 40, "role": "historical"}, True),
+                             ({"revision": "b" * 40, "role": "routine", "wait_route": True}, False)):
+            with self.subTest(pin=pin and pin["revision"][:1]):
+                with mock.patch.dict(F.VALIDATION_CLIENTS, {client: pin} if pin else {}):
+                    self.run_with(guest=guest_result())
+                self.assertEqual("--no-wait-route" in FakeContainer.last_argv, flagged)
+                for f in (self.root / "runs").glob("*/result.json"):
+                    f.unlink()
+
+    def test_no_parked_waits_by_default(self):
+        code, result = self.run_with(guest=guest_result())
+        self.assertNotIn("--parked-waits", FakeContainer.last_argv)
+        self.assertEqual(result["parked_waits"], 0)
 
     def test_motion_needs_a_server_area(self):
         self.argv += ["--variant", "motion"]

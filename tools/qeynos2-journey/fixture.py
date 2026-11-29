@@ -47,14 +47,20 @@ POSE_FILE = "clientab.pose"
 # in result.json as identity.client.validation_pin; never used as a gate.
 # `attack_confirmation` marks a client whose attack-on receipt becomes
 # `confirmed` by its first attributed swing (bump-eqoxide PR 13); the
-# kill-respawn variant then asserts that receipt (`attack_receipt`).
+# kill-respawn variant then asserts that receipt (`attack_receipt`). `wait_route` marks a client with
+# POST /v2/player/wait (bump-eqoxide PR 20): only such a pinned client may run `ctl-wait` or
+# `--parked-waits`.
 VALIDATION_CLIENTS = {
+    "76c7d51109020c95015916c428a73d0658f5867775fd42855bb42392097e19b8": {
+        "revision": "eb68b874a8cc2eb785511f712b4a572e23616e1c", "role": "routine", "launcher_contract": True,
+        "attack_confirmation": True, "wait_route": True,
+        "ctl_sha256": "6394bc0b51943b5a8785d219e2c31c98089ceb7bb8da263d64f64f7835060c29"},
     "453b541394cbbf8f0eefcbe19e426926cc5bbe9e73ceb829e71419745a579665": {
-        "revision": "4e01bd7345576ef511e86f928a5015eeed828653", "role": "routine", "launcher_contract": True,
+        "revision": "4e01bd7345576ef511e86f928a5015eeed828653", "role": "previous_routine", "launcher_contract": True,
         "attack_confirmation": True,
         "ctl_sha256": "cd76a5efadf14f3dcda841f1cbef3d64e2473e474e3ab8f67951c5d96e43d757"},
     "e95528a790a680b976443b4b5be5af3411c48b9606b77df67d5118d00403c7a4": {
-        "revision": "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9", "role": "previous_routine", "launcher_contract": True,
+        "revision": "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9", "role": "historical", "launcher_contract": True,
         "attack_confirmation": True},
     "d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc": {
         "revision": "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38", "role": "historical", "launcher_contract": True,
@@ -141,7 +147,11 @@ VARIANTS = {
             "milestones": ("observer_self_check", "server_start", "ctl_launch", "ctl_goto", "ctl_resume", "ctl_wait",
                            "ctl_camp", "ctl_bad_password", "ctl_stop", "ctl_files", "ctl_redaction")},
     "ctl-short": {"server_mode": SERVER_MODE, "milestones": ("observer_self_check", "server_start", "ctl_short")},
+    "ctl-wait": {"server_mode": SERVER_MODE,
+                 "milestones": ("observer_self_check", "server_start", "wait_launch", "wait_motion", "wait_combat",
+                                "wait_timeout", "wait_limit", "wait_cli", "wait_report")},
 }
+CTL_VARIANTS = ("ctl", "ctl-short", "ctl-wait")
 
 
 def variant_milestones(variant: str, area: str | None = None) -> tuple:
@@ -343,3 +353,26 @@ CTL_TRAVEL_SLACK = 1.0
 CTL_STATE_SETTLE = 2.0  # wait this long for a state snapshot that shows the goto at rest
 CTL_SUPERVISOR_EXIT = 1.0  # after the stops, let supervisors finish their records before the /proc sweep
 CTL_EVENT_DRAIN = 1.0
+
+# ctl-wait variant and parked waits (bump-eqoxide eb68b87, POST /v2/player/wait)
+WAIT_LIMIT = 16  # concurrent waits; the 17th gets 429 wait_limit_reached
+WAIT_DEADLINE_SLACK = 0.5  # a CLI return later than its timeout by more than this is flagged
+WAIT_CAUSE_TIMEOUT = 1.0  # how long to look for a wait's cause in the observer's rows
+WAIT_FAR_GOAL = (-980.0, 1194.0)  # inside the box, out of reach in WAIT_FAR_TIMEOUT_MS
+WAIT_FAR_TIMEOUT_MS = 300
+WAIT_PROMPT_MS = 2000  # the impossible wait (30 s timeout) must return well inside this
+WAIT_LEG2 = (-940.0, 1198.0)
+WAIT_MOVE = {"east": 1, "north": 0, "duration_ms": 100}  # about 3.5 units east, toward the rat's north side
+WAIT_FACE_HEADING = 90.0
+WAIT_RENEWAL_LEASE_MS = 500
+WAIT_PLAIN_TIMEOUT_MS = 500
+WAIT_PARK_TIMEOUT = 10.0
+WAIT_PARK_SETTLE = 0.3  # after the 16th connection, let its body be read and registered
+WAIT_REUSE_TIMEOUT_MS = 8000  # 16 waits started at once after the kill: each must time out, none refused
+WAIT_REAP_TIMEOUT = 20.0
+WAIT_HOLD_SLACK_MS = 20  # observer capture vs the client's arrival time of the swing
+PARKED_WAIT_TIMEOUT_MS = 120000  # the route's maximum; a parker re-registers at once
+PARKED_RETRY = 0.1
+PARKED_PROBE_TRIES = 5
+PARKED_REPLY_LIMIT = 1 << 20  # a parked wait reply larger than this is recorded as unexpected
+PARKED_READY_TIMEOUT = 3.0  # at a client's Ready, how long its parkers may take to reconnect

@@ -331,6 +331,12 @@ class CtlMilestones:
     @staticmethod
     def api_connected(port: int) -> bool:
         """Whether an established connection to the client's API port exists (the CLI has connected)."""
+        return CtlMilestones.api_connections(port) > 0
+
+    @staticmethod
+    def api_connections(port: int) -> int:
+        """Established connections whose local port is the client's API port (server side)."""
+        n = 0
         for table in ("/proc/net/tcp", "/proc/net/tcp6"):
             try:
                 rows = Path(table).read_text().splitlines()[1:]
@@ -339,8 +345,8 @@ class CtlMilestones:
             for row in rows:
                 cols = row.split()
                 if int(cols[1].rsplit(":", 1)[1], 16) == port and cols[3] == "01":
-                    return True
-        return False
+                    n += 1
+        return n
 
     def wait_quietly(self, probe, timeout: float):
         deadline = time.monotonic() + timeout
@@ -468,9 +474,24 @@ class CtlMilestones:
         require(int(stops[0].fields["sequence"]) == rests[0]["fields"]["sequence"], "the server stop is not the owned rest")
 
     def m_ctl_wait(self, ev):
-        rc, out = self.ctl("wait", "--dir", str(self.ctl_run))
-        ev["exit"], ev["error"] = rc, out.get("error")
-        require(rc == 8 and out.get("error") == "wait_not_available", f"ctl wait exited {rc}: {out.get('error')}")
+        """`ctl wait` (from eb68b87): exit 0 with the route's result, satisfied or timeout; exit 2 for a
+        predicate that is not JSON. The ctl-wait variant covers the route itself."""
+        if not self.wait_route:  # a pinned client before the route (4e01bd7): the CLI answers locally
+            rc, out = self.ctl("wait", "--dir", str(self.ctl_run))
+            ev["exit"], ev["error"] = rc, out.get("error")
+            require(rc == 8 and out.get("error") == "wait_not_available", f"ctl wait exited {rc}: {out.get('error')}")
+            return
+        cases = []
+        for name, args, want in (
+                ("satisfied", [json.dumps({"state": {"pointer": "/phase", "eq": "ready"}}), "--timeout-ms", "1000"],
+                 (0, "satisfied")),
+                ("timeout", [json.dumps({"state": {"pointer": "/phase", "eq": "never"}}), "--timeout-ms", "200"],
+                 (0, "timeout")),
+                ("not JSON", ["{not json"], (2, None))):
+            rc, out = self.ctl("wait", "--dir", str(self.ctl_run), *args, label=f"wait {name}", check_json=False)
+            cases.append({"case": name, "exit": rc, "result": (out or {}).get("result")})
+            require((rc, (out or {}).get("result")) == want, f"ctl wait {name}: exit {rc}, {(out or {}).get('result')}")
+        ev["cases"] = cases
 
     @staticmethod
     def exit_record(run_dir: Path) -> dict:
