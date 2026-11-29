@@ -59,14 +59,16 @@ class Inputs(unittest.TestCase):
         roles = {v["role"] for v in F.VALIDATION_CLIENTS.values()}
         self.assertEqual(roles, {"routine", "older_client_check", "previous_routine", "historical"})
         self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v["role"] == "routine"],
-                         ["ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38"])
+                         ["fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9"])
         contract = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("launcher_contract")]
-        self.assertEqual(contract, ["ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
+        self.assertEqual(contract, ["fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
+                                    "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
                                     "a297c1a2491590dc31f8bfd0fb0a525c45855d4e",
                                     "ab56712f65c455990b4d05d882da733a5347e584",
                                     "1097f4689e4889c59fba7a1244d962c353406b31"])
         confirm = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("attack_confirmation")]
-        self.assertEqual(confirm, ["ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
+        self.assertEqual(confirm, ["fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
+                                   "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
                                    "a297c1a2491590dc31f8bfd0fb0a525c45855d4e"])
 
     def test_missing_inputs(self):
@@ -128,6 +130,14 @@ class Table(unittest.TestCase):
         self.assertEqual(names[names.index("hit") + 1:names.index("camp")], ["kill", "attack_receipt", "death", "no_swing_after_death", "respawn"])
         self.assertEqual(F.VARIANTS["kill-respawn"]["server_mode"], "qeynos2-hunting-fast")
         self.assertEqual(F.VARIANTS["routine"]["server_mode"], "qeynos2-hunting")
+
+    def test_motion_table(self):
+        names = [m["name"] for m in host.milestone_table(None, {}, None, "motion")]
+        self.assertEqual(names, list(F.milestones("motion")))
+        self.assertEqual(names[names.index("entry") + 1:names.index("camp")],
+                         ["goto_stopped", "goto_arrived", "goto_timeout", "goto_z_mismatch", "face_heading",
+                          "face_entity", "jump", "jump_stop"])
+        self.assertIn("motion.py", host.HARNESS_FILES)
 
 
 def quiet(fn, *args):

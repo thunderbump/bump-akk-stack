@@ -524,6 +524,82 @@ class TransactionsUnblocked(unittest.TestCase):
                 checks.transactions_unblocked(state)
 
 
+class Motion(unittest.TestCase):
+    """Offline controls for the motion variant's checks (bump-eqoxide fb883ca)."""
+
+    def test_units(self):
+        self.assertEqual([checks.wire_heading(h) for h in (0.0, 90.0, 180.0, 270.0, 359.9)], [0, 1536, 1024, 512, 0])
+        self.assertEqual(checks.server_quantize(-931.999), -931.875)
+        self.assertEqual(checks.server_quantize(-928.5169), -928.5)
+        self.assertAlmostEqual(checks.facing_degrees([-927.8, 1194.0], [-935.0, 1194.0]), 90.0)
+        self.assertAlmostEqual(checks.facing_degrees([0, 0], [0, 5]), 0.0)
+        self.assertAlmostEqual(checks.facing_degrees([0, 0], [5, 0]), 270.0)
+        self.assertEqual(checks.overshoot([-932.0, 1194.0], [-932.5, 1194.0], [-928.5, 1194.0]), -0.5)
+        self.assertEqual(checks.overshoot([-933.0, 1194.0], [-932.5, 1194.0], [-928.5, 1194.0]), 0.5)
+
+    def receipt(self, **completion):
+        c = {"result": "arrived", "at_ms": 900, "final_position": [-932.0, 1194.0, 0.0], "distance_2d": 0.49, "dz": None,
+             "elapsed_ms": 99, "corrections": 0, "fell": False, "server_position": None,
+             "rest_update": {"n": 16, "seq": 2}}
+        c.update(completion)
+        return {"id": "g", "status": "applied_local", "terminal": True, "completion_pending": False,
+                "evidence": {"kind": "controller_goal"}, "completion": c}
+
+    def test_completion(self):
+        c = checks.completed_receipt(self.receipt(), kind="controller_goal", results=("arrived",))
+        checks.goto_completion(c)
+        for bad in ({**self.receipt(), "completion_pending": True}, {**self.receipt(), "status": "refused"},
+                    self.receipt(result="timeout"), {**self.receipt(), "evidence": {"kind": "controller_jump"}}):
+            with self.assertRaises(checks.CheckFailed, msg=bad):
+                checks.completed_receipt(bad, kind="controller_goal", results=("arrived",))
+        for bad in (self.receipt(fell=0)["completion"], self.receipt(corrections=-1)["completion"],
+                    {k: v for k, v in self.receipt()["completion"].items() if k != "rest_update"}):
+            with self.assertRaises(checks.CheckFailed, msg=bad):
+                checks.goto_completion(bad)
+
+    def row(self, **fields):
+        f = {"sequence": 2, "position": [-932.0062866210938, 1194.0, 3.125], "delta": [0.0, 0.0, 0.0], "heading": 1536,
+             "animation": 0, "reason": "rest"}
+        f.update(fields)
+        return {"n": 16, "dir": "out", "opcode_name": "OP_CLIENT_UPDATE", "command_id": "g", "fields": f}
+
+    def test_named_and_observed(self):
+        row = checks.named_update({"n": 16, "seq": 2}, {16: self.row()}, owner="g", reasons=("rest",))
+        for ref, rows in (({"n": 16, "seq": 3}, {16: self.row()}), ({"n": 17, "seq": 2}, {16: self.row()}),
+                          ({"n": 16, "seq": 2}, {16: {**self.row(), "command_id": "other"}}),
+                          ({"n": 16, "seq": 2}, {16: self.row(reason="keepalive")})):
+            with self.assertRaises(checks.CheckFailed):
+                checks.named_update(ref, rows, owner="g", reasons=("rest",))
+        seen = {"update_sequence": 2, "position": [-932.0062866210938, 1194.0, 3.125], "delta": [0.0, 0.0, 0.0],
+                "heading": 1536, "animation": 0}
+        self.assertEqual(checks.observed_update([seen], row), seen)
+        for bad in ([], [seen, seen], [{**seen, "position": [-932.0, 1194.0, 3.125]}], [{**seen, "animation": 14}]):
+            with self.assertRaises(checks.CheckFailed, msg=bad):
+                checks.observed_update(bad, row)
+        later = [seen, {**seen, "update_sequence": 3}]
+        checks.rest_is_final(later, 2)
+        with self.assertRaises(checks.CheckFailed):  # a moving update after the rest
+            checks.rest_is_final(later + [{**seen, "update_sequence": 4, "delta": [-1.0, 0.0, 0.0], "animation": 14}], 2)
+        stop = parse_line("gameplay attempt=1 outcome=stopped sequence=2 x=-932 y=1194 z=3.125")
+        checks.server_stop_matches(stop, seen["position"])
+        with self.assertRaises(checks.CheckFailed):
+            checks.server_stop_matches(stop, [-932.2, 1194.0, 3.125])
+
+    def test_airborne_arc(self):
+        # Live 20261129T163405Z-1f21de: two arc updates, one rest on landing.
+        up = lambda s, z, dz, a: {"update_sequence": s, "position": [-927.7964477539062, 1194.0, z],
+                                  "delta": [0.0, 0.0, dz], "animation": a}
+        arc = [up(7, 4.221301078796387, 1.0963, 2), up(8, 6.323692321777344, 2.1024, 5), up(9, 3.125, 0.0, 0)]
+        out = checks.airborne_arc(arc, ground_z=3.125, start_xy=[-927.7964477539062, 1194.0], rest_sequence=9)
+        self.assertEqual(out["airborne_updates"], 2)
+        for bad in (arc[2:], arc[:2] + [up(9, 4.0, 0.0, 0)], arc + [up(10, 3.125, 0.0, 0)],
+                    arc[:1] + [up(8, 6.0, 0.0, 0)] + arc[2:]):
+            with self.assertRaises(checks.CheckFailed, msg=bad):
+                checks.airborne_arc(bad, ground_z=3.125, start_xy=[-927.7964477539062, 1194.0], rest_sequence=9)
+        with self.assertRaises(checks.CheckFailed):  # landed somewhere else
+            checks.airborne_arc(arc, ground_z=3.125, start_xy=[-927.0, 1194.0], rest_sequence=9)
+
+
 class Pose(unittest.TestCase):
     def test_round_trip(self):
         pose = checks.parse_pose(b"qeynos2-pose-v1 Clientab 2 -931.25 1194 3.125 1536\n")

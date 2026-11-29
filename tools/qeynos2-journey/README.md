@@ -30,15 +30,17 @@ Maps must match the pinned fixture hashes in `fixture.py` unless
 
 ### Clients
 
-Routine runs use headless EQOxide `ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38`,
-binary SHA-256 `d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc`.
+Routine runs use headless EQOxide `fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9`,
+binary SHA-256 `e95528a790a680b976443b4b5be5af3411c48b9606b77df67d5118d00403c7a4`.
+It is the first client with `goto`, `face` and `jump` (the `motion` variant).
 This client implements the launcher contract below
 (`launcher_contract: true`) and confirms an attack-on by its first
 attributed swing (`attack_confirmation: true`, asserted by the
 kill-and-respawn `attack_receipt` milestone). The previous routine client is
-`a297c1a2491590dc31f8bfd0fb0a525c45855d4e` (binary
-`a946b53487819d8f84c87dbec09d642850fb7e162b492f6c713ce948fc7e159c`, also
-both). ab56712 (binary
+`ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38` (binary
+`d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc`, also
+both). a297c1a (binary
+`a946b53487819d8f84c87dbec09d642850fb7e162b492f6c713ce948fc7e159c`, both) and ab56712 (binary
 `a58dcdcdec6130e36b19192b745b337fd753ae02fb98eebc5f36e57b9ef9cb6b`, a
 launcher-contract client) is now historical. From Stack 6d04423, the kill-and-respawn
 variant needs 74394d3 or later, because there a lease renewal while attack
@@ -47,7 +49,7 @@ is on sends nothing and needs no target. Also run the older client
 `6271c614d1668d2966f68867e2cdab50df6b94f4c8339a37c1750c564c460505`) with the
 routine journey when a server change touches wire or transport.
 `fixture.VALIDATION_CLIENTS` lists both. It also lists the previous routine
-client and the historical ab56712, 1097f46 (binary
+client and the historical a297c1a, ab56712, 1097f46 (binary
 `ae3b5fbb3abadee6b87f174c05636713ec2641ca3b40a4c1df26aab06554e5fd`, a
 launcher-contract client), 74394d3, 64492b6, 9623e8a and fea4596, so that older results still name their role. `identity.client.validation_pin` in `result.json` names the
 matching role, or is null for any other client. Any client still runs. The
@@ -60,6 +62,47 @@ with `--census` for both the previous and the new routine client, and compare
 the `transport-census.json` files. Do not take a "no wire change" claim on
 trust. The census compares ACK, keepalive and session datagrams by count only;
 it records opcode, first payload byte and length for every client packet.
+
+Census record at the fb883ca pin (2026-11-29), against Rust b395aee, with
+`run --census` from Stack d09feeb. The candidate was run with
+`--launcher-contract required --attack-confirmation required` before its
+pin. The differences found, all listed:
+
+* **Kill-and-respawn: identical to ca15a39** in every client packet field,
+  datagram count and server line (24 reliable, 42 unreliable).
+* **Routine:** client packet metadata and every datagram count are
+  identical (20 reliable, 27 unreliable), and both clients sent
+  `[moving, rest]`. The server's samples differ. fb883ca's moving update
+  already carried X −931.875, so the server logged `moved` (sequence 0) and
+  `stopped` (sequence 1) at −931.875. ca15a39's carried −931.25, so the
+  server logged `moved` at −931.25, then `moved` and `stopped` at −931.875
+  (sequence 1). The same reasons with a different first-sample position is
+  the move's timer-driven variation in when the moving update is sent.
+* No server retransmissions. `transactions_blocked_until_relog` false and
+  `transactions_blocked_by` null at both session ends in all four runs.
+* **Stop flush, re-measured** after the unreviewed round-3 commit: in six
+  client-api routine runs (`20261129T162956Z-5ede63`, `…163034Z-382a7d`,
+  `…163112Z-030319`, `…163150Z-8ca073`, `…163228Z-62442c`,
+  `…163307Z-db6330`), the rest went out 12–42 ms after the 200 ms move lease
+  ended (accepted + 200 ms, client clock), 6/6 within 280 ms. Three runs
+  sent `[moving, rest]` and three `[rest]` alone. The server's stop preceded
+  the stop command in all six. The journeys never left the ground, and no
+  airborne behaviour appeared in them.
+
+| Run | fb883ca | ca15a39 |
+| --- | --- | --- |
+| Census, routine | `20261129T162640Z-1f7697` | `…162718Z-77b8ff` |
+| Census, kill-respawn | `…162756Z-c0c60a` | `…162856Z-ce0db0` |
+
+Qualification on merged d09feeb:
+
+| Journey | Run |
+| --- | --- |
+| Observer, routine | `20261129T162323Z-9b8df0` |
+| Observer, kill-respawn | `…162402Z-ba0209` |
+| Client-api, routine | `…162501Z-93f8e9` |
+| Client-api, kill-respawn | `…162538Z-1dd0fe` |
+| Login-failure | `…162637Z-db41cf` |
 
 Census record at the ca15a39 pin (2026-11-29), against Rust b395aee, with
 `run --census` from Stack ba3f8c3. The candidate was run with
@@ -505,6 +548,59 @@ Server facts at bump-eqemu-rust `75e8ffdf8393be1e6a38697c4798e13d7818073c`:
   sends nothing on the wire and needs no target. Older clients refuse the
   renewal without a target, or re-send `OP_AutoAttack 1`, so they fail
   `respawn`.
+
+## Motion variant
+
+`run --variant motion` drives `goto`, `face` and `jump` (bump-eqoxide
+fb883ca, docs/headless-player.md "Completions", "goto", "No rest update in
+mid-air" and "face and jump") and checks every client claim against the
+client's own packet trace, the observer's capture of the client's
+`OP_ClientUpdate` datagrams, and the server trace. It needs fb883ca or later.
+
+**The Rust server limits where this can go.** It accepts a position only on
+the fixture's flat strip, x in [−934, −924], |y − 1194| ≤ 0.5 and z within 1
+of 3.125 (bump-eqemu-rust b395aee `src/rof2/play.rs` `hunting_xy`), and
+rejects anything else as `outside_hunting_approach`. Every goal here is on
+the strip, so the longest goto is about 9 units, not 30–60. A jump's arc above
+z 4.125 is rejected; the jump milestones allow that one rejection reason
+only while they run, and record the lines.
+
+The observer decodes the client's own 48-byte unreliable `OP_ClientUpdate`
+(`observer.decode_client_update`, the server's `position_sample` layout):
+its own `update_sequence` (the trace's `fields.sequence`), position, delta,
+heading (wire units, 2048 per circle, clockwise from north) and animation.
+Its self-check now includes a moving and a resting update. In client-api
+mode the client's trace stands in for the observer: those comparisons are
+labelled `independent: false`, and only the server trace is independent.
+
+Every goto is checked the same way. The PUT's first settled receipt is
+`applied_local` with `controller_goal` evidence and `completion_pending: true`.
+The completion has the documented keys, `corrections` 0 and `fell` false
+(except across a jump), and a `command_completed` event carries the same
+completion. Its `rest_update {n, seq}` names a client-trace
+`OP_CLIENT_UPDATE` row owned by the goto with that `fields.sequence`, reason
+`rest` or `rest_requested`, zero delta and animation 0. Exactly one observed
+update has that sequence and the same position, delta, heading and
+animation. No later observed update moves. The server's last `stopped` line
+after the goto carries that sequence, at the rest position truncated to 1/8.
+Recorded for each: the overshoot (server stop minus goal, along the travel,
+positive past the goal) and the time from the last moving update to the rest.
+
+| Milestone | Passes when |
+| --- | --- |
+| `goto_stopped` | A goto 8.75 units west, and `stop` 0.1 s later. The completion is `stopped`, `by` the stop, short of the goal. The rest follows the stop's acceptance within 280 ms on the client clock and, in observer mode, the stop's PUT within 280 ms on the observer's clock: the stop-flush figure from fea4596. |
+| `goto_arrived` | A goto to (−932.5, 1194), tolerance 1.0. The completion is `arrived` with `distance_2d` ≤ 1.0, the observed rest is within 1.0 of the goal, and the server stop within 1.125. |
+| `goto_timeout` | A goto 7–8 units east with `timeout_ms` 100. The completion is `timeout`, short of the goal, after at least 100 ms of physics time. |
+| `goto_z_mismatch` | A goto on the strip with a goal z 10 above the feet and `z_tolerance` 1. The completion is `arrived_z_mismatch` with `distance_2d` ≤ 1.0 and `dz` about −10. |
+| `face_heading` | `face` 180° (south). The completion is `heading_sent` and names a trace row with reason `heading`, zero delta and animation 0. The observed update carries wire heading 1024 (`trunc((360 − ccw) × 2048 / 360) & 0xfff`) at the previous update's position. The server logs no motion: it does not report a heading-only update. |
+| `face_entity` | `face` the rat. The completion's heading is within 1° of the rat's bearing from the player (west: 90°, wire 1536), with the same update checks. |
+| `jump` | A jump in place. The receipt is `applied_local` with `controller_jump` and owes no completion. Until 1 s after the landing rest (the next keepalive is 1.3 s after it), the observer sees at least one update above the ground z, no zero-delta, animation-0 update above it, and exactly one rest, on landing, at the start x/y and ground z. The server logs no `stopped` (any before the landing would be a finding); its rejections of the arc are recorded. |
+| `jump_stop` | A goto toward whichever end of the strip is further, a `jump` and a `stop` at once. The completion is `stopped` and names a rest sent only after the landing: updates above the ground come before it and none of them is a rest. The rest and server stop pass the goto checks. |
+
+Not reachable on this server and fixture: a 30–60 unit goto (the strip),
+`blocked` (no obstacle on the strip), `fell` and deep drops (flat ground),
+water, server corrections during a goto (the server never corrects), and death
+during a goto (nothing attacks the player).
 
 ## Result
 

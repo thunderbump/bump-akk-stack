@@ -49,11 +49,14 @@ POSE_FILE = "clientab.pose"
 # `confirmed` by its first attributed swing (bump-eqoxide PR 13); the
 # kill-respawn variant then asserts that receipt (`attack_receipt`).
 VALIDATION_CLIENTS = {
+    "e95528a790a680b976443b4b5be5af3411c48b9606b77df67d5118d00403c7a4": {
+        "revision": "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9", "role": "routine", "launcher_contract": True,
+        "attack_confirmation": True},
     "d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc": {
-        "revision": "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38", "role": "routine", "launcher_contract": True,
+        "revision": "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38", "role": "previous_routine", "launcher_contract": True,
         "attack_confirmation": True},
     "a946b53487819d8f84c87dbec09d642850fb7e162b492f6c713ce948fc7e159c": {
-        "revision": "a297c1a2491590dc31f8bfd0fb0a525c45855d4e", "role": "previous_routine", "launcher_contract": True,
+        "revision": "a297c1a2491590dc31f8bfd0fb0a525c45855d4e", "role": "historical", "launcher_contract": True,
         "attack_confirmation": True},
     "a58dcdcdec6130e36b19192b745b337fd753ae02fb98eebc5f36e57b9ef9cb6b": {
         "revision": "ab56712f65c455990b4d05d882da733a5347e584", "role": "historical", "launcher_contract": True},
@@ -113,12 +116,16 @@ def passing(milestone: dict, evidence_mode: str, attack_confirmation: str = "aut
 # src/rof2/content.rs:166) and adds five milestones between hit and camp.
 KILL_RESPAWN = GUEST[:GUEST.index("hit") + 1] + ("kill", "attack_receipt", "death", "no_swing_after_death", "respawn") \
     + GUEST[GUEST.index("hit") + 1:]
+# Motion: goto, face and jump (bump-eqoxide fb883ca), all on the server's strip.
+MOTION = ("observer_self_check", "server_start", "entry", "goto_stopped", "goto_arrived", "goto_timeout",
+          "goto_z_mismatch", "face_heading", "face_entity", "jump", "jump_stop", "camp", "restart", "relog")
 VARIANTS = {
     "routine": {"server_mode": SERVER_MODE, "milestones": GUEST},
     # A wrong password ends a launcher-contract client with exit 4 (login_failed).
     "login-failure": {"server_mode": SERVER_MODE,
                       "milestones": ("observer_self_check", "server_start", "login_failure")},
     "kill-respawn": {"server_mode": "qeynos2-hunting-fast", "milestones": KILL_RESPAWN},
+    "motion": {"server_mode": SERVER_MODE, "milestones": MOTION},
 }
 
 
@@ -193,3 +200,32 @@ CAMP_TIMEOUT = 60.0
 SERVER_STOP_TIMEOUT = 10.0
 CHILD_STOP_TIMEOUT = 20.0
 LOG_LIMIT_BYTES = 64 * 1024 * 1024
+
+
+# Motion variant. The Rust server accepts positions only for x in [-934, -924]
+# and |y - 1194| <= 0.5, z within 1 of 3.125 (b395aee src/rof2/play.rs
+# ``hunting_xy``), so a goto longer than about 10 units is unreachable here.
+GOTO_TOLERANCE = 1.0  # the API minimum
+GOTO_TIMEOUT_MS = 5000
+GOTO_COMPLETION_TIMEOUT = 6.0
+GOTO_STOP_GOAL = (-933.75, 1194.0)  # from the seed at -925: 8.75 units west
+GOTO_STOP_AFTER = 0.1  # seconds after the goto's PUT; the walk takes about 0.25 s
+GOTO_ARRIVE_GOAL = (-932.5, 1194.0)
+GOTO_TIMEOUT_GOAL = (-924.25, 1194.0)
+GOTO_SHORT_TIMEOUT_MS = 100
+GOTO_Z_GOAL = (-931.0, 1194.0)
+GOTO_Z_ABOVE = 10.0  # goal z above the body's feet; the strip is flat
+GOTO_Z_TOLERANCE = 1.0
+STOP_FLUSH_BOUND_MS = 280  # the stop-flush figure Stack measured at fea4596 (6/6 within 280 ms)
+SERVER_STEP = 0.125  # the server truncates coordinates to 1/8
+MOTION_SETTLE = 0.2
+EVENT_TIMEOUT = 5.0
+FACE_COMPLETION_TIMEOUT = 3.0
+FACE_HEADING = 180.0  # degrees CCW from north: south
+FACE_ENTITY_DEGREES = 1.0
+ARC_REJECTION = "outside_hunting_approach"  # the server's answer to a sample above z 4.125
+JUMP_LAND_TIMEOUT = 3.0
+JUMP_AFTER_LAND = 1.0  # watch this long after the landing rest; the next keepalive is 1.3 s after it
+STRIP_MIDDLE_X = -929.0
+JUMP_STOP_WEST = (-933.5, 1194.0)
+JUMP_STOP_EAST = (-924.5, 1194.0)
