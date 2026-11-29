@@ -80,8 +80,10 @@ listed:
   `OP_SpawnAppearance`, then one `OP_AutoAttack 0`. The client documents
   this order, and it is still not the off-before-camp order coordination
   asked for.
-* **Attack receipt (new, kill-and-respawn).** The re-arm's receipt ended
-  `confirmed`, with `ack_to_swing_ms` 3646 (observer) and 3643 (client-api),
+* **Attack receipt (new, kill-and-respawn, Stack 3e87f3e, runs
+  `20261129T013722Z-8eaf26` observer and `…013822Z-ad6d8c` client-api).** The
+  re-arm's receipt ended `confirmed`, with `ack_to_swing_ms` 3646 (observer)
+  and 3643 (client-api),
   `loss_since_on {0, 0}`, and `target_command` `journey-target-1`. The first
   swing after the on, about 156 ms later, was passed over. The second swing
   confirmed the receipt about 262 ms after it arrived, which matches the 250
