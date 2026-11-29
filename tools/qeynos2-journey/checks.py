@@ -324,16 +324,29 @@ def confirming_rows(packets: list[int], rows: list[dict], *, on_command: str, pl
     return on, swing
 
 
+DAMAGE_BODY = ("source", "target", "type", "spell", "damage")
+
+
 def swing_matches_wire(swing: dict, damage_rows: list[dict], hits, *, player: int, rat: int,
-                       incarnation: int) -> dict:
+                       incarnation: int, all_rows: list[dict] | None = None) -> dict:
     """The evidence swing is one wire OP_Damage, paired with one server melee_hit.
 
     ``damage_rows`` and ``hits`` are the kill's ordered, already-paired damage
-    replies and server ``melee_hit`` lines (``melee_wire``). Returns the index
-    and the matched pair.
+    replies and server ``melee_hit`` lines (``melee_wire``). ``all_rows`` are
+    the evidence source's rows before deduplication: every copy of the
+    swing's sequence to that peer must carry the same body, so a conflicting
+    later copy cannot hide behind the first. Returns the index and the
+    matched pair.
     """
     f = swing["fields"]
     found = [i for i, d in enumerate(damage_rows) if d["sequence"] == swing["wire_seq"]]
+    if found and all_rows is not None:
+        peer = damage_rows[found[0]].get("dst_port")
+        copies = [r for r in all_rows if r.get("direction") == "server_to_client" and r.get("opcode") == "0x6f15"
+                  and r.get("sequence") == swing["wire_seq"] and r.get("dst_port") == peer]
+        bodies = {(tuple(r.get(k) for k in DAMAGE_BODY), r.get("payload_hex")) for r in copies}
+        require(len(bodies) == 1, f"{len(copies)} copies of OP_Damage sequence {swing['wire_seq']} with "
+                                  f"{len(bodies)} different bodies")
     require(len(found) == 1, f"{len(found)} wire OP_Damage replies with the evidence swing's sequence "
                              f"{swing['wire_seq']}")
     i = found[0]
@@ -346,6 +359,44 @@ def swing_matches_wire(swing: dict, damage_rows: list[dict], hits, *, player: in
             and int(hit.fields["incarnation"]) == incarnation and int(hit.fields["damage"]) == f["damage"],
             f"server line {hit.raw} does not match the evidence swing {f}")
     return {"index": i, "wire": d, "server": hit.raw}
+
+
+def rearm_states(states: list[str]) -> None:
+    """The re-arm's sampled receipt states: accepted (optional), then sent, then confirmed.
+
+    ``states`` is the sequence of distinct consecutive statuses read while
+    the kill ran. `sent` must be seen before `confirmed`; nothing else may
+    appear and no state may come back.
+    """
+    order = ["accepted", "sent", "confirmed"]
+    require(all(s in order for s in states) and states == sorted(states, key=order.index)
+            and len(set(states)) == len(states),
+            f"re-arm receipt states {states} are not accepted -> sent -> confirmed")
+    require(states[-2:] == ["sent", "confirmed"], f"re-arm receipt states {states}: sent never seen before confirmed")
+
+
+def attack_timing(*, ack_t: float, swing_t: float, earlier_ts: list[float], claimed_ms: int, min_ms: int,
+                  slack: float) -> dict:
+    """The confirming swing's timing in one clock, against the client's claim.
+
+    ``ack_t`` is when the cumulative ACK of the on arrived, ``swing_t`` when
+    the swing arrived, and ``earlier_ts`` when every earlier swing from the
+    player on the rat after the on arrived (all in seconds, one clock).
+    Requires the swing at least ``min_ms`` after the ACK and within
+    ``slack`` of ``claimed_ms``, and every earlier swing less than
+    ``min_ms`` after the ACK. In this fixture nothing else disqualifies a
+    swing (no ripostes, no casts, and no inbound gaps, asserted by
+    ``loss_since_on``), so an earlier swing past the bound means the client
+    skipped the first qualifying swing.
+    """
+    gap = swing_t - ack_t
+    require(gap >= min_ms / 1000 - slack, f"swing {gap * 1000:.1f} ms after the on's ACK, under {min_ms} ms")
+    require(abs(gap - claimed_ms / 1000) <= slack,
+            f"swing {gap * 1000:.1f} ms after the on's ACK; the client claims {claimed_ms} ms")
+    after = [round(t - ack_t, 4) for t in earlier_ts]
+    early = [a for a in after if a >= min_ms / 1000 + slack]
+    require(not early, f"earlier swings {early} s after the on's ACK already qualified; the client confirmed a later one")
+    return {"ack_to_swing_s": round(gap, 4), "earlier_swings_after_ack_s": after}
 
 
 def hp_percent(hp: int, max_hp: int) -> int:

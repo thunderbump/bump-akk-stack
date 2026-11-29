@@ -738,9 +738,9 @@ class Journey:
                 pass
             return out
 
-    def settle(self, name: str) -> dict:
-        """Poll one command's receipt until it is terminal or F.RECEIPT_SETTLE passes."""
-        deadline = time.monotonic() + F.RECEIPT_SETTLE
+    def settle(self, name: str, deadline: float | None = None) -> dict:
+        """Poll one command's receipt until it is terminal or F.RECEIPT_SETTLE (or ``deadline``) passes."""
+        deadline = time.monotonic() + F.RECEIPT_SETTLE if deadline is None else deadline
         while True:
             receipt = self.api.receipt(name)
             if receipt.get("terminal") or time.monotonic() > deadline:
@@ -757,10 +757,29 @@ class Journey:
         attack_at = time.monotonic()
         deadline = attack_at + F.KILL_TIMEOUT
 
+        # The re-arm's receipt, sampled while the kill runs: from bump-eqoxide
+        # a297c1a it is `sent` until its confirming swing (`attack_receipt`).
+        self.rearm_states, self.rearm_next_read = [], 0.0
+
+        def watch_rearm(force=False):
+            now = time.monotonic()
+            last = self.rearm_states[-1] if self.rearm_states else None
+            if not force and ((last and last["terminal"]) or now < self.rearm_next_read):
+                return last
+            self.rearm_next_read = now + F.REARM_POLL
+            receipt = self.api.receipt(F.REARM_COMMAND)
+            if last is None or receipt.get("status") != last["status"]:
+                self.rearm_states.append({"t": round(now - attack_at, 3), "status": receipt.get("status"),
+                                          "terminal": receipt.get("terminal") is True})
+            return self.rearm_states[-1]
+
         def renew():
             name = F.REARM_COMMAND if not renewals else f"journey-attack-k{len(renewals) + 1}"
+            before = watch_rearm(force=True)["status"] if renewals else None
             answer = self.try_command(name, {"kind": "attack", "lease_ms": F.KILL_LEASE_MS})
             record = {"id": name, "t": round(time.monotonic() - attack_at, 3), **answer}
+            if renewals:
+                record["rearm_status_before"] = before
             renewals.append(record)
             if not answer["accepted_by_client"]:
                 raise CheckFailed(f"client refused an attack command while the rat lived: {answer}")
@@ -776,6 +795,7 @@ class Journey:
         renew()
         seen_hits, due = 0, []
         while True:
+            watch_rearm()
             trace = self.trace(self.server)
             if trace.gameplay("npc_died"):
                 self.died_seen_at = time.monotonic()
@@ -799,6 +819,9 @@ class Journey:
         ev["attack_renewals"] = len(renewals)
         ev["attack_renewals_refused"] = [r for r in renewals if not r["accepted_by_client"]]
         ev["kill_renewal_receipts"] = [{"id": r["id"], "final": r.get("final_receipt")} for r in renewals]
+        watch_rearm(force=True)
+        ev["rearm_receipt_states"] = self.rearm_states
+        self.kill_renewals = renewals
         trace = self.trace(self.server)
         died = trace.gameplay("npc_died")[0]
         hits = trace.gameplay("melee_hit")
@@ -838,78 +861,118 @@ class Journey:
         self.kill_hits, self.kill_damage_rows = hits, damage_rows
 
     def m_attack_receipt(self, ev):
-        """The re-arm's receipt is confirmed by an attributed swing, checked against the wire and server.
+        """The re-arm's receipt goes sent -> confirmed by an attributed swing, checked independently.
 
         From bump-eqoxide a297c1a (PR 13) the attack that turns attack on
         stays `sent` until its first attributed swing, then becomes
-        `confirmed` (docs/headless-player.md "Attack receipts"). The client's
-        claim is cross-checked: the swing it names is a reliable inbound
-        OP_Damage in its own trace, the same sequence and body as an ACKed
-        OP_Damage in the wire evidence, and that reply pairs with a server
-        `melee_hit` on incarnation 1 (this server logs no misses). In
-        observer mode the observer's own capture times must allow the 400 ms
-        rule. A mismatch is a finding against the client. Lease renewals
-        stay `applied_local` (checked as they settle) and `target` ends
-        `unknown`. Not asserted unless attack confirmation is required.
+        `confirmed` (docs/headless-player.md "Attack receipts"). `kill`
+        sampled the receipt while the rat lived: `sent` must be seen before
+        `confirmed`. The client's claim is then cross-checked. The swing it
+        names is a reliable inbound OP_Damage in its own trace, and the same
+        sequence and body as one ACKed OP_Damage in the wire evidence, with
+        no conflicting copy. That reply pairs with a server `melee_hit` on
+        incarnation 1 (this server logs no misses). In observer mode the
+        observer's own capture of the server's ACK of the on and of the
+        swing must give at least 400 ms and agree with `ack_to_swing_ms`,
+        and no earlier swing may already have qualified. In client-api mode
+        only the server pairing is independent; the timing rests on the
+        client's own clock. A mismatch is a finding against the client.
+        Lease renewals stay `applied_local` (checked as they settle) and
+        `target` ends `unknown`. Asserted only when attack confirmation is
+        required; the timings are recorded first, so an `unknown` receipt
+        still reports them.
         """
         required = self.attack_confirmation == "required"
         ev["required"] = required
-        self.client_trace.refresh()
-        receipt = self.settle(F.REARM_COMMAND)
+        ev["timing_independent"] = self.evidence_mode == "observer"
+        deadline = time.monotonic() + F.RECEIPT_SETTLE  # one bound for every read here
+        receipt = self.settle(F.REARM_COMMAND, deadline)
         ev["receipt"] = receipt
-        ev["routine_attack_receipt"] = self.settle("journey-attack-1")  # observation only
-        ev["target_receipt"] = self.settle(F.TARGET_COMMAND)
+        ev["receipt_states_during_kill"] = self.rearm_states
         evidence = receipt.get("evidence") if isinstance(receipt.get("evidence"), dict) else {}
         packets = evidence.get("packets") if isinstance(evidence.get("packets"), list) else []
+        self.client_trace.refresh()
         outbound = self.client_trace.outbound("OP_AUTO_ATTACK")
         rows = outbound + [r for r in self.client_trace.raw if r.get("opcode_name") != "OP_AUTO_ATTACK"]
-        named = [r for r in rows if r.get("n") in packets]
         on_rows = [r for r in outbound if r.get("command_id") == F.REARM_COMMAND and r.get("first_byte") == 1]
-        on_at = on_rows[0]["at_ms"] if len(on_rows) == 1 else None
-        # Timings first, so an `unknown` receipt still reports them.
+        on = on_rows[0] if len(on_rows) == 1 else None
+
+        def self_swing(r):
+            f = r.get("fields") or {}
+            return (r.get("dir") == "in" and r.get("opcode_name") == "OP_DAMAGE" and f.get("source") == self.player
+                    and f.get("target") == self.rat and f.get("type") in F.MELEE_DAMAGE_TYPES
+                    and f.get("spell") == F.NO_SPELL and isinstance(f.get("damage"), int) and f["damage"] >= 0)
+
+        # Timings first (client clock), so a receipt that is not confirmed still reports them.
+        swings = [r for r in self.client_trace.raw if on is not None and r.get("n", -1) > on["n"] and self_swing(r)]
         ev["self_swings_after_on"] = [
             {"n": r["n"], "wire_seq": r.get("wire_seq"), "arrived_at_ms": r.get("arrived_at_ms"),
-             "after_on_ms": None if on_at is None or r.get("arrived_at_ms") is None else r["arrived_at_ms"] - on_at,
-             "damage": (r.get("fields") or {}).get("damage"), "command_id": r.get("command_id")}
-            for r in self.client_trace.raw
-            if r.get("dir") == "in" and r.get("opcode_name") == "OP_DAMAGE" and on_at is not None
-            and r.get("n", -1) > on_rows[0]["n"] and (r.get("fields") or {}).get("source") == self.player]
+             "after_on_sent_ms": None if r.get("arrived_at_ms") is None else r["arrived_at_ms"] - on["at_ms"],
+             "damage": r["fields"]["damage"], "command_id": r.get("command_id")} for r in swings]
         ev["evidence_rows"] = [{k: r.get(k) for k in ("n", "dir", "opcode_name", "wire_seq", "at_ms", "arrived_at_ms",
                                                      "acked_at_ms", "command_id", "fields", "first_byte")}
-                               for r in named]
-        renewals = [r for r in self.api.receipts if r["id"].startswith("journey-attack-k") and r["id"] != F.REARM_COMMAND]
-        if receipt.get("updated_at_ms") is not None:
-            # A `sent` attack no longer blocks commands: renewals accepted before it settled.
-            ev["renewals_accepted_while_rearm_pending"] = [
-                r["id"] for r in renewals if (r["response"].get("accepted_at_ms") or 0) < receipt["updated_at_ms"]]
+                               for r in rows if r.get("n") in packets]
+        observer_ack = None
+        if self.evidence_mode == "observer" and on is not None:
+            wire_rows = self.wire_source.rows
+            sent = [r for r in wire_rows if r.get("opcode") == "0x109d" and r["direction"] == "client_to_server"
+                    and r.get("on") == 1 and r.get("sequence") == on.get("wire_seq")]
+            if len(sent) >= 1:
+                first = sent[0]
+                acks = [r for r in wire_rows if r["direction"] == "server_to_client" and "ACK" in r
+                        and r["dst_port"] == first["src_port"] and r["monotonic"] >= first["monotonic"]
+                        and ((r["ACK"] - first["sequence"]) & 0xFFFF) < 0x8000]
+                observer_ack = {"on_sent": first["monotonic"], "on_copies": len(sent),
+                                "ack": acks[0] if acks else None}
+                ev["observer_on"] = {"sequence": first["sequence"], "copies": len(sent),
+                                     "ack": acks[0]["ACK"] if acks else None,
+                                     "send_to_ack_s": round(acks[0]["monotonic"] - first["monotonic"], 4) if acks else None,
+                                     "swings_after_ack_s": [round(d["monotonic"] - acks[0]["monotonic"], 4)
+                                                            for d in self.kill_damage_rows
+                                                            if acks and d["monotonic"] > first["monotonic"]]}
+        # Observation only; a read error is recorded, never fatal.
+        try:
+            ev["routine_attack_receipt"] = self.settle("journey-attack-1", deadline)
+        except (OSError, ValueError) as error:
+            ev["routine_attack_receipt_error"] = repr(error)
+        ev["renewals_while_rearm_sent"] = [r["id"] for r in getattr(self, "kill_renewals", [])
+                                           if r.get("rearm_status_before") == "sent"]
+        target = self.settle(F.TARGET_COMMAND, deadline)
+        ev["target_receipt"] = target
         if not required:
             return "not_applicable"
-        target = ev["target_receipt"]
+        checks.rearm_states([s["status"] for s in self.rearm_states])
         require(target.get("terminal") is True and target.get("status") == "unknown",
                 f"{F.TARGET_COMMAND} receipt {target.get('status')} ({target.get('reason')}), expected unknown")
         packets = checks.attack_confirmed(receipt, rat=self.rat, target_command=F.TARGET_COMMAND,
                                           min_ack_to_swing_ms=F.MIN_ACK_TO_SWING_MS)
         on, swing = checks.confirming_rows(packets, rows, on_command=F.REARM_COMMAND, player=self.player,
                                            rat=self.rat, melee_types=F.MELEE_DAMAGE_TYPES, no_spell=F.NO_SPELL)
-        # Client clock: the swing arrived at least the claimed time after the on was sent.
-        require(swing.get("arrived_at_ms") is not None
-                and swing["arrived_at_ms"] - on["at_ms"] >= evidence["ack_to_swing_ms"],
+        claimed = evidence["ack_to_swing_ms"]
+        # Client clock: the ACK came after the send, and no earlier swing was past the bound.
+        require(swing.get("arrived_at_ms") is not None and swing["arrived_at_ms"] - on["at_ms"] >= claimed,
                 f"client trace: swing arrived {swing.get('arrived_at_ms')} ms, on sent {on['at_ms']} ms, "
-                f"less than ack_to_swing_ms {evidence['ack_to_swing_ms']}")
+                f"less than ack_to_swing_ms {claimed}")
+        ack_ms = swing["arrived_at_ms"] - claimed
+        ev["client_clock"] = checks.attack_timing(
+            ack_t=ack_ms / 1000, swing_t=swing["arrived_at_ms"] / 1000, claimed_ms=claimed,
+            min_ms=F.MIN_ACK_TO_SWING_MS, slack=0.0,
+            earlier_ts=[r["arrived_at_ms"] / 1000 for r in swings if r["n"] < swing["n"]])
         match = checks.swing_matches_wire(swing, self.kill_damage_rows, self.kill_hits, player=self.player,
-                                          rat=self.rat, incarnation=F.RAT_INCARNATION)
+                                          rat=self.rat, incarnation=F.RAT_INCARNATION, all_rows=self.wire_source.rows)
         require(match["index"] > 0, f"the evidence swing is the routine hit before the re-arm: {match['server']}")
         match["evidence"] = "wire_observed" if self.evidence_mode == "observer" else "client_reported"
         ev["wire_and_server_match"] = match
         if self.evidence_mode == "observer":
-            ons = [r for r in self.auto_attack_rows(0.0, time.monotonic(), trace=False)["observer"]
-                   if r["on"] == 1 and r["sequence"] == on["wire_seq"]]
-            require(len(ons) == 1, f"observer saw {len(ons)} OP_AutoAttack 1 with the on's sequence {on['wire_seq']}")
-            gap = match["wire"]["monotonic"] - ons[0]["t"]
-            ev["observer_on_to_swing_s"] = round(gap, 4)
-            require(gap >= F.MIN_ACK_TO_SWING_MS / 1000 - F.OBSERVER_TIME_SLACK,
-                    f"observer: swing {gap:.3f}s after the on was sent; the client claims >= "
-                    f"{F.MIN_ACK_TO_SWING_MS} ms after its ACK")
+            require(observer_ack is not None, f"observer saw no OP_AutoAttack 1 with the on's sequence {on['wire_seq']}")
+            require(observer_ack["ack"] is not None,
+                    f"observer saw no server ACK covering the on's sequence {on['wire_seq']}")
+            ack_t = observer_ack["ack"]["monotonic"]
+            ev["observer_clock"] = checks.attack_timing(
+                ack_t=ack_t, swing_t=match["wire"]["monotonic"], claimed_ms=claimed,
+                min_ms=F.MIN_ACK_TO_SWING_MS, slack=F.OBSERVER_TIME_SLACK,
+                earlier_ts=[d["monotonic"] for d in self.kill_damage_rows[:match["index"]]
+                            if d["monotonic"] > observer_ack["on_sent"]])
 
     def m_death(self, ev):
         trace = self.trace(self.server)
@@ -1114,7 +1177,10 @@ class Journey:
         checks.auto_attack_window(attacks, died_at=self.died_seen_at, rearm_command=F.REARM_COMMAND)
         # Observation only: what the re-arm's receipt and the client trace say
         # about swings on the new incarnation.
-        ev["rearm_receipt_after_resume"] = self.api.receipt(F.REARM_COMMAND)
+        try:
+            ev["rearm_receipt_after_resume"] = self.api.receipt(F.REARM_COMMAND)
+        except (OSError, ValueError) as error:
+            ev["rearm_receipt_after_resume_error"] = repr(error)
         ev["resumed_damage_trace_row"] = {k: api_damage[0].get(k) for k in ("n", "wire_seq", "command_id", "fields")}
         target = self.settle("journey-target-respawned")
         ev["retarget_receipt"] = target

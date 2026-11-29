@@ -143,9 +143,21 @@ class DatagramTests(unittest.TestCase):
         self.assertEqual(self.decode(ack, src=PEER_PORT, dst=ZONE_PORT), {
             "direction": "client_to_server", "ACK": 0xabcd,
         })
-        self.assertIsNone(self.decode(ack))
+        self.assertEqual(self.decode(ack), {"direction": "server_to_client", "ACK": 0xabcd})
+        self.assertIsNone(self.decode(ack, src=PEER_PORT, dst=PEER_PORT))
         for wrong in (ack[:-1], ack + b"\x00", b"\x00\x14" + ack[2:]):
             self.assertIsNone(self.decode(wrong, src=PEER_PORT, dst=ZONE_PORT))
+            self.assertIsNone(self.decode(wrong))
+
+    def test_server_acks_are_not_replies(self):
+        reply = {"direction": "server_to_client", "sequence": 5, "opcode": "0x58e2", "src_port": ZONE_PORT,
+                 "dst_port": PEER_PORT, "monotonic": 1.0}
+        server_ack = {"direction": "server_to_client", "ACK": 9, "src_port": ZONE_PORT, "dst_port": PEER_PORT,
+                      "monotonic": 1.5}
+        client_ack = {"direction": "client_to_server", "ACK": 5, "src_port": PEER_PORT, "dst_port": ZONE_PORT,
+                      "monotonic": 2.0}
+        pairs = observer.correlate({"error": None, "rows": [reply, server_ack, client_ack]})
+        self.assertEqual([p["reply"] for p in pairs], [reply])
 
 
 class FrameTests(unittest.TestCase):

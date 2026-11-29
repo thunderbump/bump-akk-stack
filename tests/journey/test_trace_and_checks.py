@@ -420,6 +420,55 @@ class AttackConfirmation(unittest.TestCase):
                                       player=1, rat=2, incarnation=1)
 
 
+class AttackTiming(unittest.TestCase):
+    def timing(self, **kw):
+        args = {"ack_t": 10.0, "swing_t": 13.646, "earlier_ts": [10.145], "claimed_ms": 3646, "min_ms": 400,
+                "slack": 0.010}
+        args.update(kw)
+        return checks.attack_timing(**args)
+
+    def test_good(self):
+        out = self.timing()
+        self.assertEqual(out["ack_to_swing_s"], 3.646)
+        self.assertEqual(out["earlier_swings_after_ack_s"], [0.145])
+        self.timing(earlier_ts=[], swing_t=10.4, claimed_ms=400)
+
+    def test_refused(self):
+        for kw in ({"swing_t": 10.389, "claimed_ms": 400},  # under 400 ms after the ACK
+                   {"claimed_ms": 400},  # the claim disagrees with the observer by 3.2 s
+                   {"claimed_ms": 3660},  # 14 ms off
+                   {"earlier_ts": [10.145, 10.5]}):  # an earlier swing had already qualified
+            with self.assertRaises(checks.CheckFailed, msg=kw):
+                self.timing(**kw)
+
+    def test_replayed_later_swing_refused(self):
+        # Observer run 20261129T013722Z-8eaf26 rebased: ACK, then swings 0.145, 3.646, 7.149 s later.
+        # A receipt naming the third swing (sequence 16) with an honest claim must fail.
+        with self.assertRaises(checks.CheckFailed):
+            self.timing(swing_t=17.149, claimed_ms=7149, earlier_ts=[10.145, 13.646])
+
+    def test_rearm_states(self):
+        checks.rearm_states(["accepted", "sent", "confirmed"])
+        checks.rearm_states(["sent", "confirmed"])
+        for bad in (["accepted", "confirmed"], ["confirmed"], ["sent"], ["sent", "unknown"],
+                    ["sent", "confirmed", "sent"], ["accepted", "sent", "accepted", "sent", "confirmed"]):
+            with self.assertRaises(checks.CheckFailed, msg=bad):
+                checks.rearm_states(bad)
+
+    def test_conflicting_copy_refused(self):
+        d = {"direction": "server_to_client", "opcode": "0x6f15", "sequence": 14, "dst_port": 5, "source": 1,
+             "target": 2, "type": 4, "spell": 65535, "damage": 2, "payload_hex": "aa"}
+        hit = parse_line("gameplay attempt=1 outcome=melee_hit source_entity=1 target_entity=2 incarnation=1 "
+                         "spawn_id=1 npc_type=1 damage=2 hp_before=9 hp_after=7")
+        swing = {"wire_seq": 14, "fields": {"source": 1, "target": 2, "type": 4, "spell": 65535, "damage": 2}}
+        checks.swing_matches_wire(swing, [d], [hit], player=1, rat=2, incarnation=1, all_rows=[d, dict(d)])
+        other = {**d, "damage": 3, "payload_hex": "bb"}
+        with self.assertRaises(checks.CheckFailed):
+            checks.swing_matches_wire(swing, [d], [hit], player=1, rat=2, incarnation=1, all_rows=[d, other])
+        checks.swing_matches_wire(swing, [d], [hit], player=1, rat=2, incarnation=1,
+                                  all_rows=[d, {**other, "dst_port": 6}])  # another peer's stream
+
+
 class Pose(unittest.TestCase):
     def test_round_trip(self):
         pose = checks.parse_pose(b"qeynos2-pose-v1 Clientab 2 -931.25 1194 3.125 1536\n")

@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "qeynos2-journey"))
@@ -132,10 +133,12 @@ def quiet(fn, *args):
         return fn(*args)
 
 
-def guest_result(status="PASS", fail_at=None, reaped=True):
+def guest_result(status="PASS", fail_at=None, reaped=True, names=F.GUEST, statuses=None):
     rows, failure = [], None
-    for name in F.GUEST:
-        if fail_at == name:
+    for name in names:
+        if statuses and name in statuses:
+            rows.append({"name": name, "status": statuses[name]})
+        elif fail_at == name:
             rows.append({"name": name, "status": "fail"})
             failure = {"milestone": name, "type": "CheckFailed", "message": "boom", "traceback": "tb"}
         elif failure:
@@ -277,6 +280,30 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual(result["attack_confirmation"], "auto")
         i = FakeContainer.last_argv.index("--attack-confirmation")
         self.assertEqual(FakeContainer.last_argv[i + 1], "auto")
+
+    def kill_na(self):
+        return guest_result(names=F.VARIANTS["kill-respawn"]["milestones"],
+                            statuses={"attack_receipt": "not_applicable"})
+
+    def test_attack_receipt_not_applicable_verdict(self):
+        """not_applicable attack_receipt passes only when confirmation is not required."""
+        self.argv += ["--variant", "kill-respawn"]
+        code, result = self.run_with(guest=self.kill_na())
+        self.assertEqual((code, result["status"], result["attack_confirmation"]), (0, "PASS", "auto"))
+        for p in (self.root / "runs").glob("*/result.json"):
+            p.unlink()
+        self.argv += ["--attack-confirmation", "required"]
+        code, result = self.run_with(guest=self.kill_na())
+        self.assertEqual((code, result["status"], result["first_failed_milestone"]),
+                         (host.EXIT_FAIL, "FAIL", "attack_receipt"))
+
+    def test_attack_receipt_required_for_pinned_client(self):
+        pin = {"revision": "f" * 40, "role": "routine", "attack_confirmation": True}
+        self.argv += ["--variant", "kill-respawn"]
+        with mock.patch.dict(F.VALIDATION_CLIENTS, {host.sha256(self.root / "client"): pin}):
+            code, result = self.run_with(guest=self.kill_na())
+        self.assertEqual(result["attack_confirmation"], "required")
+        self.assertEqual((code, result["first_failed_milestone"]), (host.EXIT_FAIL, "attack_receipt"))
 
     def test_attack_confirmation_forced_for_candidate(self):
         self.argv += ["--attack-confirmation", "required"]
