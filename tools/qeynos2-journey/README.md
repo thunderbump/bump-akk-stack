@@ -557,13 +557,20 @@ mid-air" and "face and jump") and checks every client claim against the
 client's own packet trace, the observer's capture of the client's
 `OP_ClientUpdate` datagrams, and the server trace. It needs fb883ca or later.
 
-**The Rust server limits where this can go.** It accepts a position only on
-the fixture's flat strip, x in [−934, −924], |y − 1194| ≤ 0.5 and z within 1
-of 3.125 (bump-eqemu-rust b395aee `src/rof2/play.rs` `hunting_xy`), and
-rejects anything else as `outside_hunting_approach`. Every goal here is on
-the strip, so the longest goto is about 9 units, not 30–60. A jump's arc above
-z 4.125 is rejected; the jump milestones allow that one rejection reason
-only while they run, and record the lines.
+**The Rust server limits distance and jump coverage.** It accepts a position
+only on the fixture's flat strip, x in [−934, −924], |y − 1194| ≤ 0.5 and z
+within 1 of 3.125 (bump-eqemu-rust b395aee `src/rof2/play.rs` `hunting_xy`),
+and rejects anything else as `outside_hunting_approach`. Every goal here is
+on the strip, so the longest goto is about 9 units, not 30–60
+(central-87y2.13 tracks taking the area from zone data). The server rejects a
+jump's arc above z 4.125, so the jump milestones' arc assertions are
+**client-wire-only** on this server (`arc_assertions` in their evidence). Only
+those two milestones allow that rejection reason. They account for it
+one-for-one: every update in their window is on the strip in x/y, and there are exactly
+as many rejection lines on the attempt as updates above the ceiling
+(`server_acceptance` lists which updates the rule accepts and rejects; the
+server's line names no packet). A rejection is tolerated only if it is first
+read during that window.
 
 The observer decodes the client's own 48-byte unreliable `OP_ClientUpdate`
 (`observer.decode_client_update`, the server's `position_sample` layout):
@@ -573,29 +580,37 @@ Its self-check now includes a moving and a resting update. In client-api
 mode the client's trace stands in for the observer: those comparisons are
 labelled `independent: false`, and only the server trace is independent.
 
-Every goto is checked the same way. The PUT's first settled receipt is
-`applied_local` with `controller_goal` evidence and `completion_pending: true`.
+Every packet check uses the command's own window: the updates captured
+after the last one before its PUT, in capture order, whose own sequences
+must advance by one. In observer mode the whole session's captured
+sequences must equal the client trace's outbound sequences (at most one not
+yet drained), so a dropped or undecoded update fails rather than passing a
+check vacuously. Before each later command, and 0.35 s after the last
+motion, every update captured after the previous rest must still be a rest.
+
+Every goto is checked the same way. Its receipt events from the PUT's cursor
+include `applied_local` with `completion_pending: true`.
 The completion has the documented keys, `corrections` 0 and `fell` false
 (except across a jump), and a `command_completed` event carries the same
 completion. Its `rest_update {n, seq}` names a client-trace
 `OP_CLIENT_UPDATE` row owned by the goto with that `fields.sequence`, reason
 `rest` or `rest_requested`, zero delta and animation 0. Exactly one observed
-update has that sequence and the same position, delta, heading and
-animation. No later observed update moves. The server's last `stopped` line
+update in the window has that sequence and the same position, delta, heading
+and animation, with heading delta 0 and, when grounded, wire z 3.125. The server's last `stopped` line
 after the goto carries that sequence, at the rest position truncated to 1/8.
 Recorded for each: the overshoot (server stop minus goal, along the travel,
 positive past the goal) and the time from the last moving update to the rest.
 
 | Milestone | Passes when |
 | --- | --- |
-| `goto_stopped` | A goto 8.75 units west, and `stop` 0.1 s later. The completion is `stopped`, `by` the stop, short of the goal. The rest follows the stop's acceptance within 280 ms on the client clock and, in observer mode, the stop's PUT within 280 ms on the observer's clock: the stop-flush figure from fea4596. |
+| `goto_stopped` | A goto 8.75 units west, and `stop` 0.1 s after the goto's claim was read. The completion is `stopped`, `by` the stop, short of the goal. Within 280 ms of the stop (the stop-flush figure from fea4596): the server's `stopped` line, first seen by polling its log every 5 ms (an upper bound: the trace has no timestamps), the rest after the stop's acceptance on the client clock and, in observer mode, the rest after the stop's PUT on the observer's clock. |
 | `goto_arrived` | A goto to (−932.5, 1194), tolerance 1.0. The completion is `arrived` with `distance_2d` ≤ 1.0, the observed rest is within 1.0 of the goal, and the server stop within 1.125. |
 | `goto_timeout` | A goto 7–8 units east with `timeout_ms` 100. The completion is `timeout`, short of the goal, after at least 100 ms of physics time. |
 | `goto_z_mismatch` | A goto on the strip with a goal z 10 above the feet and `z_tolerance` 1. The completion is `arrived_z_mismatch` with `distance_2d` ≤ 1.0 and `dz` about −10. |
 | `face_heading` | `face` 180° (south). The completion is `heading_sent` and names a trace row with reason `heading`, zero delta and animation 0. The observed update carries wire heading 1024 (`trunc((360 − ccw) × 2048 / 360) & 0xfff`) at the previous update's position. The server logs no motion: it does not report a heading-only update. |
 | `face_entity` | `face` the rat. The completion's heading is within 1° of the rat's bearing from the player (west: 90°, wire 1536), with the same update checks. |
-| `jump` | A jump in place. The receipt is `applied_local` with `controller_jump` and owes no completion. Until 1 s after the landing rest (the next keepalive is 1.3 s after it), the observer sees at least one update above the ground z, no zero-delta, animation-0 update above it, and exactly one rest, on landing, at the start x/y and ground z. The server logs no `stopped` (any before the landing would be a finding); its rejections of the arc are recorded. |
-| `jump_stop` | A goto toward whichever end of the strip is further, a `jump` and a `stop` at once. The completion is `stopped` and names a rest sent only after the landing: updates above the ground come before it and none of them is a rest. The rest and server stop pass the goto checks. |
+| `jump` | A jump in place. The receipt is `applied_local` with `controller_jump` and owes no completion. Until 1 s after the landing rest (the next keepalive is 1.3 s after it), the window has at least one update above the ground z, each with vertical delta and none with zero delta, and exactly one rest, on landing, at the start x/y and ground z; its trace reason is `rest`. A server `stopped` on any sequence but the landing rest's is a finding. The landing rest is at the same x/y, so the server accepts it without logging (`landing_rest_logged`). |
+| `jump_stop` | A goto toward whichever end of the strip is further, a `jump`, and a `stop` as soon as the jump's receipt settles. The completion is `stopped` and names the landing rest: this command's window has an airborne update before it and no rest-shaped update. On the client clock the jump was accepted before the stop, the stop before the first airborne update was sent, and the rest more than 280 ms after the stop. The rest and server stop pass the goto checks. |
 
 Not reachable on this server and fixture: a 30–60 unit goto (the strip),
 `blocked` (no obstacle on the strip), `fell` and deep drops (flat ground),

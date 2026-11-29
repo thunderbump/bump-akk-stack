@@ -549,20 +549,55 @@ def observed_update(updates: list[dict], row: dict) -> dict:
     return u
 
 
-def updates_after(updates: list[dict], sequence: int) -> list[dict]:
-    """Observed updates after ``sequence`` (wrap-aware), in capture order."""
-    return [u for u in updates if forward(sequence, u["update_sequence"])]
+def rest_is_final(later: list[dict]) -> None:
+    """No moving update follows the rest: every update captured after it is zero delta, animation 0."""
+    moving = [u for u in later if not is_rest(u)]
+    require(not moving, f"moving updates after the rest: {moving[:3]}")
 
 
-def rest_is_final(updates: list[dict], rest_sequence: int) -> None:
-    """No moving update follows the rest: every later update is zero delta, animation 0."""
-    moving = [u for u in updates_after(updates, rest_sequence) if not is_rest(u)]
-    require(not moving, f"moving updates after the rest {rest_sequence}: {moving[:3]}")
+def sequences_progress(updates: list[dict]) -> None:
+    """Each captured update's own sequence is one past the previous one (u16)."""
+    seqs = [u["update_sequence"] for u in updates]
+    bad = [(a, b) for a, b in zip(seqs, seqs[1:]) if (b - a) & 0xFFFF != 1]
+    require(not bad, f"update sequences do not advance by one: {bad[:3]} in {seqs[:20]}")
 
 
-def last_moving_before(updates: list[dict], rest_sequence: int):
-    before = [u for u in updates if forward(u["update_sequence"], rest_sequence) and not is_rest(u)]
-    return before[-1] if before else None
+def capture_complete(observed: list[int], traced: list[int], *, undrained: int = 1) -> None:
+    """The observer captured every update the client traced, in order.
+
+    ``observed`` and ``traced`` are the session's update sequences in capture
+    and trace order. The capture must equal the trace's prefix of its length;
+    at most ``undrained`` traced updates may not have been captured yet.
+    """
+    require(observed == traced[:len(observed)] and len(traced) - len(observed) <= undrained,
+            f"observer captured {observed[-12:]} (of {len(observed)}), the client traced {traced[-12:]} "
+            f"(of {len(traced)}): an update was dropped or not decoded")
+
+
+STRIP_X = (-934.0, -924.0)
+STRIP_Y, STRIP_Y_SLACK, FLOOR_Z, Z_SLACK = 1194.0, 0.5, 3.125, 1.0
+
+
+def arc_rejections_accounted(updates: list[dict], lines, *, attempt: str) -> dict:
+    """Every tolerated ``outside_hunting_approach`` line is one update above the server's z ceiling.
+
+    The Rust server rejects a position off its strip or more than 1 from the
+    floor z (b395aee src/rof2/play.rs). Its rejection line names no packet, so
+    this accounts by count: every update in the window is on the strip in x/y,
+    the lines are all ``outside_hunting_approach`` on ``attempt``, and there
+    are exactly as many as updates whose z is out of range.
+    """
+    off = [u for u in updates if not (STRIP_X[0] <= u["position"][0] <= STRIP_X[1]
+                                      and abs(u["position"][1] - STRIP_Y) <= STRIP_Y_SLACK)]
+    require(not off, f"updates off the server's strip in x/y during the arc window: {off[:2]}")
+    high = [u["update_sequence"] for u in updates if abs(u["position"][2] - FLOOR_Z) > Z_SLACK]
+    wrong = [l.raw for l in lines if l.detail != "outside_hunting_approach" or l.attempt != attempt]
+    require(not wrong, f"unexpected rejections in the arc window: {wrong}")
+    require(len(lines) == len(high), f"{len(lines)} outside_hunting_approach lines for {len(high)} updates above "
+                                     f"the ceiling ({high})")
+    return {"rejected_sequences_by_rule": high,
+            "accepted_sequences_by_rule": [u["update_sequence"] for u in updates if u["update_sequence"] not in high],
+            "rejection_lines": len(lines), "attribution": "by count; the server's line names no packet"}
 
 
 def overshoot(stop_xy, goal_xy, start_xy) -> float:
@@ -590,8 +625,9 @@ def airborne_arc(updates: list[dict], *, ground_z: float, start_xy, rest_sequenc
     """
     above = [u for u in updates if u["position"][2] > ground_z]
     require(above, f"no update above ground z {ground_z}: the arc was not seen")
-    still_in_air = [u for u in above if is_rest(u)]
-    require(not still_in_air, f"rest update while airborne: {still_in_air[:2]}")
+    still_in_air = [u for u in above if all(d == 0 for d in u["delta"])]
+    require(not still_in_air, f"zero-delta update while airborne: {still_in_air[:2]}")
+    require(all(u["delta"][2] != 0 for u in above), f"an airborne update with no vertical motion: {above}")
     rests = [u for u in updates if is_rest(u)]
     require([u["update_sequence"] for u in rests] == [rest_sequence],
             f"rests {[u['update_sequence'] for u in rests]}, expected exactly the landing rest {rest_sequence}")

@@ -166,6 +166,18 @@ class DatagramTests(unittest.TestCase):
         # A server-direction 0x7dfc echo keeps its own decoder.
         self.assertEqual(self.decode(reliable(0x7dfc, bytes(24)))["direction"], "server_to_client")
 
+    def test_client_update_captured_from_the_pinned_client(self):
+        # A rest the pinned client fb883ca sent in run 20261129T163920Z-2cb45d (observer payload),
+        # against that update's fields in the client's own trace (goto_arrived rest_trace_row).
+        payload = bytes.fromhex("020001000000000000000000000000060000d7fe68c4000000000000484000409544"
+                                "000000000000000000000000")
+        row = observer.decode_client_update(payload)
+        trace = {"animation": 0, "delta": [0.0, 0.0, 0.0], "heading": 1536,
+                 "position": [-931.9818725585938, 1194.0, 3.125], "sequence": 2}
+        self.assertEqual((row["update_sequence"], row["position"], row["delta"], row["heading"], row["animation"],
+                          row["heading_delta"]),
+                         (trace["sequence"], trace["position"], trace["delta"], trace["heading"], trace["animation"], 0))
+
     def test_server_acks_are_not_replies(self):
         reply = {"direction": "server_to_client", "sequence": 5, "opcode": "0x58e2", "src_port": ZONE_PORT,
                  "dst_port": PEER_PORT, "monotonic": 1.0}

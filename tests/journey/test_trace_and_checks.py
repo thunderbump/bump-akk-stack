@@ -576,10 +576,10 @@ class Motion(unittest.TestCase):
         for bad in ([], [seen, seen], [{**seen, "position": [-932.0, 1194.0, 3.125]}], [{**seen, "animation": 14}]):
             with self.assertRaises(checks.CheckFailed, msg=bad):
                 checks.observed_update(bad, row)
-        later = [seen, {**seen, "update_sequence": 3}]
-        checks.rest_is_final(later, 2)
-        with self.assertRaises(checks.CheckFailed):  # a moving update after the rest
-            checks.rest_is_final(later + [{**seen, "update_sequence": 4, "delta": [-1.0, 0.0, 0.0], "animation": 14}], 2)
+        later = [{**seen, "update_sequence": 3}]
+        checks.rest_is_final(later)
+        with self.assertRaises(checks.CheckFailed):  # a moving update captured after the rest
+            checks.rest_is_final(later + [{**seen, "update_sequence": 4, "delta": [-1.0, 0.0, 0.0], "animation": 14}])
         stop = parse_line("gameplay attempt=1 outcome=stopped sequence=2 x=-932 y=1194 z=3.125")
         checks.server_stop_matches(stop, seen["position"])
         with self.assertRaises(checks.CheckFailed):
@@ -598,6 +598,72 @@ class Motion(unittest.TestCase):
                 checks.airborne_arc(bad, ground_z=3.125, start_xy=[-927.7964477539062, 1194.0], rest_sequence=9)
         with self.assertRaises(checks.CheckFailed):  # landed somewhere else
             checks.airborne_arc(arc, ground_z=3.125, start_xy=[-927.0, 1194.0], rest_sequence=9)
+        with self.assertRaises(checks.CheckFailed):  # above ground with no vertical motion, animation set
+            checks.airborne_arc([up(7, 4.2, 0.0, 2)] + arc[1:], ground_z=3.125,
+                                start_xy=[-927.7964477539062, 1194.0], rest_sequence=9)
+
+    def test_capture_and_sequences(self):
+        checks.capture_complete([0, 1, 2], [0, 1, 2])
+        checks.capture_complete([0, 1, 2], [0, 1, 2, 3])  # one not drained yet
+        for observed, traced in (([0, 2], [0, 1, 2]), ([0, 1], [0, 1, 2, 3]), ([0, 1, 2], [0, 1, 3])):
+            with self.assertRaises(checks.CheckFailed, msg=(observed, traced)):
+                checks.capture_complete(observed, traced)
+        checks.sequences_progress([{"update_sequence": s} for s in (65534, 65535, 0, 1)])
+        with self.assertRaises(checks.CheckFailed):
+            checks.sequences_progress([{"update_sequence": s} for s in (3, 5)])
+
+    def test_arc_rejections_accounted(self):
+        u = lambda s, x, z: {"update_sequence": s, "position": [x, 1194.0, z]}
+        reject = parse_line("entry attempt=1 stage=gameplay outcome=rejected outside_hunting_approach")
+        window = [u(10, -928.0, 3.125), u(11, -928.5, 6.3), u(12, -928.5, 4.2), u(13, -928.5, 3.125)]
+        out = checks.arc_rejections_accounted(window, [reject, reject], attempt="1")
+        self.assertEqual(out["rejected_sequences_by_rule"], [11, 12])
+        for lines in ([reject], [reject] * 3,
+                      [reject, parse_line("entry attempt=1 stage=gameplay outcome=rejected movement_too_fast")],
+                      [reject, parse_line("entry attempt=2 stage=gameplay outcome=rejected outside_hunting_approach")]):
+            with self.assertRaises(checks.CheckFailed, msg=[l.raw for l in lines]):
+                checks.arc_rejections_accounted(window, lines, attempt="1")
+        with self.assertRaises(checks.CheckFailed):  # an x step off the strip hidden by an altitude rejection
+            checks.arc_rejections_accounted(window + [u(14, -934.5, 6.0)], [reject] * 3, attempt="1")
+
+
+class RejectionTolerance(unittest.TestCase):
+    """guest.Journey.trace: a rejection is tolerated only if first read while its reason was allowed."""
+
+    class Server:
+        name = "server1"
+
+        def __init__(self):
+            self.lines = []
+
+        def text(self):
+            return "".join(l + "\n" for l in self.lines)
+
+    def journey(self):
+        import guest
+        stub = type("J", (), {})()
+        stub.allowed_rejections, stub.tolerated_rejections, stub.result = set(), set(), {}
+        return guest.Journey.trace.__get__(stub), stub
+
+    def test_window(self):
+        trace, stub = self.journey()
+        server = self.Server()
+        reject = "entry attempt=1 stage=gameplay outcome=rejected outside_hunting_approach"
+        server.lines.append("gameplay attempt=1 outcome=moved sequence=0 x=-925 y=1194 z=3.125")
+        trace(server)
+        stub.allowed_rejections.add("outside_hunting_approach")
+        server.lines.append(reject)
+        trace(server)  # read while allowed: tolerated from now on
+        stub.allowed_rejections.discard("outside_hunting_approach")
+        trace(server)
+        server.lines.append(reject)  # the same reason after the window: not tolerated
+        with self.assertRaises(checks.CheckFailed):
+            trace(server)
+        server.lines.pop()
+        stub.allowed_rejections.add("outside_hunting_approach")
+        server.lines.append("entry attempt=1 stage=gameplay outcome=rejected movement_too_fast")
+        with self.assertRaises(checks.CheckFailed):  # another reason is never tolerated
+            trace(server)
 
 
 class Pose(unittest.TestCase):
