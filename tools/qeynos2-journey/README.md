@@ -865,6 +865,18 @@ value. The scan therefore checks strings, keys and plain text, and the
 dependence test checks that no scalar changes with the password. The client's
 docs say the same.
 
+Acceptance on Stack 82b9df5 with client 4e01bd7 and Rust 98fc209: `ctl`
+`20261129T194349Z-2fb6ee` (14/14) and `ctl-short` `…194428Z-9611c2` (6/6).
+The resume held the interrupted PUT on the first try. The client held its
+receipt before `--resume`, and the resume returned it. The ID had one accepted
+and one completed event, the server one stop, and travel within one move's
+bound. The dependence test found no password-dependent scalar. The leak scan
+found no hit before or after cleanup, and every CLI-supervised process was
+gone. The five journeys and the motion variant (both modes) passed on the same
+head: `…194433Z-4d298e`, `…194512Z-e1f04b`, `…194613Z-d329f1`,
+`…194652Z-da7fe6`, `…194752Z-bc4185`, `…194755Z-15e9cb` and
+`…194939Z-25527e`.
+
 `run --variant ctl-short` starts the server with a per-run 7-letter lowercase
 password (never a JSON literal, never committed). `launch` without
 `--allow-short-password` must exit 2 with `password_too_short`. With the
