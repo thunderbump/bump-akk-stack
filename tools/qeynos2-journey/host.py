@@ -460,6 +460,9 @@ def command_run(args) -> int:
             # A pinned client that implements the launcher contract must follow it.
             result["launcher_contract"] = ("required" if pin.get("launcher_contract") or args.launcher_contract == "required"
                                            else "auto")
+            # Likewise a pinned client whose attack-on receipt is confirmed by a swing.
+            result["attack_confirmation"] = ("required" if pin.get("attack_confirmation")
+                                             or args.attack_confirmation == "required" else "auto")
             if result["harness"].get("dirty"):
                 result["harness"]["warning"] = "harness files differ from the recorded commit"
             pre["inputs"] = {"name": "inputs", "status": "pass", "seconds": round(time.monotonic() - at, 3)}
@@ -485,7 +488,8 @@ def command_run(args) -> int:
                         ], ["python3", "-B", "-s", "-E", "/journey/census.py" if args.census else "/journey/guest.py", "--output", "/output",
                             "--server", "/inputs/server", "--client", "/inputs/client", "--maps", "/inputs/maps",
                             "--variant", args.variant, "--evidence", args.evidence,
-                            "--launcher-contract", result["launcher_contract"]])
+                            "--launcher-contract", result["launcher_contract"],
+                            "--attack-confirmation", result["attack_confirmation"]])
                         result["environment"] = {"daemon": daemon.record, "container_argv": container.argv}
                         pre["environment"] = {"name": "environment", "status": "pass",
                                               "seconds": round(time.monotonic() - at, 3)}
@@ -546,7 +550,7 @@ def command_run(args) -> int:
         result["cleanup"] = cleanup
         table = milestone_table(guest_rows, pre, cleanup_ok, args.variant)
         result["milestones"] = table
-        failed = [m for m in table if not F.passing(m, args.evidence)]
+        failed = [m for m in table if not F.passing(m, args.evidence, result.get("attack_confirmation", "auto"))]
         first = next((m for m in failed if m["status"] == "fail"), failed[0] if failed else None)
         if first is None:
             exit_code = EXIT_PASS
@@ -703,6 +707,9 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--launcher-contract", choices=("auto", "required"), default="auto",
                      help="require the headless launcher contract (EQOXIDE_READY/EXIT, exit codes) even for an "
                           "unpinned candidate; pinned contract clients always require it")
+    run.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto",
+                     help="in kill-respawn, require the re-arm's receipt to be confirmed by an attributed swing "
+                          "(bump-eqoxide a297c1a+) even for an unpinned candidate; pinned such clients always do")
     run.add_argument("--census", action="store_true",
                      help="also record a passive datagram census (output/evidence/transport-census.json)")
     run.add_argument("--variant", choices=sorted(F.VARIANTS), default="routine",

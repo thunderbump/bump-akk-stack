@@ -58,10 +58,13 @@ class Inputs(unittest.TestCase):
         roles = {v["role"] for v in F.VALIDATION_CLIENTS.values()}
         self.assertEqual(roles, {"routine", "older_client_check", "previous_routine", "historical"})
         self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v["role"] == "routine"],
-                         ["ab56712f65c455990b4d05d882da733a5347e584"])
+                         ["a297c1a2491590dc31f8bfd0fb0a525c45855d4e"])
         contract = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("launcher_contract")]
-        self.assertEqual(contract, ["ab56712f65c455990b4d05d882da733a5347e584",
+        self.assertEqual(contract, ["a297c1a2491590dc31f8bfd0fb0a525c45855d4e",
+                                    "ab56712f65c455990b4d05d882da733a5347e584",
                                     "1097f4689e4889c59fba7a1244d962c353406b31"])
+        confirm = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("attack_confirmation")]
+        self.assertEqual(confirm, ["a297c1a2491590dc31f8bfd0fb0a525c45855d4e"])
 
     def test_missing_inputs(self):
         with self.assertRaises(host.UsageError):
@@ -108,11 +111,18 @@ class Table(unittest.TestCase):
         self.assertFalse(F.passing({"name": "entry", "status": "not_applicable"}, "client-api"))
         self.assertFalse(F.passing({"name": "entry", "status": "not_run"}, "client-api"))
 
+    def test_not_applicable_attack_receipt_only_when_not_required(self):
+        na = {"name": "attack_receipt", "status": "not_applicable"}
+        self.assertTrue(F.passing(na, "observer", "auto"))
+        self.assertFalse(F.passing(na, "observer", "required"))
+        self.assertFalse(F.passing({"name": "kill", "status": "not_applicable"}, "observer", "auto"))
+        self.assertFalse(F.passing({"name": "attack_receipt", "status": "fail"}, "observer", "auto"))
+
     def test_kill_respawn_table(self):
         table = host.milestone_table(None, {}, None, "kill-respawn")
         names = [m["name"] for m in table]
         self.assertEqual(names, list(F.milestones("kill-respawn")))
-        self.assertEqual(names[names.index("hit") + 1:names.index("camp")], ["kill", "death", "no_swing_after_death", "respawn"])
+        self.assertEqual(names[names.index("hit") + 1:names.index("camp")], ["kill", "attack_receipt", "death", "no_swing_after_death", "respawn"])
         self.assertEqual(F.VARIANTS["kill-respawn"]["server_mode"], "qeynos2-hunting-fast")
         self.assertEqual(F.VARIANTS["routine"]["server_mode"], "qeynos2-hunting")
 
@@ -264,6 +274,16 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual(result["launcher_contract"], "auto")
         i = FakeContainer.last_argv.index("--launcher-contract")
         self.assertEqual(FakeContainer.last_argv[i + 1], "auto")
+        self.assertEqual(result["attack_confirmation"], "auto")
+        i = FakeContainer.last_argv.index("--attack-confirmation")
+        self.assertEqual(FakeContainer.last_argv[i + 1], "auto")
+
+    def test_attack_confirmation_forced_for_candidate(self):
+        self.argv += ["--attack-confirmation", "required"]
+        code, result = self.run_with(guest=guest_result())
+        self.assertEqual(result["attack_confirmation"], "required")
+        i = FakeContainer.last_argv.index("--attack-confirmation")
+        self.assertEqual(FakeContainer.last_argv[i + 1], "required")
 
     def test_census_refused_in_client_api_mode(self):
         code = quiet(host.main, self.argv + ["--census", "--evidence", "client-api"])

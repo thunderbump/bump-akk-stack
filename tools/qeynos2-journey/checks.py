@@ -260,5 +260,93 @@ def renewal_ok(receipt: dict, extends: str) -> str | None:
     return None
 
 
+def _uint(value) -> bool:
+    return type(value) is int and value >= 0
+
+
+def attack_confirmed(receipt: dict, *, rat: int, target_command: str, min_ack_to_swing_ms: int) -> list[int]:
+    """Check a confirmed attack-on receipt's fields; return its ``packets`` [on, swing].
+
+    The receipt shape is bump-eqoxide a297c1a docs/headless-player.md
+    "Attack receipts". Every field is checked for type and value; bools are
+    not integers here.
+    """
+    require(receipt.get("terminal") is True and receipt.get("status") == "confirmed",
+            f"attack receipt {receipt.get('status')} ({receipt.get('reason')}), terminal={receipt.get('terminal')}, "
+            "expected confirmed")
+    ev = receipt.get("evidence")
+    require(isinstance(ev, dict), f"attack receipt evidence {ev}")
+    keys = {"kind", "target_entity", "target_command", "combat_id", "ack_to_swing_ms", "loss_since_on", "packets"}
+    require(set(ev) == keys, f"attack evidence keys {sorted(ev)} != {sorted(keys)}")
+    require(ev["kind"] == "attributed_swing", f"attack evidence kind {ev['kind']}")
+    require(type(ev["target_entity"]) is int and ev["target_entity"] == rat,
+            f"attack evidence target_entity {ev['target_entity']} != rat {rat}")
+    require(ev["target_command"] == target_command,
+            f"attack evidence target_command {ev['target_command']} != {target_command}")
+    require(_uint(ev["combat_id"]), f"attack evidence combat_id {ev['combat_id']}")
+    require(_uint(ev["ack_to_swing_ms"]) and ev["ack_to_swing_ms"] >= min_ack_to_swing_ms,
+            f"attack evidence ack_to_swing_ms {ev['ack_to_swing_ms']} (< {min_ack_to_swing_ms} or not an integer)")
+    loss = ev["loss_since_on"]
+    require(isinstance(loss, dict) and set(loss) == {"inbound_gaps", "resent"}
+            and loss["inbound_gaps"] == 0 and type(loss["inbound_gaps"]) is int and _uint(loss["resent"]),
+            f"attack evidence loss_since_on {loss}")
+    packets = ev["packets"]
+    require(isinstance(packets, list) and len(packets) == 2 and all(_uint(n) for n in packets)
+            and packets[0] < packets[1], f"attack evidence packets {packets} (expected [on, swing])")
+    return packets
+
+
+def confirming_rows(packets: list[int], rows: list[dict], *, on_command: str, player: int, rat: int,
+                    melee_types: tuple, no_spell: int) -> tuple[dict, dict]:
+    """The client-trace rows the evidence names: its own on and the swing.
+
+    ``rows`` are client packet-trace rows; outbound OP_AUTO_ATTACK rows carry
+    ``first_byte`` (wire.ApiSource.outbound). The on must be the command's
+    reliable OP_AutoAttack 1; the swing a reliable inbound OP_Damage from
+    ``player`` on ``rat``, a weapon type, no spell, a hit or miss (damage >= 0).
+    """
+    by_n = {}
+    for row in rows:
+        require(row.get("n") not in by_n, f"client trace row n={row.get('n')} twice")
+        by_n[row.get("n")] = row
+    on, swing = by_n.get(packets[0]), by_n.get(packets[1])
+    require(on is not None, f"client trace has no row {packets[0]} (the evidence's on)")
+    require(swing is not None, f"client trace has no row {packets[1]} (the evidence's swing)")
+    require(on.get("dir") == "out" and on.get("opcode_name") == "OP_AUTO_ATTACK" and on.get("reliable")
+            and on.get("command_id") == on_command and on.get("first_byte") == 1 and _uint(on.get("wire_seq")),
+            f"evidence on row {on} is not {on_command}'s reliable OP_AutoAttack 1")
+    f = swing.get("fields") or {}
+    require(swing.get("dir") == "in" and swing.get("opcode_name") == "OP_DAMAGE" and swing.get("reliable")
+            and _uint(swing.get("wire_seq")), f"evidence swing row {swing} is not a reliable inbound OP_Damage")
+    require(f.get("source") == player and f.get("target") == rat and f.get("type") in melee_types
+            and f.get("spell") == no_spell and type(f.get("damage")) is int and f["damage"] >= 0,
+            f"evidence swing {f} is not a weapon hit or miss from {player} on {rat}")
+    return on, swing
+
+
+def swing_matches_wire(swing: dict, damage_rows: list[dict], hits, *, player: int, rat: int,
+                       incarnation: int) -> dict:
+    """The evidence swing is one wire OP_Damage, paired with one server melee_hit.
+
+    ``damage_rows`` and ``hits`` are the kill's ordered, already-paired damage
+    replies and server ``melee_hit`` lines (``melee_wire``). Returns the index
+    and the matched pair.
+    """
+    f = swing["fields"]
+    found = [i for i, d in enumerate(damage_rows) if d["sequence"] == swing["wire_seq"]]
+    require(len(found) == 1, f"{len(found)} wire OP_Damage replies with the evidence swing's sequence "
+                             f"{swing['wire_seq']}")
+    i = found[0]
+    d, hit = damage_rows[i], hits[i]
+    require((d["source"], d["target"], d["type"], d["spell"], d["damage"])
+            == (f["source"], f["target"], f["type"], f["spell"], f["damage"]),
+            f"wire OP_Damage {d} differs from the client's evidence swing {f}")
+    require(d["source"] == player and d["target"] == rat, f"wire OP_Damage {d} is not from {player} on {rat}")
+    require(int(hit.fields["source_entity"]) == player and int(hit.fields["target_entity"]) == rat
+            and int(hit.fields["incarnation"]) == incarnation and int(hit.fields["damage"]) == f["damage"],
+            f"server line {hit.raw} does not match the evidence swing {f}")
+    return {"index": i, "wire": d, "server": hit.raw}
+
+
 def hp_percent(hp: int, max_hp: int) -> int:
     return hp * 100 // max_hp

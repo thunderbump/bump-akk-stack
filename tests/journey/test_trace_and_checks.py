@@ -311,6 +311,115 @@ class HeldAttack(unittest.TestCase):
             self.assertIsNotNone(checks.renewal_ok(bad, "journey-attack-k1"), bad)
 
 
+class AttackConfirmation(unittest.TestCase):
+    """Offline controls for the confirmed attack receipt (bump-eqoxide a297c1a)."""
+
+    def receipt(self, **evidence):
+        ev = {"kind": "attributed_swing", "target_entity": 2, "target_command": "journey-target-1", "combat_id": 7,
+              "ack_to_swing_ms": 3504, "loss_since_on": {"inbound_gaps": 0, "resent": 0}, "packets": [23, 29]}
+        ev.update(evidence)
+        return {"id": "journey-attack-k1", "status": "confirmed", "terminal": True, "evidence": ev}
+
+    def check(self, receipt):
+        return checks.attack_confirmed(receipt, rat=2, target_command="journey-target-1", min_ack_to_swing_ms=400)
+
+    def test_good_receipt(self):
+        self.assertEqual(self.check(self.receipt()), [23, 29])
+        self.assertEqual(self.check(self.receipt(loss_since_on={"inbound_gaps": 0, "resent": 3})), [23, 29])
+
+    def test_bad_receipts(self):
+        bad = [
+            {**self.receipt(), "status": "unknown", "reason": "no_server_evidence_within_window"},
+            {**self.receipt(), "status": "sent", "terminal": False},
+            {**self.receipt(), "terminal": 1},
+            self.receipt(kind="lease_extended"),
+            self.receipt(target_entity=3),
+            self.receipt(target_entity=True),
+            self.receipt(target_command=None),
+            self.receipt(target_command="journey-target-respawned"),
+            self.receipt(combat_id=-1),
+            self.receipt(ack_to_swing_ms=399),
+            self.receipt(ack_to_swing_ms=400.5),
+            self.receipt(ack_to_swing_ms=None),
+            self.receipt(loss_since_on={"inbound_gaps": 1, "resent": 0}),
+            self.receipt(loss_since_on={"inbound_gaps": False, "resent": 0}),
+            self.receipt(loss_since_on={"inbound_gaps": 0}),
+            self.receipt(loss_since_on={"inbound_gaps": 0, "resent": -1}),
+            self.receipt(packets=[23]),
+            self.receipt(packets=[29, 23]),
+            self.receipt(packets=[23, True]),
+        ]
+        extra = self.receipt()
+        extra["evidence"]["extra"] = 1
+        bad.append(extra)
+        for receipt in bad:
+            with self.assertRaises(checks.CheckFailed, msg=receipt):
+                self.check(receipt)
+
+    def rows(self, **swing):
+        on = {"n": 23, "dir": "out", "opcode_name": "OP_AUTO_ATTACK", "reliable": True,
+              "command_id": "journey-attack-k1", "first_byte": 1, "wire_seq": 9, "at_ms": 4312}
+        hit = {"n": 29, "dir": "in", "opcode_name": "OP_DAMAGE", "reliable": True, "wire_seq": 14,
+               "arrived_at_ms": 7975, "fields": {"source": 1, "target": 2, "type": 4, "spell": 65535, "damage": 2}}
+        fields = swing.pop("fields", {})
+        hit = {**hit, **swing, "fields": {**hit["fields"], **fields}}
+        return [on, hit]
+
+    def find(self, rows, on_command="journey-attack-k1"):
+        return checks.confirming_rows([23, 29], rows, on_command=on_command, player=1, rat=2,
+                                      melee_types=F.MELEE_DAMAGE_TYPES, no_spell=F.NO_SPELL)
+
+    def test_rows_named_by_evidence(self):
+        on, swing = self.find(self.rows())
+        self.assertEqual((on["wire_seq"], swing["wire_seq"]), (9, 14))
+        self.find(self.rows(fields={"damage": 0}))  # a miss counts
+        for t in F.MELEE_DAMAGE_TYPES:
+            self.find(self.rows(fields={"type": t}))
+
+    def test_rows_refused(self):
+        bad = [self.rows(fields={"source": 2, "target": 1}), self.rows(fields={"target": 3}),
+               self.rows(fields={"type": 8}), self.rows(fields={"spell": 12}), self.rows(fields={"damage": -4}),
+               self.rows(dir="out"), self.rows(opcode_name="OP_MOB_HEALTH"), self.rows(reliable=False),
+               self.rows(wire_seq=None)]
+        for rows in bad:
+            with self.assertRaises(checks.CheckFailed, msg=rows):
+                self.find(rows)
+        rows = self.rows()
+        rows[0]["first_byte"] = 0
+        with self.assertRaises(checks.CheckFailed):
+            self.find(rows)
+        with self.assertRaises(checks.CheckFailed):
+            self.find(self.rows(), on_command="journey-attack-1")
+        with self.assertRaises(checks.CheckFailed):
+            self.find(self.rows()[:1])
+        with self.assertRaises(checks.CheckFailed):
+            self.find(self.rows() + [self.rows()[0]])  # a duplicate n
+
+    def hit(self, damage, before, incarnation=1, target=2):
+        return parse_line(f"gameplay attempt=1 outcome=melee_hit source_entity=1 target_entity={target} "
+                          f"incarnation={incarnation} spawn_id=1 npc_type=1 damage={damage} hp_before={before} "
+                          f"hp_after={before - damage}")
+
+    def test_swing_matches_wire_and_server(self):
+        damage_rows = [{"sequence": s, "source": 1, "target": 2, "type": 4, "spell": 65535, "damage": d}
+                       for s, d in ((10, 2), (12, 2), (14, 2), (16, 3))]
+        hits = [self.hit(2, 11), self.hit(2, 9), self.hit(2, 7), self.hit(3, 5)]
+        swing = self.rows()[1]
+        match = checks.swing_matches_wire(swing, damage_rows, hits, player=1, rat=2, incarnation=1)
+        self.assertEqual(match["index"], 2)
+        with self.assertRaises(checks.CheckFailed):  # no wire reply with that sequence
+            checks.swing_matches_wire({**swing, "wire_seq": 15}, damage_rows, hits, player=1, rat=2, incarnation=1)
+        with self.assertRaises(checks.CheckFailed):  # the wire body differs from the client's claim
+            checks.swing_matches_wire({**swing, "fields": {**swing["fields"], "damage": 3}}, damage_rows, hits,
+                                      player=1, rat=2, incarnation=1)
+        with self.assertRaises(checks.CheckFailed):  # the paired server line is another incarnation
+            checks.swing_matches_wire(swing, damage_rows, hits[:2] + [self.hit(2, 7, incarnation=2)] + hits[3:],
+                                      player=1, rat=2, incarnation=1)
+        with self.assertRaises(checks.CheckFailed):  # two wire replies under one sequence
+            checks.swing_matches_wire(swing, damage_rows + [damage_rows[2]], hits + [hits[2]],
+                                      player=1, rat=2, incarnation=1)
+
+
 class Pose(unittest.TestCase):
     def test_round_trip(self):
         pose = checks.parse_pose(b"qeynos2-pose-v1 Clientab 2 -931.25 1194 3.125 1536\n")
