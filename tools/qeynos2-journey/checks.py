@@ -650,7 +650,8 @@ def simulate_server(updates: list[dict], area: str, start, *, areas: dict) -> li
     x, y, z)`` and/or ``("stopped", seq, x, y, z)``. Not modelled: the speed
     budget (``movement_too_fast``), sequence order, camp and entity checks; a
     server line the model does not predict fails the comparison instead.
-    A missing ``heading_delta`` (client-trace rows) counts as 0.
+    A missing ``heading_delta`` counts as 0; ``None`` (a client-trace row
+    without its raw payload) makes the sample not at rest, so it fails loudly.
     """
     a = areas[area]
     pose, moving = list(start), False
@@ -697,13 +698,19 @@ def simulate_server(updates: list[dict], area: str, start, *, areas: dict) -> li
     return out
 
 
+# The position update's own rejections (play.rs ``update`` at b395aee and f44aee1). Other
+# gameplay rejections, such as a target for a dead ID, are not the position model's.
+POSITION_REJECTIONS = {"wrong_player", "stale_sequence", "non_finite_position", "outside_hunting_approach",
+                       "outside_walkable_area", "camp_in_progress", "movement_too_fast"}
+
+
 def server_lines(lines) -> list[tuple]:
-    """Server trace lines in the simulator's shape: moved/stopped and gameplay rejections, in order."""
+    """Server trace lines in the simulator's shape: moved/stopped and position rejections, in order."""
     out = []
     for l in lines:
         if l.kind == "gameplay" and l.outcome in ("moved", "stopped"):
             out.append((l.outcome, int(l.fields["sequence"]), *l.xyz()))
-        elif l.kind == "entry" and l.stage == "gameplay":
+        elif l.kind == "entry" and l.stage == "gameplay" and l.detail in POSITION_REJECTIONS:
             out.append(("rejected", l.detail))
     return out
 

@@ -212,9 +212,8 @@ class Journey(motion.MotionMilestones):
         self.maps = Path(args.maps)
         self.variant = getattr(args, "variant", "routine")
         area = getattr(args, "server_area", "none")
-        self.server_mode = F.variant_server_mode(self.variant, None if area in (None, "none") else area)
-        area = getattr(args, "server_area", "none")
         self.server_area = None if area in (None, "none") else area
+        self.server_mode = F.variant_server_mode(self.variant, self.server_area)
         self.milestones = F.variant_milestones(self.variant, self.server_area)
         # Exact `entry ... stage=gameplay outcome=rejected <detail>` texts a
         # milestone currently expects; any other rejection still fails.

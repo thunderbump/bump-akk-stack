@@ -297,3 +297,4 @@ MELEE_REACH = 8.0  # bump-eqemu-rust f44aee1 src/rof2/melee.rs REACH, 3-D
 MODEL_SYNC = 1.0  # wait this long for the server's lines to catch up with its rule
 JUMP_AIR_MS = 450  # under the documented 0.52 s in the air (docs "No rest update in mid-air")
 JUMP_STOP_BOX_WEST = 20.0  # box profile: jump_stop's goto lasts about 0.57 s, past the jump and the stop
+FEET_TO_ORIGIN = 3.125  # RoF2 model origin above the feet (the state reports feet, the wire the origin)

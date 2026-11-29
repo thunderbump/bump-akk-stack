@@ -169,26 +169,32 @@ class MotionMilestones:
         updates = self.drained()
         return updates, checks.simulate_server(updates, self.server_area, F.SEED_XYZ, areas=F.SERVER_AREAS)
 
-    def model_synced(self) -> None:
-        """Wait until the server has logged what its rule predicts for every update so far.
+    def model_marks(self) -> tuple[int, int]:
+        """(server trace line count, update count) from one snapshot where the server matches its rule.
 
-        Taken before a window's marks, so no update and its server line fall on
-        opposite sides of them. A real mismatch fails after the wait.
+        Both marks come from the same matched snapshot, so no update and its
+        server line can fall on opposite sides of them. A mismatch left by the
+        previous milestone fails here, and says so.
         """
-        last = None
+        snap = None
 
         def synced():
-            nonlocal last
-            _, expected = self.model()
-            actual = checks.server_lines(self.trace(self.server).lines)
-            last = (expected, actual)
-            return [l for lines in expected for l in lines] == actual
+            nonlocal snap
+            updates, expected = self.model()
+            lines = self.trace(self.server).lines
+            actual = checks.server_lines(lines)
+            snap = (expected, actual, len(lines), len(updates))
+            return [l for ls in expected for l in ls] == actual
         try:
             self.wait(synced, F.MODEL_SYNC, "server caught up with its rule", interval=0.02)
-        except CheckFailed:
-            if last is not None:
-                checks.server_matches_model(*last)
+        except CheckFailed as error:
+            if snap is not None:
+                try:
+                    checks.server_matches_model(snap[0], snap[1])
+                except CheckFailed as mismatch:
+                    raise CheckFailed(f"carried over from before this milestone: {mismatch}") from error
             raise
+        return snap[2], snap[3]
 
     def model_window(self, ev, mark: int, umark: int, key: str = "server_model") -> list[tuple]:
         """The server's lines since ``mark`` are exactly what its rule predicts for the updates since ``umark``."""
@@ -232,9 +238,7 @@ class MotionMilestones:
         start = self.self_position()
         ev["start_position"] = start
         ev["goal"] = list(goal)
-        self.model_synced()
-        mark = self.server_marks()
-        umark = self.update_mark()
+        mark, umark = self.model_marks()
         operation = {"kind": "goto", "x": goal[0], "y": goal[1], "tolerance": F.GOTO_TOLERANCE,
                      "timeout_ms": timeout_ms}
         if z is not None:
@@ -325,10 +329,10 @@ class MotionMilestones:
         ev["window"] = [{k: u.get(k) for k in ("update_sequence", "position", "delta", "animation", "t")} for u in window]
         ev["last_moving_to_rest_s"] = round(observed["t"] - moving[-1]["t"], 4) if moving else None
         ev["moving_updates"] = len(moving)
+        self.model_window(ev, mark, umark)  # waits until the server's lines match; read them after
         motion = self.server_motion_since(mark)
         ev["server_motion"] = [l.raw for l in motion]
         ev["server_moved_lines_incl_rest"] = sum(1 for l in motion if l.outcome == "moved")
-        self.model_window(ev, mark, umark)
         stops = [l for l in motion if l.outcome == "stopped"]
         require(len(stops) == 1, f"server logged {len(stops)} stopped lines after {name}: {ev['server_motion']}")
         stop = stops[0]
@@ -400,9 +404,7 @@ class MotionMilestones:
     # ---- face ----------------------------------------------------------------
     def face(self, ev, name: str, operation: dict) -> dict:
         before = self.api.state()["self"]
-        self.model_synced()
-        mark = self.server_marks()
-        umark = self.update_mark()
+        mark, umark = self.model_marks()
         response, _ = self.put(name, operation)
         ev["operation"] = operation
         receipt = self.await_completion(name, F.FACE_COMPLETION_TIMEOUT)
@@ -455,12 +457,11 @@ class MotionMilestones:
         require(diff <= F.FACE_ENTITY_DEGREES, f"faced {completion['heading']}°, the rat is at {expected:.2f}°")
 
     # ---- jump ----------------------------------------------------------------
-    def arc_window_start(self):
-        self.model_synced()
-        mark = self.server_marks()  # read before any allowance: an earlier rejection still fails here
+    def arc_window_start(self) -> tuple[int, int]:
+        marks = self.model_marks()  # read before any allowance: an earlier rejection still fails here
         if self.server_area == "strip":  # b395aee rejects the arc; the box server accepts it
             self.allowed_rejections.add(self.area["rejection"])
-        return mark
+        return marks
 
     def arc_window_end(self, ev, mark: int, window: list[dict]) -> None:
         """Strip: account for every rejection with an update above the ceiling. Box: the arc is accepted."""
@@ -479,8 +480,7 @@ class MotionMilestones:
 
     def arc_milestone(self, ev, body):
         """Run ``body`` inside the arc window; the accounting runs after it and never hides its failure."""
-        mark = self.arc_window_start()
-        umark = self.update_mark()
+        mark, umark = self.arc_window_start()
         try:
             body(mark, umark)
         except BaseException:
@@ -554,8 +554,12 @@ class MotionMilestones:
         start = self.motion_updates()[0][umark - 1]["position"]
         if self.server_area == "box":  # room for a walk that outlasts the jump and the stop
             goal = (start[0] - F.JUMP_STOP_BOX_WEST, start[1])
-        else:  # the strip's further end: a walk of 5-10 units
-            goal = F.JUMP_STOP_WEST if start[0] > F.STRIP_MIDDLE_X else F.JUMP_STOP_EAST
+        else:  # the strip: walk to one end first, so the goto toward the other end spans about 9 units
+            setup = {}
+            self.goto(setup, "journey-goto-jump-setup", F.JUMP_STOP_EAST, timeout_ms=F.GOTO_TIMEOUT_MS,
+                      results=("arrived",))
+            ev["setup"] = {k: setup.get(k) for k in ("completion", "server_stop")}
+            goal = F.JUMP_STOP_WEST
         completion, observed, stop, run = self.goto(ev, "journey-goto-jump", goal, timeout_ms=F.GOTO_TIMEOUT_MS,
                                                     results=("stopped",), stop_after="airborne", jump=True)
         window, index = run["window"], run["index"]
@@ -580,6 +584,14 @@ class MotionMilestones:
         # Client clock: the client reported the body off the ground, then the stop was accepted
         # before the documented landing (a jump is in the air 0.52 s); the airborne update and the
         # rest were sent after the jump, the rest at the landing.
+        stop_receipt = self.api.receipt(run["stop_name"])
+        ev["stop_receipt"] = {k: stop_receipt.get(k) for k in ("status", "evidence", "accepted_at_ms", "updated_at_ms")}
+        require(stop_receipt.get("status") == "applied_local", f"stop receipt {ev['stop_receipt']}")
+        # The goto ended in the air: its final (feet) position is above the landing rest's feet.
+        landing_feet = observed["position"][2] - F.FEET_TO_ORIGIN
+        require(completion["final_position"][2] > landing_feet + F.GROUND_Z_NOISE,
+                f"the stopped goto ended at feet z {completion['final_position'][2]}, not above the landing "
+                f"{landing_feet}: the stop applied on the ground")
         off = ev["stop_when_off_ground"]["clock_ms"]
         require(jump_accepted <= off <= stop_accepted < ev["rest_sent_ms"] and first_air["at_ms"] < ev["rest_sent_ms"],
                 f"jump {jump_accepted} / off ground {off} / stop {stop_accepted} / first airborne "
@@ -620,6 +632,9 @@ class MotionMilestones:
         require(all(u["delta"][2] != 0 for u in airborne), f"an airborne update with no vertical motion: {airborne}")
         require(all(u["delta"][0] != 0 or u["delta"][1] != 0 for u in airborne),
                 f"an airborne update with no planar motion: the run stopped for the jump: {airborne}")
+        to_goal = lambda u: ((u["position"][0] - goal[0]) ** 2 + (u["position"][1] - goal[1]) ** 2) ** 0.5
+        advanced = [u for u in airborne if window.index(u) > 0 and to_goal(u) < to_goal(window[window.index(u) - 1]) - 1.0]
+        require(advanced, f"no airborne update advanced toward the goal: {airborne}")
         require(completion["distance_2d"] <= F.GOTO_TOLERANCE and ev["rest_to_goal_2d"] <= F.GOTO_TOLERANCE,
                 f"running jump ended {completion['distance_2d']} / rest {ev['rest_to_goal_2d']} from the goal")
         require(abs(observed["position"][2] - ground) <= F.GROUND_Z_NOISE, f"goto rest at wire z {observed['position'][2]}")
@@ -645,9 +660,7 @@ class MotionMilestones:
         """A goto that leaves the server's area, then one back in. Records what the client and server each say."""
         reason = self.area["rejection"]
         start = self.self_position()
-        self.model_synced()
-        mark = self.server_marks()
-        umark = self.update_mark()
+        mark, umark = self.model_marks()
         self.allowed_rejections.add(reason)
         try:
             name = "journey-goto-outside"
@@ -673,7 +686,8 @@ class MotionMilestones:
             ev["outside"]["grounded_updates_past_edge"] = len(crossed)
             require(crossed, f"no grounded update west of x {a['x'][0]}: the goto never crossed the edge")
             require(rejected, f"the server accepted every sample of a goto to x {goal[0]}, outside its area")
-            outside_stops = [l for l in ev["outside"]["server_stopped"] if not a["x"][0] <= l[2] <= a["x"][1]]
+            outside_stops = [l for l in ev["outside"]["server_stopped"]
+                             if not (a["x"][0] <= l[2] <= a["x"][1] and a["y"][0] <= l[3] <= a["y"][1])]
             require(not outside_stops, f"server logged a stop outside its area: {outside_stops}")
             ev["finding"] = (f"client completion {completion.get('result')} at {completion.get('final_position')} with "
                              f"{completion.get('corrections')} corrections and server_position "
@@ -685,7 +699,12 @@ class MotionMilestones:
             self.goto(back, "journey-goto-return", (F.RETURN_GOAL_X, start[1]), timeout_ms=F.GOTO_TIMEOUT_MS,
                       results=("arrived",))
             ev["return"] = {k: back.get(k) for k in ("completion", "server_stop", "server_motion", "rest_to_goal_2d",
-                                                     "server_model")}
+                                                     "server_stop_to_goal_2d", "server_model")}
+            tol = F.GOTO_TOLERANCE
+            require(back["completion"]["distance_2d"] <= tol and back["rest_to_goal_2d"] <= tol
+                    and back["server_stop_to_goal_2d"] <= tol + F.SERVER_STEP,
+                    f"return goto ended {back['completion']['distance_2d']} / rest {back['rest_to_goal_2d']} / server "
+                    f"{back['server_stop_to_goal_2d']} from its goal")
         finally:
             self.allowed_rejections.discard(reason)
 
