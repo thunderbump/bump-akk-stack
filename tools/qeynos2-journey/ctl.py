@@ -168,15 +168,34 @@ class CtlMilestones:
         require(self.proc_start(pid) == start, "the recorded client process is not the one running")
         os.kill(pid, sig)
 
+    @staticmethod
+    def processes_for(run_dir: Path) -> list[tuple[int, int]]:
+        """(pid, start time) of every process whose command line names this run directory (the CLI's
+        `__supervise` and the client it starts), found through /proc, not process.json."""
+        out = []
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                argv = (entry / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if any(str(run_dir).encode() in a for a in argv) and int(entry.name) != os.getpid():
+                start = CtlMilestones.proc_start(int(entry.name))
+                if start is not None:
+                    out.append((int(entry.name), start))
+        return out
+
     def stop_all_ctl(self) -> bool:
-        """Stop every CLI session, verify each client is gone (SIGKILL a survivor); True if none survived."""
+        """Stop every CLI session, then verify nothing that names its directory survives (SIGKILL any
+        survivor: supervisor or client); True if none survived and every session ended cleanly."""
         report, clean = [], True
         for run_dir in getattr(self, "ctl_dirs", []):
             entry = {"dir": run_dir.name}
             try:
                 pid, start = self.client_identity(run_dir)
             except (OSError, ValueError, CheckFailed, IndexError, TypeError):
-                entry["client"] = "never started"
+                entry["client"] = "no process.json"
                 report.append(entry)
                 continue
             if self.proc_start(pid) == start:
@@ -195,25 +214,48 @@ class CtlMilestones:
             entry["client_gone"] = self.proc_start(pid) != start
             clean = clean and entry["client_gone"]
             report.append(entry)
+        # Supervisors and clients found by command line, whether or not process.json exists.
+        time.sleep(F.CTL_SUPERVISOR_EXIT)
+        for run_dir, entry in zip(getattr(self, "ctl_dirs", []), report):
+            left = self.processes_for(run_dir)
+            for pid, start in left:
+                if self.proc_start(pid) == start:
+                    os.kill(pid, signal.SIGKILL)
+            entry["survivors_killed"] = len(left)
+            clean = clean and not left
         if report:
             self.result["ctl_processes"] = report
+            # The scan again, after cleanup: it now covers cleanup's own CLI output and any launch
+            # that failed before the redaction milestone. A hit fails the run.
+            final = self.leak_scan()
+            self.result["ctl_leak_scan_final"] = final
+            if final["hits"]:
+                self.result["ctl_leak"] = True
         return clean
 
     # ---- redaction -------------------------------------------------------------
+    def known_secrets(self) -> list[str]:
+        return [s for s in [getattr(self, "ctl_password", None)] + self.ctl_wrong_passwords + list(self.ctl_tokens) if s]
+
+    def safe_name(self, name: str) -> str:
+        """A file or path name for evidence: withheld if the scanner finds any secret in it."""
+        return "[name withheld]" if any(checks.secret_in(name, s) for s in self.known_secrets()) else name
+
     def scan_sources(self) -> list[tuple[str, bytes]]:
-        sources = [(f"stdout of ctl {o['call']}", o["stdout"]) for o in self.ctl_outputs]
-        sources += [(f"stderr of ctl {o['call']}", o["stderr"]) for o in self.ctl_outputs]
-        for run_dir in self.ctl_dirs:
+        sources = [(f"stdout of ctl call {i} ({o['call']})", o["stdout"]) for i, o in enumerate(self.ctl_outputs)]
+        sources += [(f"stderr of ctl call {i} ({o['call']})", o["stderr"]) for i, o in enumerate(self.ctl_outputs)]
+        for d, run_dir in enumerate(self.ctl_dirs):
             if not run_dir.exists():
                 continue
+            k = 0
             for root, dirs, files in os.walk(run_dir):
                 for name in dirs + files:  # names are scanned as well as contents
-                    sources.append((f"a name under {run_dir.name}", name.encode()))
+                    sources.append((f"a name under run dir {d}", name.encode()))
                 for f in files:
                     if Path(root) == run_dir and f in EXEMPT:
                         continue
-                    p = Path(root) / f
-                    sources.append((f"{run_dir.name}/{p.relative_to(run_dir)}", p.read_bytes()))
+                    k += 1
+                    sources.append((f"file {k} under run dir {d}", (Path(root) / f).read_bytes()))
         return sources
 
     def leak_scan(self) -> dict:
@@ -353,8 +395,8 @@ class CtlMilestones:
                 if new and proc.poll() is None:
                     self.signal_client(self.ctl_run, signal.SIGSTOP)
                     frozen = True
-                    self.wait(lambda: proc.poll() is not None or self.api_connected(port), F.CTL_PENDING_TIMEOUT,
-                              "the CLI connects to the frozen client", interval=0.002)
+                    self.wait_quietly(lambda: True if proc.poll() is not None or self.api_connected(port) else None,
+                                      F.CTL_PENDING_TIMEOUT)
                     time.sleep(F.CTL_SEND_GRACE)
                 attempt = {"try": tries, "cli_finished_first": proc.poll() is not None,
                            "cli_connected": frozen and self.api_connected(port)}
@@ -368,12 +410,14 @@ class CtlMilestones:
                     proc.wait(timeout=5)
                 if frozen:
                     self.signal_client(self.ctl_run, signal.SIGCONT)
+            attempt["cli_killed_without_reply"] = proc.returncode == -signal.SIGKILL and not out.strip()
             before |= set(new)
-            if new and not attempt["cli_finished_first"] and attempt["cli_connected"]:
+            if new and not attempt["cli_finished_first"] and attempt["cli_connected"] and attempt["cli_killed_without_reply"]:
                 command_id = new[0][:-len(".json")]
                 # The client handles the held PUT after SIGCONT; its reply goes to a closed socket.
                 held = self.wait_quietly(lambda: self.api_get(port, f"commands/{command_id}"), 3.0)
                 attempt["client_holds_receipt"] = held is not None
+                held_receipt = held
                 if held is not None:
                     break
             time.sleep(1.0)  # let any move from this attempt end before the next try
@@ -383,7 +427,14 @@ class CtlMilestones:
         ev["interrupted_put_reached_client"] = True
         rc, receipt = self.ctl("command", "--dir", str(self.ctl_run), "--resume", command_id, label="command --resume")
         require(rc == 0 and receipt.get("id") == command_id, f"resume exited {rc} with another id")
-        events = self.ctl_events(self.ctl_run, cursor, self.completed(command_id), F.CTL_EVENT_TIMEOUT)
+        # The resumed PUT got the receipt the client already held for this ID: a replay, not a new command.
+        require(receipt.get("accepted_at_ms") == held_receipt.get("accepted_at_ms")
+                and isinstance(receipt.get("accepted_at_ms"), int),
+                "the resumed receipt is not the one the client held for the interrupted PUT")
+        self.ctl_events(self.ctl_run, cursor, self.completed(command_id), F.CTL_EVENT_TIMEOUT)
+        time.sleep(F.CTL_EVENT_DRAIN)  # anything a duplicate would add arrives after the completion
+        events = self.ctl_events(self.ctl_run, cursor, lambda evs: self.completed(command_id)(evs) and True,
+                                 F.CTL_EVENT_TIMEOUT)
         mine = [e for e in events if (e.get("command") or {}).get("id") == command_id or e.get("command_id") == command_id]
         accepted = [e for e in mine if e.get("kind") == "command" and e["command"].get("status") == "accepted"]
         done = [e for e in mine if e.get("kind") == "command_completed"]
@@ -409,10 +460,11 @@ class CtlMilestones:
         rests = [r for r in owned if r["fields"]["reason"] == "rest"]
         ev["owned_updates"] = [(r["fields"]["sequence"], r["fields"]["reason"]) for r in owned]
         require(len(rests) == 1, f"{len(rests)} rests owned by the resumed command: {ev['owned_updates']}")
-        seqs = {r["fields"]["sequence"] for r in owned}
-        wire = [r for r in self.wire_source.rows if r.get("opcode") == "0x7dfc" and r["direction"] == "client_to_server"
-                and r.get("update_sequence") in seqs]
-        require(len(wire) == len(owned), f"observer saw {len(wire)} of the {len(owned)} owned updates")
+        seqs = [r["fields"]["sequence"] for r in owned]
+        require(len(set(seqs)) == len(seqs), f"the client trace owns a sequence twice: {seqs}")
+        wire = [r["update_sequence"] for r in self.wire_source.rows if r.get("opcode") == "0x7dfc"
+                and r["direction"] == "client_to_server" and r.get("update_sequence") in set(seqs)]
+        require(sorted(wire) == sorted(seqs), f"observer saw sequences {sorted(wire)} for owned {sorted(seqs)}")
         require(int(stops[0].fields["sequence"]) == rests[0]["fields"]["sequence"], "the server stop is not the owned rest")
 
     def m_ctl_wait(self, ev):
@@ -463,7 +515,8 @@ class CtlMilestones:
         for part in ("stdout", "exit_json"):
             a, b = checks.json_scalars(first[part]), checks.json_scalars(second[part])
             require(set(a) == set(b), f"{part}: the scalar fields differ with the password: {sorted(set(a) ^ set(b))}")
-            changed = sorted(p for p in a if a[p] != b[p] and p.rsplit(".", 1)[-1] not in VOLATILE)
+            volatile = lambda path: any(isinstance(k, str) and k in VOLATILE for k in path)
+            changed = sorted(".".join(map(str, p)) for p in a if a[p] != b[p] and not volatile(p))
             ev["scalar_dependence"][part] = {"scalars": len(a), "changed_outside_volatile": changed}
             require(not changed, f"{part}: scalars that change with the password: {changed}")
 
@@ -477,22 +530,21 @@ class CtlMilestones:
         require(rc == 0 and record.get("status") == "signal_logout", f"ctl stop exited {rc}: {record.get('status')}")
         require(self.exit_record(run_dir).get("status") == "signal_logout", "exit.json disagrees with stop")
 
-    @staticmethod
-    def check_modes(ev, expected: dict) -> None:
+    def check_modes(self, ev, expected: dict) -> None:
         found, bad, missing = 0, [], []
         for run_dir, names in expected.items():
             missing += [f"{run_dir.name}/{n}" for n in names if not (run_dir / n).exists()]
             for root, dirs, files in os.walk(run_dir):
                 for d in [root] + [os.path.join(root, x) for x in dirs]:
                     if stat.S_IMODE(os.lstat(d).st_mode) != 0o700:
-                        bad.append((os.path.relpath(d, PRIVATE), oct(stat.S_IMODE(os.lstat(d).st_mode))))
+                        bad.append((self.safe_name(os.path.relpath(d, PRIVATE)), oct(stat.S_IMODE(os.lstat(d).st_mode))))
                 for f in files:
                     found += 1
                     p = os.path.join(root, f)
                     if stat.S_IMODE(os.lstat(p).st_mode) != 0o600:
-                        bad.append((os.path.relpath(p, PRIVATE), oct(stat.S_IMODE(os.lstat(p).st_mode))))
+                        bad.append((self.safe_name(os.path.relpath(p, PRIVATE)), oct(stat.S_IMODE(os.lstat(p).st_mode))))
         ev["files"] = found
-        ev["listing"] = sorted(os.path.relpath(os.path.join(r, f), PRIVATE)
+        ev["listing"] = sorted(self.safe_name(os.path.relpath(os.path.join(r, f), PRIVATE))
                                for d in expected for r, _, fs in os.walk(d) for f in fs)
         require(not missing, f"expected run files missing: {missing}")
         require(found and not bad, f"run directory modes: {bad}")

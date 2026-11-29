@@ -354,6 +354,21 @@ class RunVerdict(unittest.TestCase):
         i = FakeContainer.last_argv.index("--ctl")
         self.assertEqual(FakeContainer.last_argv[i + 1], "/inputs/ctl/eqoxide-headless-ctl")
 
+    def test_ctl_must_match_the_client_pin(self):
+        (self.root / "ctl").write_bytes(b"ctl-bytes")
+        self.argv += ["--variant", "ctl", "--ctl", str(self.root / "ctl")]
+        client = host.sha256(self.root / "client")
+        for pinned, expected in ((host.sha256(self.root / "ctl"), True), ("0" * 64, False)):
+            pin = {"revision": "f" * 40, "role": "routine", "ctl_sha256": pinned}
+            with mock.patch.dict(F.VALIDATION_CLIENTS, {client: pin}):
+                code, result = self.run_with(guest=guest_result(names=F.VARIANTS["ctl"]["milestones"]))
+            if expected:
+                self.assertTrue(result["identity"]["ctl"]["matches_client_pin"])
+            else:
+                self.assertEqual(code, host.EXIT_USAGE)
+            for f in (self.root / "runs").glob("*/result.json"):
+                f.unlink()
+
     def test_ctl_variant_needs_the_cli(self):
         self.argv += ["--variant", "ctl"]
         code, result = self.run_with(guest=guest_result())

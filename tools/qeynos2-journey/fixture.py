@@ -341,3 +341,5 @@ CTL_SPEED = 35.0  # the headless client's run speed (units/s): one 200 ms move t
 CTL_TRAVEL_SLACK = 1.0
 # ctl-short draws a 7-character lowercase password per run (ctl.short_password); none is committed.
 CTL_STATE_SETTLE = 2.0  # wait this long for a state snapshot that shows the goto at rest
+CTL_SUPERVISOR_EXIT = 1.0  # after the stops, let supervisors finish their records before the /proc sweep
+CTL_EVENT_DRAIN = 1.0

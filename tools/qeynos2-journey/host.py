@@ -324,6 +324,8 @@ def stage_inputs(args, run_dir: Path) -> dict:
             raise UsageError("the staged client changed while copying it beside the CLI")
         pinned = (identity["client"].get("validation_pin") or {}).get("ctl_sha256")
         identity["ctl"]["matches_client_pin"] = None if pinned is None else pinned == identity["ctl"]["sha256"]
+        if identity["ctl"]["matches_client_pin"] is False:
+            raise UsageError("--ctl is not the eqoxide-headless-ctl pinned with this client")
     elif getattr(args, "variant", "routine") in ("ctl", "ctl-short"):
         raise UsageError(f"the {args.variant} variant needs --ctl (eqoxide-headless-ctl)")
     maps = Path(args.maps).expanduser().resolve()

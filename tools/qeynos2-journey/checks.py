@@ -883,80 +883,105 @@ def arc_on_server(lines: list[tuple], *, floor_z: float, max_rise: float, landin
 
 
 def secret_forms(value: str):
-    """A secret's raw, JSON-escaped and percent-encoded forms (each once, when it differs)."""
+    """A secret's raw, JSON-escaped (as serde_json writes it, and ASCII-only) and percent-encoded forms."""
     import json as _json
     import urllib.parse as _parse
     seen = []
     every = "".join(f"%{b:02X}" for b in value.encode())
     unicode = "".join(f"\\u{ord(c):04x}" for c in value)
-    for form, needle in (("raw", value), ("json_escaped", _json.dumps(value)[1:-1]),
+    for form, needle in (("raw", value), ("json_escaped", _json.dumps(value, ensure_ascii=False)[1:-1]),
                          ("json_ascii_escaped", _json.dumps(value, ensure_ascii=True)[1:-1]),
                          ("percent_encoded", _parse.quote(value, safe="")),
                          ("percent_encoded_lower", _parse.quote(value, safe="").lower()),
                          ("form_encoded", _parse.quote_plus(value, safe="")),
                          ("percent_every_byte", every), ("percent_every_byte_lower", every.lower()),
-                         ("unicode_escaped", unicode)):
+                         ("unicode_escaped", unicode), ("unicode_escaped_upper", unicode.upper().replace("\\U", "\\u"))):
         if needle and needle not in [n for _, n in seen]:
             seen.append((form, needle))
     return seen
 
 
+def _unescape(text: str) -> str:
+    """Undo JSON string escapes wherever they occur in plain text (mixed and partial escapes too)."""
+    import re as _re
+    text = _re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), text)
+    return _re.sub(r'\\(["\\/bfnrt])', lambda m: {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}.get(m.group(1), m.group(1)), text)
+
+
 def _decodings(text: str) -> list[str]:
     import urllib.parse as _parse
-    out = [text, _parse.unquote(text), _parse.unquote_plus(text)]
+    out = []
+    for base in (text, _unescape(text)):
+        out += [base, _parse.unquote(base), _parse.unquote_plus(base)]
     return list(dict.fromkeys(out))
+
+
+def _parse_json(text: str):
+    """One JSON document, or JSON lines; duplicate keys kept (as lists of pairs). None if neither."""
+    import json as _json
+    hook = lambda pairs: {"__pairs__": pairs}
+    try:
+        return [_json.loads(text, object_pairs_hook=hook)]
+    except ValueError:
+        pass
+    lines = [l for l in text.splitlines() if l.strip()]
+    if not lines:
+        return None
+    try:
+        return [_json.loads(l, object_pairs_hook=hook) for l in lines]
+    except ValueError:
+        return None
 
 
 def secret_in(data, value: str) -> list[str]:
     """Where ``value`` shows in one CLI output or file: forms found in its strings, keys or text.
 
-    A JSON document is checked in its string values and object keys only (decoded, then each
-    percent/form decoding), per coordination's ruling: numbers, booleans and null are not
-    secret-bearing. Anything else is checked as text: decoded the same way, and for every
-    encoded form of the secret.
+    JSON (one document or JSON lines, duplicate keys kept) is checked in its string values and
+    object keys only, each decoded (escapes, percent, form), per coordination's ruling: numbers,
+    booleans and null are not secret-bearing. Anything else is checked as text: decoded the same
+    way, and for every encoded form of the secret.
     """
-    import json as _json
     text = data.decode("utf-8", "replace") if isinstance(data, bytes) else data
-    try:
-        document = _json.loads(text)
-    except ValueError:
-        document = None
+    documents = _parse_json(text)
     found = []
-    if document is not None and not isinstance(document, (int, float, bool)) and document is not None:
-        def strings(node):
-            if isinstance(node, str):
-                yield node
-            elif isinstance(node, list):
-                for item in node:
-                    yield from strings(item)
-            elif isinstance(node, dict):
-                for key, item in node.items():
-                    yield key
-                    yield from strings(item)
-        for s in strings(document):
-            for decoded in _decodings(s):
-                for form, needle in secret_forms(value):
-                    if needle in decoded and form not in found:
-                        found.append(form)
+
+    def check(s):
+        for decoded in _decodings(s):
+            for form, needle in secret_forms(value):
+                if needle in decoded and form not in found:
+                    found.append(form)
+    if documents is None:
+        check(text)
         return found
-    for decoded in _decodings(text):
-        for form, needle in secret_forms(value):
-            if needle in decoded and form not in found:
-                found.append(form)
+
+    def strings(node):
+        if isinstance(node, str):
+            yield node
+        elif isinstance(node, list):
+            for item in node:
+                yield from strings(item)
+        elif isinstance(node, dict):
+            for key, item in node.get("__pairs__", node.items()):
+                yield key
+                yield from strings(item)
+    for document in documents:
+        for s in strings(document):
+            check(s)
     return found
 
 
-def json_scalars(node, path: str = "") -> dict:
-    """Every number, boolean and null in a JSON document, by path."""
+def json_scalars(node, path: tuple = ()) -> dict:
+    """Every number, boolean and null in a JSON document, by tuple path, as (JSON type, value)."""
     out = {}
     if isinstance(node, dict):
         for key, item in node.items():
-            out.update(json_scalars(item, f"{path}.{key}" if path else key))
+            out.update(json_scalars(item, path + (key,)))
     elif isinstance(node, list):
         for i, item in enumerate(node):
-            out.update(json_scalars(item, f"{path}[{i}]"))
+            out.update(json_scalars(item, path + (i,)))
     elif not isinstance(node, str):
-        out[path] = node
+        kind = "null" if node is None else "bool" if isinstance(node, bool) else "number"
+        out[path] = (kind, node)
     return out
 
 

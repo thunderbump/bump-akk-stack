@@ -360,7 +360,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones):
             self.result["finished_utc"] = utc()
             self.result["status"] = (
                 "PASS" if all(F.passing(m, self.evidence_mode, self.attack_confirmation)
-                              for m in self.result["milestones"]) else "FAIL"
+                              for m in self.result["milestones"]) and not self.result.get("ctl_leak") else "FAIL"
             )
             self.result["command_receipts"] = self.api.receipts if self.api else []
             self.write_json(self.out / "guest-result.json", self.result)
