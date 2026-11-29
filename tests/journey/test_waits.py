@@ -98,6 +98,22 @@ class FakeRoute:
             conn.close()
 
 
+class LeakyRoute(FakeRoute):
+    """Never frees the slot of the first wait that times out: the leak --parked-waits must catch."""
+
+    def __init__(self, slots):
+        super().__init__(slots)
+        self.leaked = False
+
+    def one(self, conn):
+        before = self.held
+        super().one(conn)
+        with self.lock:
+            if not self.leaked and self.held < before:
+                self.held += 1
+                self.leaked = True
+
+
 class Parker(unittest.TestCase):
     def full_parker(self, route):
         parker = WT.WaitParker(route.port, "tok", F.WAIT_LIMIT)
@@ -147,9 +163,25 @@ class Parker(unittest.TestCase):
         self.assertEqual(summary["unexpected"], [])
         self.assertEqual(found["status"], 429)  # retried past a re-registration
 
+    def test_a_leaked_slot_is_not_contention(self):
+        old = F.PARKED_WAIT_TIMEOUT_MS
+        F.PARKED_WAIT_TIMEOUT_MS = 100
+        try:
+            route = LeakyRoute(slots=F.WAIT_LIMIT)
+            parker = WT.WaitParker(route.port, "tok", F.WAIT_LIMIT)
+            parker.start()
+            time.sleep(0.6)  # one wait timed out and its slot leaked; that parker now gets 429 forever
+            found = parker.probe("m1", True)
+            summary = parker.stop()
+        finally:
+            F.PARKED_WAIT_TIMEOUT_MS = old
+        self.assertTrue(route.leaked)
+        self.assertLess(found["parkers_parked"], F.WAIT_LIMIT)
+        self.assertTrue(any("not every wait was parked" in p for p in WT.WaitParker.problems(summary)))
+
     def test_problems(self):
-        up = {"after": "a", "client_up": True, "status": 429, "error": "wait_limit_reached", "ms": 1}
-        base = {"unexpected": [], "worker_errors": [], "probes": [up], "threads_stopped": True}
+        up = {"after": "a", "client_up": True, "status": 429, "error": "wait_limit_reached", "ms": 1, "parkers_parked": F.WAIT_LIMIT}
+        base = {"count": F.WAIT_LIMIT, "unexpected": [], "worker_errors": [], "probes": [up], "threads_stopped": True}
         self.assertEqual(WT.WaitParker.problems(base), [])
         down = {"after": "camp", "client_up": False, "status": None, "error": "ConnectionRefusedError", "ms": 1}
         self.assertEqual(WT.WaitParker.problems({**base, "probes": [up, down]}), [])
@@ -161,8 +193,8 @@ class Parker(unittest.TestCase):
         self.assertTrue(WT.WaitParker.problems({**base, "threads_stopped": False}))
 
     def test_refused_with_the_process_up_is_recorded_not_failed(self):
-        up = {"after": "a", "client_up": True, "status": 429, "error": "wait_limit_reached", "ms": 1}
-        base = {"unexpected": [], "worker_errors": [], "threads_stopped": True}
+        up = {"after": "a", "client_up": True, "status": 429, "error": "wait_limit_reached", "ms": 1, "parkers_parked": F.WAIT_LIMIT}
+        base = {"count": F.WAIT_LIMIT, "unexpected": [], "worker_errors": [], "threads_stopped": True}
         closed = {**up, "after": "camp", "status": None, "error": "ConnectionRefusedError"}
         wedged = {**up, "after": "camp", "status": None, "error": "timeout"}
         self.assertEqual(WT.WaitParker.problems({**base, "probes": [up, closed]}), [])
@@ -170,9 +202,9 @@ class Parker(unittest.TestCase):
 
     def test_a_refused_ready_probe_fails_even_after_a_full_one(self):
         up = {"after": "client1 ready", "client_up": True, "required": True, "status": 429,
-              "error": "wait_limit_reached", "ms": 1}
+              "error": "wait_limit_reached", "ms": 1, "parkers_parked": F.WAIT_LIMIT}
         refused = {**up, "after": "client2 ready", "status": None, "error": "ConnectionRefusedError"}
-        base = {"unexpected": [], "worker_errors": [], "threads_stopped": True}
+        base = {"count": F.WAIT_LIMIT, "unexpected": [], "worker_errors": [], "threads_stopped": True}
         problems = WT.WaitParker.problems({**base, "probes": [up, refused]})
         self.assertTrue(any("client2 ready" in p for p in problems), problems)
 
@@ -220,6 +252,52 @@ class Parker(unittest.TestCase):
         port = s.getsockname()[1]
         s.close()
         self.assertIsNone(WT.probe_full(port, "tok", timeout=0.5)["status"])
+
+
+class Timing(unittest.TestCase):
+    """caused(), hold_flags() and failing_flags() on hand-made records (guest seconds, client ms)."""
+
+    def rec(self, start=10.0, end=10.5, route_at=10.497, unc=1.2):
+        return {"step": "s", "start": start, "end": end, "route_at": route_at, "route_uncertainty_ms": unc, "flags": []}
+
+    def test_return_after_cause(self):
+        r = self.rec()
+        WT.CtlWaitMilestones.caused(None, r, 10.4, "x")
+        self.assertEqual((r["after_cause_ms"], r["route_after_cause_ms"], r["flags"]), (100.0, 97.0, []))
+        self.assertTrue(r["packet_after_cli_start"])
+
+    def test_route_decision_before_cause_flags_even_if_cli_exit_after(self):
+        r = self.rec(end=10.5, route_at=10.39)
+        WT.CtlWaitMilestones.caused(None, r, 10.4, "x")  # CLI exit 100 ms after, route 10 ms before
+        self.assertEqual(r["flags"], ["before_cause"])
+
+    def test_within_uncertainty_is_not_early(self):
+        r = self.rec(route_at=10.3995, unc=1.2)
+        WT.CtlWaitMilestones.caused(None, r, 10.4, "x")
+        self.assertEqual(r["flags"], [])
+
+    def test_consequence_is_a_finding(self):
+        r = self.rec(end=10.398, route_at=10.395)
+        WT.CtlWaitMilestones.caused(None, r, 10.4, "x", consequence=True)
+        self.assertEqual(r["flags"], ["before_wire_consequence"])
+        self.assertEqual(WT.CtlWaitMilestones.failing_flags([r]), [])
+        r2 = {**self.rec(), "step": "t", "flags": ["before_cause"]}
+        r3 = {**self.rec(), "step": "u", "flags": ["before_wire_consequence", "after_deadline"]}
+        self.assertEqual([s for s, _ in WT.CtlWaitMilestones.failing_flags([r, r2, r3])], ["t", "u"])
+
+    def confirmed(self, after, route_after, hold, updated, decided):
+        return {"after_cause_ms": after, "route_after_cause_ms": route_after, "route_uncertainty_ms": 1.2,
+                "named_swing": {"client_hold_ms": hold}, "receipt_updated_at_ms": updated, "out": {"at_ms": decided}}
+
+    def test_hold_flags(self):
+        hold = F.RIPOSTE_HOLD_MS
+        self.assertEqual(WT.CtlWaitMilestones.hold_flags(self.confirmed(268, 266, hold + 14, 5000, 5001)), [])
+        # CLI exit masks a premature route decision: route 100 ms after the swing, CLI 260 ms after.
+        self.assertIn("before_hold", WT.CtlWaitMilestones.hold_flags(self.confirmed(260, 100, hold + 14, 5000, 5001)))
+        self.assertIn("client_hold_short", WT.CtlWaitMilestones.hold_flags(self.confirmed(268, 266, hold - 1, 5000, 5001)))
+        self.assertIn("client_hold_short", WT.CtlWaitMilestones.hold_flags(self.confirmed(268, 266, None, 5000, 5001)))
+        self.assertIn("decided_before_confirmed",
+                      WT.CtlWaitMilestones.hold_flags(self.confirmed(268, 266, hold + 14, 5000, 4999)))
 
 
 if __name__ == "__main__":
