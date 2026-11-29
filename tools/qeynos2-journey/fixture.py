@@ -366,3 +366,4 @@ WAIT_FREE_TIMEOUT = 2.0
 PARKED_WAIT_TIMEOUT_MS = 120000  # the route's maximum; a parker re-registers at once
 PARKED_RETRY = 0.1
 PARKED_PROBE_TRIES = 5
+PARKED_READY_TIMEOUT = 3.0  # at a client's Ready, how long its parkers may take to reconnect

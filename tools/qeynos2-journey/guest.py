@@ -463,6 +463,8 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         require(state["geometry"]["digest"] == self.geometry_digest, f"geometry {state['geometry']['digest']}")
         require(state["geometry"]["region"]["status"] == "ready", "client region data not ready")
         self.check_ready_line(client)
+        if self.parker is not None:  # every waiting slot re-parked on this client
+            self.parker.probe_until_full(f"{client.name} ready", F.PARKED_READY_TIMEOUT)
         return state
 
     def contract_required(self) -> bool:

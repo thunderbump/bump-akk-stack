@@ -167,6 +167,18 @@ class WaitParker:
         self.probes.append(found)
         return found
 
+    def probe_until_full(self, where: str, timeout: float) -> dict:
+        """At a client's Ready: probe until all N have re-parked on it, or ``timeout`` passes."""
+        deadline = time.monotonic() + timeout
+        while True:
+            found = probe_full(self.port, self.token)
+            if found["status"] == 429 or time.monotonic() > deadline:
+                break
+            time.sleep(F.PARKED_RETRY)
+        found.update({"after": where, "tries": None})
+        self.probes.append(found)
+        return found
+
     def stop(self) -> dict:
         self.halt.set()
         for t in self.threads:
