@@ -632,6 +632,8 @@ def airborne_arc(updates: list[dict], *, ground_z: float, start_xy, rest_sequenc
     require([u["update_sequence"] for u in rests] == [rest_sequence],
             f"rests {[u['update_sequence'] for u in rests]}, expected exactly the landing rest {rest_sequence}")
     rest = rests[0]
+    drift = [u for u in updates if u["position"][:2] != list(start_xy)]
+    require(not drift, f"a jump in place moved in x/y: {drift[:2]}")
     require(rest["position"][2] == ground_z and rest["position"][:2] == list(start_xy),
             f"landing rest at {rest['position']}, expected {list(start_xy)} at z {ground_z}")
     require(all(forward(u["update_sequence"], rest_sequence) for u in above), "an airborne update after the landing rest")
