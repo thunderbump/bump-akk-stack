@@ -755,6 +755,41 @@ over the whole session at camp and after `goto_outside`.
 | --- | --- |
 | `goto_outside` (`box-corrected`) | **Near:** a goto 30 units past the west edge; its completion is recorded, not asserted (live: `arrived`, 0 corrections). Within 6 s the pair settles: the client at rest, its x/y equal to `server_position` and the server's last trace pose exactly, both feet z within 0.01 of the server's z − 3.125, re-checked after a 0.2 s settle. Then the client adopted at least one correction during this goto, its `corrections.last` is this adoption (to the server's pose, after the goto's PUT), and the server logged `position_corrected reason=outside_walkable_area`. **Wire:** every reliable self `0x7dfc` of the session is matched in order to what the trace implies, one echo per sample that logged a moved or stopped line and one per correction (checked live: 86 of 86), so an unsolicited or missing self update fails. This goto's corrections are identified by that match and must be ACKed (observer; client-reported in client-api mode). Recorded: the server's corrections, the client's adoptions and so the ignored ones (counted at one time after the settle), and the time from the first rejected sample to the successful convergence poll. **Far, five times:** a goto 80 units past the edge with a 4 s timeout; the completion (`timeout`), the counts and whether the pair converged are recorded, not asserted. Each near and far goto is followed by a return goto at least 5 units east, which must arrive with the goto checks. Outside the motion variant any `position_corrected` line fails the run. |
 
+Acceptance on 98fc209 with client fb883ca, Stack 7ed6985. The runs were
+`20261129T185004Z-c7afe8` and `…185329Z-e6dc8b` (observer) and
+`…185147Z-fa92b2` (client-api), 28/28 each.
+
+* **Near goal (30 out).** The completion was `arrived` with 0 corrections.
+  The server rejected 5 samples and sent 2 corrections; the client ignored 1
+  and adopted 1. The pair converged at rest on the server's pose (for
+  example x −983.625, y 1243.625; client feet z 0.0), 1.98–2.22 s after the
+  first rejected sample. The two corrections were matched to their reliable
+  self updates and ACKed. The whole session's 86 self updates matched the
+  trace (86/86 again on the final capture after the camp).
+* **Far goal (80 out, 4 s timeout).** 15 of 15 runs ended `timeout`. The
+  server sent 6 or 7 corrections and the client adopted 3 or 4, and every
+  run converged, after the settle too. Across all corrected runs on this
+  server, 45 of 45 converged. With this timeout every far goto ends 24–30
+  units out, beyond the client's 12-unit adoption window, so the
+  out-of-step ending the server's authors estimated at about 20% did not
+  occur. That is an observation of this timing, not a rate for others.
+* **Rate limit.** The smallest gap between corrections with no accepted
+  sample between was 1.123 s, and 45–46 rejections per run were held back
+  by the limit.
+* f44aee1 (`box`) `…185512Z-e2fdee` and b395aee (`strip`) `…185623Z-586a3b`
+  still pass. The five journeys pass on 98fc209: `…185703Z-fad8dd`,
+  `…185741Z-d92526`, `…185841Z-b983dc`, `…185919Z-94a937` and
+  `…190018Z-57921d`.
+* **Regression of the unchanged journeys on 98fc209** (Stack 81204c2,
+  `20261129T181618Z-acdefa` … `…182249Z-592f33`, against f44aee1): no
+  `position_corrected` line and no rejection appeared, and every
+  non-movement server line is identical. One new move/stop shape (`…78642f`)
+  matches f44aee1's rule model exactly for what the client sent, so it is
+  send timing. The census (`…182718Z-fb82bf` against `…182757Z-56fa4d`, and
+  `…182835Z-3c7783` against `…182935Z-a66c8c`) shows kill-and-respawn
+  identical. Routine differs only by one sample (13 against 12 server
+  packets: the echo of the extra accepted sample).
+
 A rest's wire z may differ from 3.125 by float noise of the client's
 collision floor (live 3.1249924); `GROUND_Z_NOISE` (0.01) bounds that.
 
