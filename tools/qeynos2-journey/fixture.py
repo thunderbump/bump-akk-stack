@@ -47,14 +47,20 @@ POSE_FILE = "clientab.pose"
 # in result.json as identity.client.validation_pin; never used as a gate.
 # `attack_confirmation` marks a client whose attack-on receipt becomes
 # `confirmed` by its first attributed swing (bump-eqoxide PR 13); the
-# kill-respawn variant then asserts that receipt (`attack_receipt`).
+# kill-respawn variant then asserts that receipt (`attack_receipt`). `wait_route` marks a client with
+# POST /v2/player/wait (bump-eqoxide PR 20): only such a pinned client may run `ctl-wait` or
+# `--parked-waits`.
 VALIDATION_CLIENTS = {
+    "76c7d51109020c95015916c428a73d0658f5867775fd42855bb42392097e19b8": {
+        "revision": "eb68b874a8cc2eb785511f712b4a572e23616e1c", "role": "routine", "launcher_contract": True,
+        "attack_confirmation": True, "wait_route": True,
+        "ctl_sha256": "6394bc0b51943b5a8785d219e2c31c98089ceb7bb8da263d64f64f7835060c29"},
     "453b541394cbbf8f0eefcbe19e426926cc5bbe9e73ceb829e71419745a579665": {
-        "revision": "4e01bd7345576ef511e86f928a5015eeed828653", "role": "routine", "launcher_contract": True,
+        "revision": "4e01bd7345576ef511e86f928a5015eeed828653", "role": "previous_routine", "launcher_contract": True,
         "attack_confirmation": True,
         "ctl_sha256": "cd76a5efadf14f3dcda841f1cbef3d64e2473e474e3ab8f67951c5d96e43d757"},
     "e95528a790a680b976443b4b5be5af3411c48b9606b77df67d5118d00403c7a4": {
-        "revision": "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9", "role": "previous_routine", "launcher_contract": True,
+        "revision": "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9", "role": "historical", "launcher_contract": True,
         "attack_confirmation": True},
     "d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc": {
         "revision": "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38", "role": "historical", "launcher_contract": True,

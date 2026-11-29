@@ -59,15 +59,19 @@ class Inputs(unittest.TestCase):
         roles = {v["role"] for v in F.VALIDATION_CLIENTS.values()}
         self.assertEqual(roles, {"routine", "older_client_check", "previous_routine", "historical"})
         self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v["role"] == "routine"],
+                         ["eb68b874a8cc2eb785511f712b4a572e23616e1c"])
+        self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v["role"] == "previous_routine"],
                          ["4e01bd7345576ef511e86f928a5015eeed828653"])
+        self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("wait_route")],
+                         ["eb68b874a8cc2eb785511f712b4a572e23616e1c"])
         contract = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("launcher_contract")]
-        self.assertEqual(contract, ["4e01bd7345576ef511e86f928a5015eeed828653", "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
+        self.assertEqual(contract, ["eb68b874a8cc2eb785511f712b4a572e23616e1c", "4e01bd7345576ef511e86f928a5015eeed828653", "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
                                     "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
                                     "a297c1a2491590dc31f8bfd0fb0a525c45855d4e",
                                     "ab56712f65c455990b4d05d882da733a5347e584",
                                     "1097f4689e4889c59fba7a1244d962c353406b31"])
         confirm = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("attack_confirmation")]
-        self.assertEqual(confirm, ["4e01bd7345576ef511e86f928a5015eeed828653", "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
+        self.assertEqual(confirm, ["eb68b874a8cc2eb785511f712b4a572e23616e1c", "4e01bd7345576ef511e86f928a5015eeed828653", "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
                                    "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
                                    "a297c1a2491590dc31f8bfd0fb0a525c45855d4e"])
 
@@ -394,6 +398,25 @@ class RunVerdict(unittest.TestCase):
                 code, result = self.run_with(guest=guest_result())
                 self.argv[:] = saved
                 self.assertEqual(code, host.EXIT_USAGE)
+                for f in (self.root / "runs").glob("*/result.json"):
+                    f.unlink()
+
+    def test_wait_features_refused_for_a_pinned_client_without_the_route(self):
+        client = host.sha256(self.root / "client")
+        for pin, extra, expected in (({"revision": "a" * 40, "role": "historical"}, ["--parked-waits", "2"], False),
+                                     ({"revision": "b" * 40, "role": "routine", "wait_route": True},
+                                      ["--parked-waits", "2"], True)):
+            with self.subTest(pin=pin["revision"][:1]):
+                saved = list(self.argv)
+                self.argv += extra
+                with mock.patch.dict(F.VALIDATION_CLIENTS, {client: pin}):
+                    code, result = self.run_with(guest=guest_result())
+                self.argv[:] = saved
+                if expected:
+                    self.assertEqual(result["parked_waits"], 2)
+                else:
+                    self.assertEqual(code, host.EXIT_USAGE)
+                    self.assertIn("POST /v2/player/wait", result["failure"]["message"])
                 for f in (self.root / "runs").glob("*/result.json"):
                     f.unlink()
 

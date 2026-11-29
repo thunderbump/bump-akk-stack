@@ -491,6 +491,10 @@ def command_run(args) -> int:
             result["server_mode"] = F.variant_server_mode(args.variant, result["server_area"])
             if not 0 <= parked <= F.WAIT_LIMIT:
                 raise UsageError(f"--parked-waits takes 0-{F.WAIT_LIMIT}")
+            pinned = result["identity"]["client"].get("validation_pin")
+            if (parked or args.variant == "ctl-wait") and pinned is not None and not pinned.get("wait_route"):
+                raise UsageError(f"client {pinned['revision'][:7]} has no POST /v2/player/wait "
+                                 "(ctl-wait, --parked-waits)")
             if parked and args.variant in F.CTL_VARIANTS + ("login-failure",):
                 raise UsageError(f"--parked-waits needs the journey's own client; the {args.variant} variant has "
                                  "none to hold")
