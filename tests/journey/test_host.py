@@ -325,12 +325,13 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual((code, result["first_failed_milestone"]), (host.EXIT_FAIL, "attack_receipt"))
 
     def test_server_area_from_revision_or_flag(self):
-        self.argv += ["--server-revision", "f44aee173cc9dde6c730018aac724f270507d17f"]
+        self.argv += ["--server-revision", "98fc209e1e8e07bddf2d1a5d575319aa097b132b"]
         code, result = self.run_with(guest=guest_result())
         self.assertEqual((result["server_area"], result["server_pin"]["role"], result["server_pin"]["binary_matches"]),
-                         ("box", "routine", False))
+                         ("box-corrected", "routine", False))
         i = FakeContainer.last_argv.index("--server-area")
-        self.assertEqual(FakeContainer.last_argv[i + 1], "box")
+        self.assertEqual(FakeContainer.last_argv[i + 1], "box-corrected")
+        self.assertEqual(F.SERVER_REVISIONS["f44aee173cc9dde6c730018aac724f270507d17f"]["area"], "box")
         for p in (self.root / "runs").glob("*/result.json"):
             p.unlink()
         self.argv += ["--server-area", "strip"]

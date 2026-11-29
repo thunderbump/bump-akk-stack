@@ -650,10 +650,15 @@ def simulate_server(updates: list[dict], area: str, start, *, areas: dict) -> li
     x, y, z)`` and/or ``("stopped", seq, x, y, z)``. Not modelled: the speed
     budget (``movement_too_fast``), sequence order, camp and entity checks; a
     server line the model does not predict fails the comparison instead.
+    Of the corrected reasons only the area rejection is modelled: a
+    ``movement_too_fast`` or ``camp_in_progress`` line is not predicted, so it
+    fails the comparison (no journey produces one).
     A missing ``heading_delta`` counts as 0; ``None`` (a client-trace row
     without its raw payload) makes the sample not at rest, so it fails loudly.
     """
     a = areas[area]
+    strip = a["max_rise"] is None
+    corrected = a.get("corrected", ())
     pose, moving = list(start), False
     out = []
     for u in updates:
@@ -661,7 +666,7 @@ def simulate_server(updates: list[dict], area: str, start, *, areas: dict) -> li
         pd, vd = u["delta"][:2], u["delta"][2]
         hd, anim, seq = u.get("heading_delta", 0), u["animation"], u["update_sequence"]
         inside = a["x"][0] <= x <= a["x"][1] and a["y"][0] <= y <= a["y"][1]
-        if area == "strip":
+        if strip:
             grounded = abs(z - a["floor_z"]) <= a["snap"]
             settled = a["floor_z"] if inside and grounded else None
         else:
@@ -673,20 +678,23 @@ def simulate_server(updates: list[dict], area: str, start, *, areas: dict) -> li
                 settled, grounded = None, False
             settled = settled if inside else None
         if settled is None:
-            out.append([("rejected", a["rejection"])])
+            lines = [("rejected", a["rejection"])]
+            if a["rejection"] in corrected:  # answered with the server's pose, unless rate-limited
+                lines.append(("corrected?", a["rejection"], *pose))
+            out.append(lines)
             continue
         new = [server_quantize(x), server_quantize(y), settled]
         planar = math.hypot(new[0] - pose[0], new[1] - pose[1])
         still = pd[0] == 0 and pd[1] == 0 and vd == 0 and anim == 0
         at_rest = still and hd == 0
-        if area == "strip":
+        if strip:
             changed = planar > 0
             stop_ok = pd[0] == 0 and pd[1] == 0
         else:
             changed = planar > 0 or new[2] != pose[2]
             stop_ok = grounded and still
         lines = []
-        if changed and at_rest and (area == "strip" or grounded):
+        if changed and at_rest and (strip or grounded):
             lines, moving = [("moved", seq, *new), ("stopped", seq, *new)], False
         elif changed:
             lines, moving = [("moved", seq, *new)], True
@@ -712,10 +720,123 @@ def server_lines(lines) -> list[tuple]:
             out.append((l.outcome, int(l.fields["sequence"]), *l.xyz()))
         elif l.kind == "entry" and l.stage == "gameplay" and l.detail in POSITION_REJECTIONS:
             out.append(("rejected", l.detail))
+        elif l.kind == "gameplay" and l.outcome == "position_corrected":
+            out.append(("corrected", l.fields["reason"], *l.xyz()))
     return out
 
 
+def align_model(expected: list[list[tuple]], actual: list[tuple]) -> list[list[tuple]]:
+    """Match the server's lines to the model's, update by update; returns the lines each update produced.
+
+    A ``("corrected?", ...)`` entry is optional: the server answers a rejection
+    with a ``corrected`` line at the same pose unless its 1 s rate limit holds
+    it back (``correction_schedule`` checks which). Raises on any other
+    difference.
+    """
+    out, j = [], 0
+    for index, lines in enumerate(expected):
+        got = []
+        for line in lines:
+            if line[0] == "corrected?":
+                if j < len(actual) and actual[j] == ("corrected", *line[1:]):
+                    got.append(actual[j])
+                    j += 1
+                continue
+            if j >= len(actual) or actual[j] != line:
+                flat = [l for ls in expected for l in ls]
+                raise CheckFailed(f"server trace differs from its position rule at update {index}: expected {line}, "
+                                  f"logged {actual[j] if j < len(actual) else 'nothing'} (logged {actual[max(0, j - 2):j + 3]}; "
+                                  f"{len(flat)} expected lines, {len(actual)} logged)")
+            got.append(line)
+            j += 1
+        out.append(got)
+    require(j == len(actual), f"server logged lines the rule does not predict: {actual[j:j + 5]}")
+    return out
+
+
+def expected_self_replies(produced: list[list[tuple]]) -> list[tuple]:
+    """The reliable self OP_ClientUpdate replies 98fc209 sends, in order, from ``align_model``'s lines.
+
+    One echo for each sample that logged a moved or stopped line, at that
+    pose, and one correction for each ``corrected`` line, at its pose. Checked
+    against a live session: 86 replies, positions in order.
+    """
+    out = []
+    for index, lines in enumerate(produced):
+        pose = [l for l in lines if l[0] in ("moved", "stopped")]
+        if pose:
+            out.append(("echo", index, list(pose[-1][-3:])))
+        out.extend(("correction", index, list(l[-3:])) for l in lines if l[0] == "corrected")
+    return out
+
+
+def match_self_replies(expected: list[tuple], replies: list[dict], updates: list[dict] | None = None) -> list[tuple]:
+    """Every reliable self reply in sequence order is the expected one, with nothing extra or missing.
+
+    ``replies`` are the session's server-to-client ``0x7dfc`` rows for the
+    player (first copy per sequence). With ``updates`` (same clock as the
+    replies' ``monotonic``), each reply must also come at or after the sample
+    it answers, so an earlier echo at the same pose cannot pass as a later
+    correction. Returns (kind, update index, reply).
+    """
+    seqs = [r["sequence"] for r in replies]
+    require(all(forward(a, b) for a, b in zip(seqs, seqs[1:])), f"self replies out of order: {seqs[:20]}")
+    require(len(replies) == len(expected), f"{len(replies)} reliable self updates for {len(expected)} expected "
+                                           f"(echoes and corrections): an unsolicited or missing self update")
+    out = []
+    for (kind, index, pose), reply in zip(expected, replies):
+        require(list(reply["position"]) == pose, f"self update {reply['sequence']} at {reply['position']}, "
+                                                  f"expected the {kind} at {pose}")
+        if updates is not None:
+            require(reply["monotonic"] >= updates[index]["t"],
+                    f"self update {reply['sequence']} ({kind}) at {reply['monotonic']:.3f} precedes the sample it "
+                    f"answers at {updates[index]['t']:.3f}")
+        out.append((kind, index, reply))
+    return out
+
+
+def correction_schedule(updates: list[dict], produced: list[list[tuple]], *, interval: float, slack: float) -> dict:
+    """The server's corrections keep its 1 s rate limit, reset by an accepted sample.
+
+    ``updates`` carry capture times ``t``; ``produced`` is ``align_model``'s
+    lines per update. A correction may follow a rejection only if none was
+    sent within ``interval`` (less ``slack``) since the last accepted sample,
+    and a rejection without one must fall within ``interval`` (plus ``slack``)
+    of the previous correction with no accepted sample between.
+    """
+    last, gaps, held = None, [], 0
+    for u, lines in zip(updates, produced):
+        rejected = any(l[0] == "rejected" for l in lines)
+        if not rejected:
+            last = None  # an accepted sample resets the limit
+            continue
+        if any(l[0] == "corrected" for l in lines):
+            if last is not None:
+                gaps.append(round(u["t"] - last, 3))
+                require(u["t"] - last >= interval - slack,
+                        f"corrections {u['t'] - last:.3f} s apart with no accepted sample between")
+            last = u["t"]
+        else:
+            since = "with none before" if last is None else f"{u['t'] - last:.3f} s after the last"
+            require(last is not None and u["t"] - last < interval + slack,
+                    f"a rejected sample at {u['t']:.3f} got no correction, {since}")
+            held += 1
+    return {"correction_gaps_s": gaps, "rejections_held_by_rate_limit": held}
+
+
+def model_agrees(expected: list[list[tuple]], actual: list[tuple]) -> bool:
+    """Whether the server's lines match the model, optional corrections included."""
+    try:
+        align_model(expected, actual)
+        return True
+    except CheckFailed:
+        return False
+
+
 def server_matches_model(expected: list[list[tuple]], actual: list[tuple]) -> None:
+    if any(l[0] == "corrected?" for ls in expected for l in ls):
+        align_model(expected, actual)
+        return
     flat = [line for lines in expected for line in lines]
     if flat != actual:
         first = next((i for i, (e, a) in enumerate(zip(flat, actual)) if e != a), min(len(flat), len(actual)))

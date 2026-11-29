@@ -285,6 +285,10 @@ class Journey(motion.MotionMilestones):
             if l.detail in self.allowed_rejections:
                 self.tolerated_rejections.add((server.name, l.index, l.raw))
         rejected = [l for l in trace.rejections() if (server.name, l.index, l.raw) not in self.tolerated_rejections]
+        if self.variant != "motion":  # only the motion variant ever leaves the server's area
+            corrected = trace.gameplay("position_corrected")
+            if corrected:
+                raise CheckFailed(f"server corrected a position outside the motion variant: {corrected[0].raw!r}")
         if rejected:
             self.result["server_rejections"] = [l.raw for l in rejected]
             raise CheckFailed(f"server rejected gameplay input: {rejected[0].raw!r}")
@@ -1294,6 +1298,9 @@ class Journey(motion.MotionMilestones):
                 sources["observer"] = self.auto_attack_rows(camp_at, time.monotonic(), trace=False)["observer"]
             ev["auto_attack_during_camp"] = sources
             checks.camp_attack_off(sources, command_id="journey-camp-1")
+        if self.variant == "motion" and self.evidence_mode == "observer" and F.SERVER_AREAS.get(
+                self.server_area or "", {}).get("corrected"):
+            self.final_self_replies(ev)  # the full session-1 capture, including the camp
         require(self.server.alive(), "server exited during camp")
         trace = self.wait(lambda: (t := self.trace(self.server)).persistence("save") and t, 2.0,
                           "server save line", watch=[self.server])
