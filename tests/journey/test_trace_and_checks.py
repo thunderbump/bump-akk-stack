@@ -730,6 +730,35 @@ class Corrections(unittest.TestCase):
         self.assertEqual(checks.server_lines([line]), [("corrected", "outside_walkable_area", -983.75, 1194.0, 3.125)])
 
 
+class SelfReplies(unittest.TestCase):
+    def test_echoes_and_corrections_in_order(self):
+        mv = ("moved", 1, -980.0, 1194.0, 3.125)
+        produced = [[mv], [("rejected", "outside_walkable_area"), ("corrected", "outside_walkable_area", -980.0, 1194.0, 3.125)],
+                    [], [("moved", 3, -979.0, 1194.0, 3.125), ("stopped", 3, -979.0, 1194.0, 3.125)]]
+        expected = checks.expected_self_replies(produced)
+        self.assertEqual([(k, i) for k, i, _ in expected], [("echo", 0), ("correction", 1), ("echo", 3)])
+        r = lambda s, x: {"sequence": s, "position": [x, 1194.0, 3.125]}
+        matched = checks.match_self_replies(expected, [r(10, -980.0), r(11, -980.0), r(12, -979.0)])
+        self.assertEqual(matched[1][2]["sequence"], 11)
+        for bad in ([r(10, -980.0), r(12, -979.0)],  # the correction missing: an echo cannot stand in for it
+                    [r(10, -980.0), r(11, -980.0), r(12, -979.0), r(13, -979.0)],  # an unsolicited self update
+                    [r(10, -980.0), r(11, -975.0), r(12, -979.0)]):  # the correction at the wrong pose
+            with self.assertRaises(checks.CheckFailed, msg=bad):
+                checks.match_self_replies(expected, bad)
+
+    def test_no_change_accept_resets_rate_limit(self):
+        u = lambda s, x, t, dx=-3.0, anim=14: {"update_sequence": s, "position": [x, 1194.0, 3.125],
+                                               "delta": [dx, 0.0, 0.0], "animation": anim, "heading_delta": 0, "t": t}
+        ups = [u(1, -980.0, 0.0), u(2, -990.0, 0.3), u(3, -980.0, 0.5, dx=0.0, anim=0), u(4, -990.0, 0.6)]
+        expected = checks.simulate_server(ups, "box-corrected", F.SEED_XYZ, areas=F.SERVER_AREAS)
+        self.assertEqual(expected[2], [("stopped", 3, -980.0, 1194.0, 3.125)])
+        cor = ("corrected", "outside_walkable_area", -980.0, 1194.0, 3.125)
+        actual = [("moved", 1, -980.0, 1194.0, 3.125), ("rejected", "outside_walkable_area"), cor,
+                  ("stopped", 3, -980.0, 1194.0, 3.125), ("rejected", "outside_walkable_area"), cor]
+        out = checks.correction_schedule(ups, checks.align_model(expected, actual), interval=1.0, slack=0.02)
+        self.assertEqual(out["correction_gaps_s"], [])  # sample 3 was accepted: the limit reset
+
+
 class RejectionTolerance(unittest.TestCase):
     """guest.Journey.trace: a rejection is tolerated only if first read while its reason was allowed."""
 
@@ -746,6 +775,7 @@ class RejectionTolerance(unittest.TestCase):
         import guest
         stub = type("J", (), {})()
         stub.allowed_rejections, stub.tolerated_rejections, stub.result = set(), set(), {}
+        stub.variant = "routine"
         return guest.Journey.trace.__get__(stub), stub
 
     def test_window(self):

@@ -40,7 +40,7 @@ pose (`box-corrected`). The previous server
 same box without corrections (`box`). The historical
 `b395aee6ac435a8c4e166b7add2557264125c4b1` (binary `c680d052…`) accepts
 movement only on a 10-unit strip (`strip`). `fixture.SERVER_REVISIONS` maps each
-revision to its area; `run --server-area strip|box` overrides it, and the
+revision to its area; `run --server-area strip|box|box-corrected` overrides it, and the
 motion variant refuses to run without one (exit 2). `result.json` records
 `server_area` and `server_pin` (with `binary_matches`). The other variants do
 not depend on the area: on f44aee1 their server lines match b395aee's apart
@@ -745,14 +745,15 @@ pose and a `position_corrected reason=… x= y= z=` line right after the
 rejection, at most once a second until a sample is accepted. The model
 (`checks.align_model`) expects an optional correction after each such
 rejection, at the server's stored pose. `checks.correction_schedule` then
-times them by the observed capture of the rejected samples (±50 ms):
+times them by the observed capture of the rejected samples (±20 ms; the
+trace has no timestamps, so a violation smaller than that is not detectable):
 corrections at least 1 s apart with no accepted sample between, and a
 rejection left uncorrected only within 1 s of the last correction. This runs
 over the whole session at camp and after `goto_outside`.
 
 | Milestone | Passes when |
 | --- | --- |
-| `goto_outside` (`box-corrected`) | **Near:** a goto 30 units past the west edge. Its completion is recorded; the client reports `arrived` with 0 corrections. Within 6 s the pair settles: the client is at rest, its x/y equal `server_position` and the server's last trace pose exactly, and its feet z is within 0.01 of the server's z − 3.125. Then `corrections.count` ≥ 1, the server logged `position_corrected reason=outside_walkable_area`, and a reliable self `0x7dfc` at the corrected pose after the first rejection was seen and ACKed (observer, or client-reported in client-api mode). The wire match also counts the server's ordinary self echoes at that pose. Recorded: the server's corrections, the client's adoptions and so the ignored ones, and the time from the first rejected sample to convergence (an upper bound: the poll's end). **Far, five times:** a goto 80 units past the edge with a 4 s timeout. Recorded, not asserted: the completion (`timeout`), the corrections, and whether the pair ended converged. Each near and far goto is followed by a return goto at least 5 units east, which must arrive with the goto checks. |
+| `goto_outside` (`box-corrected`) | **Near:** a goto 30 units past the west edge; its completion is recorded, not asserted (live: `arrived`, 0 corrections). Within 6 s the pair settles: the client at rest, its x/y equal to `server_position` and the server's last trace pose exactly, both feet z within 0.01 of the server's z − 3.125, re-checked after a 0.2 s settle. Then the client adopted at least one correction during this goto, its `corrections.last` is this adoption (to the server's pose, after the goto's PUT), and the server logged `position_corrected reason=outside_walkable_area`. **Wire:** every reliable self `0x7dfc` of the session is matched in order to what the trace implies, one echo per sample that logged a moved or stopped line and one per correction (checked live: 86 of 86), so an unsolicited or missing self update fails. This goto's corrections are identified by that match and must be ACKed (observer; client-reported in client-api mode). Recorded: the server's corrections, the client's adoptions and so the ignored ones (counted at one time after the settle), and the time from the first rejected sample to the successful convergence poll. **Far, five times:** a goto 80 units past the edge with a 4 s timeout; the completion (`timeout`), the counts and whether the pair converged are recorded, not asserted. Each near and far goto is followed by a return goto at least 5 units east, which must arrive with the goto checks. Outside the motion variant any `position_corrected` line fails the run. |
 
 A rest's wire z may differ from 3.125 by float noise of the client's
 collision floor (live 3.1249924); `GROUND_Z_NOISE` (0.01) bounds that.

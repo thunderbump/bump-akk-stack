@@ -285,6 +285,10 @@ class Journey(motion.MotionMilestones):
             if l.detail in self.allowed_rejections:
                 self.tolerated_rejections.add((server.name, l.index, l.raw))
         rejected = [l for l in trace.rejections() if (server.name, l.index, l.raw) not in self.tolerated_rejections]
+        if self.variant != "motion":  # only the motion variant ever leaves the server's area
+            corrected = trace.gameplay("position_corrected")
+            if corrected:
+                raise CheckFailed(f"server corrected a position outside the motion variant: {corrected[0].raw!r}")
         if rejected:
             self.result["server_rejections"] = [l.raw for l in rejected]
             raise CheckFailed(f"server rejected gameplay input: {rejected[0].raw!r}")

@@ -650,6 +650,9 @@ def simulate_server(updates: list[dict], area: str, start, *, areas: dict) -> li
     x, y, z)`` and/or ``("stopped", seq, x, y, z)``. Not modelled: the speed
     budget (``movement_too_fast``), sequence order, camp and entity checks; a
     server line the model does not predict fails the comparison instead.
+    Of the corrected reasons only the area rejection is modelled: a
+    ``movement_too_fast`` or ``camp_in_progress`` line is not predicted, so it
+    fails the comparison (no journey produces one).
     A missing ``heading_delta`` counts as 0; ``None`` (a client-trace row
     without its raw payload) makes the sample not at rest, so it fails loudly.
     """
@@ -748,6 +751,40 @@ def align_model(expected: list[list[tuple]], actual: list[tuple]) -> list[list[t
             j += 1
         out.append(got)
     require(j == len(actual), f"server logged lines the rule does not predict: {actual[j:j + 5]}")
+    return out
+
+
+def expected_self_replies(produced: list[list[tuple]]) -> list[tuple]:
+    """The reliable self OP_ClientUpdate replies 98fc209 sends, in order, from ``align_model``'s lines.
+
+    One echo for each sample that logged a moved or stopped line, at that
+    pose, and one correction for each ``corrected`` line, at its pose. Checked
+    against a live session: 86 replies, positions in order.
+    """
+    out = []
+    for index, lines in enumerate(produced):
+        pose = [l for l in lines if l[0] in ("moved", "stopped")]
+        if pose:
+            out.append(("echo", index, list(pose[-1][-3:])))
+        out.extend(("correction", index, list(l[-3:])) for l in lines if l[0] == "corrected")
+    return out
+
+
+def match_self_replies(expected: list[tuple], replies: list[dict]) -> list[tuple]:
+    """Every reliable self reply in sequence order is the expected one, with nothing extra or missing.
+
+    ``replies`` are the session's server-to-client ``0x7dfc`` rows for the
+    player (first copy per sequence). Returns (kind, update index, reply).
+    """
+    seqs = [r["sequence"] for r in replies]
+    require(all(forward(a, b) for a, b in zip(seqs, seqs[1:])), f"self replies out of order: {seqs[:20]}")
+    require(len(replies) == len(expected), f"{len(replies)} reliable self updates for {len(expected)} expected "
+                                           f"(echoes and corrections): an unsolicited or missing self update")
+    out = []
+    for (kind, index, pose), reply in zip(expected, replies):
+        require(list(reply["position"]) == pose, f"self update {reply['sequence']} at {reply['position']}, "
+                                                  f"expected the {kind} at {pose}")
+        out.append((kind, index, reply))
     return out
 
 
