@@ -313,12 +313,17 @@ def stage_inputs(args, run_dir: Path) -> dict:
         if not ctl.is_file():
             raise UsageError(f"--ctl {args.ctl} is not a file")
         (inputs / "ctl").mkdir(mode=0o700)
-        for source, name in ((ctl, "eqoxide-headless-ctl"), (Path(args.client).expanduser().resolve(), "eqoxide-headless")):
+        # The sibling is copied from the verified staged client, so the CLI starts the recorded binary.
+        for source, name in ((ctl, "eqoxide-headless-ctl"), (inputs / "client", "eqoxide-headless")):
             shutil.copyfile(source, inputs / "ctl" / name)
             (inputs / "ctl" / name).chmod(0o500)
         identity["ctl"] = file_identity(ctl)
         if sha256(inputs / "ctl" / "eqoxide-headless-ctl") != identity["ctl"]["sha256"]:
             raise UsageError("--ctl changed while copying")
+        if sha256(inputs / "ctl" / "eqoxide-headless") != identity["client"]["sha256"]:
+            raise UsageError("the staged client changed while copying it beside the CLI")
+        pinned = (identity["client"].get("validation_pin") or {}).get("ctl_sha256")
+        identity["ctl"]["matches_client_pin"] = None if pinned is None else pinned == identity["ctl"]["sha256"]
     elif getattr(args, "variant", "routine") in ("ctl", "ctl-short"):
         raise UsageError(f"the {args.variant} variant needs --ctl (eqoxide-headless-ctl)")
     maps = Path(args.maps).expanduser().resolve()

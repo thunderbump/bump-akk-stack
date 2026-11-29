@@ -335,7 +335,9 @@ CTL_GOTO_GOAL = (-940.0, 1194.0)
 CTL_MOVE = {"east": -1, "north": 0, "duration_ms": 200}
 CTL_EVENT_TIMEOUT = 10.0
 CTL_PENDING_TIMEOUT = 5.0
-CTL_INTERRUPT_AFTER = 0.3  # the PUT is in flight to a stopped client this long before the CLI is killed
-# ctl-short: a 7-character password, also used in the run directory's name, to show what the CLI's
-# --allow-short-password redaction removes. Only for the disposable offline container.
-CTL_SHORT_PASSWORD = "Qx7mPz2"
+CTL_RESUME_TRIES = 3  # attempts to deliver an interrupted PUT to the frozen client
+CTL_SEND_GRACE = 0.1  # after the CLI connects, its PUT is written at once; allow this before killing it
+CTL_SPEED = 35.0  # the headless client's run speed (units/s): one 200 ms move travels about 7
+CTL_TRAVEL_SLACK = 1.0
+# ctl-short draws a 7-character lowercase password per run (ctl.short_password); none is committed.
+CTL_STATE_SETTLE = 2.0  # wait this long for a state snapshot that shows the goto at rest

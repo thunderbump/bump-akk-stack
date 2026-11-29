@@ -830,30 +830,47 @@ player). Not covered: a camp started mid-air (f44aee1 rejects samples as
 `run --variant ctl --ctl /abs/eqoxide-headless-ctl` drives one session entirely
 through `eqoxide-headless-ctl` (bump-eqoxide 4e01bd7, docs/headless-player.md
 "Local control CLI") instead of the harness's own HTTP calls. The host stages
-the CLI beside a copy of the client named `eqoxide-headless`, which the CLI
-starts. Its run directories stay in the container's private `/tmp`: they hold
+the CLI beside a copy of the verified staged client, named `eqoxide-headless`,
+which the CLI starts. `identity.ctl` records the CLI's hash, and
+`matches_client_pin` compares it with the pin's `ctl_sha256`. The run
+directories stay in the container's private `/tmp`, because they hold
 `profile.json` with the credentials by design. The evidence keeps only
-scrubbed outputs and file listings.
+listings, modes, scan results and scrubbed outputs.
 
 | Milestone | Passes when |
 | --- | --- |
-| `ctl_launch` | `launch` exits 0. Its output has `dir`, `api_port`, `session` and `zone_epoch`, equal to `ready.json` (`EQOXIDE_READY`). `ctl state` reports Ready in Qeynos2, and the server logs every entry stage. |
-| `ctl_goto` | `ctl command goto` to (−940, 1194). `ctl events` from the receipt's cursor yields `command_completed` `arrived`. `ctl state` and `ctl packets --command` hold the named rest, and the server stops once, on that sequence. The observer saw that rest. |
-| `ctl_resume` | `ctl command move_for` is started. As soon as `pending/ID.json` appears, the harness freezes the client and kills the CLI, so the PUT is interrupted in flight. Then `command --resume ID` returns the same ID and its completion `expired`. The server logs one movement episode with one stop, and the client owns one rest; the observer saw every owned update. Recorded: whether the interrupted PUT had already reached the client (its receipt accepted before the resume). |
+| `ctl_launch` | `launch` exits 0. Its `dir` is the requested directory, and its `api_port`, `session` and `zone_epoch` equal `ready.json` (`EQOXIDE_READY`) and `ctl state`'s. State is Ready in Qeynos2, and the server logs every entry stage. |
+| `ctl_goto` | `ctl command goto` to (−940, 1194). `ctl events` from the receipt's cursor yields `command_completed` `arrived`. The first `ctl state` snapshot that shows the body at rest holds the completion's final position exactly; state publication is not an event and can trail it. `ctl packets --command` holds the named rest, the server stops once on that sequence, and the observer saw it. |
+| `ctl_resume` | Observer mode. `ctl command move_for` starts. When `pending/ID.json` appears (the CLI has read state and saved the body), the client is frozen. When the CLI's connection to the API port exists, the CLI is killed 100 ms later, before any reply, and the client resumes. The attempt counts only if the client then holds that command's receipt: the interrupted PUT reached it. `command --resume ID` must then return the same ID. From a cursor taken before the command, exactly one accepted and one completed (`expired`) event exist for it. The server logs one stop, on the one rest the command owns, and travels at most one 200 ms move (35 u/s, +1). The observer saw every owned update. |
 | `ctl_wait` | `ctl wait` exits 8 with `wait_not_available`. |
-| `ctl_camp` | `ctl command camp`, then `ctl wait-exit` exits 0 with status `camped` and the camp's `command_id`. The server logs `camp_started` and `camp_completed`. |
-| `ctl_bad_password` | `launch` with a wrong password exits 4 with status `login_failed` and the `dir`. |
-| `ctl_stop` | A second session: `launch`, then `ctl stop` exits 0 with status `signal_logout`. |
-| `ctl_files` | Every run directory (and `pending/`) is 0700 and every file 0600. |
-| `ctl_redaction` | Neither the password (main and wrong) nor the API token appears, in raw, JSON-escaped or percent-encoded form, in any CLI stdout or stderr or any file the CLI wrote, except `profile.json` and `client.stderr.log`. A hit fails, naming where and which form, never the value. |
+| `ctl_camp` | `ctl command camp`, then `ctl wait-exit` exits 0 with status `camped` and the camp's `command_id`, as `exit.json` also says. The server logs `camp_started` and `camp_completed`. |
+| `ctl_bad_password` | Two wrong passwords: a hex one, and one with `"`, `\`, `/`, a space, `+`, `%` and a non-ASCII letter. Each launch exits 4 with status `login_failed`, as `exit.json` also says. **Dependence test:** the two outputs and the two `exit.json` have the same scalar fields, and no number, boolean or null changes between them apart from declared volatile fields (`clock_ms`, `*_at_ms`, `pid`, `start_time`, `api_port`, `zone_epoch`). |
+| `ctl_stop` | A second session: `launch`, then `ctl stop` exits 0 with status `signal_logout`, as `exit.json` also says. |
+| `ctl_files` | Each run directory (and `pending/`) is 0700, every file 0600, and the expected records exist (`ready.json`, `process.json`, `profile.json`, `client.stderr.log`, `exit.json`). The harness's account files are 0600. |
+| `ctl_redaction` | Neither password nor any API token (registered from every attempted launch's `profile.json` before anything is reported) appears in any CLI stdout or stderr (including a timed-out call's partial output), file or file name, except `profile.json` and `client.stderr.log` at the top of a run directory. JSON is checked in its string values and object keys only, each decoded (JSON, percent, form). Other text is checked decoded and for every encoded form: raw, JSON-escaped, percent (either case, and every byte), form-encoded, `\u`-escaped. A hit names the place and form, never the value. |
 
-`run --variant ctl-short` starts the server with a 7-character password (an
-offline fixture value), which also forms part of the run directory's name.
-`launch` without `--allow-short-password` must exit 2 with
-`password_too_short`. With the flag it launches, and `ctl state` and
-`ctl stop` work. The milestone records every `[redacted]` and `[hidden]`
-marker in the CLI's output and files (the over-redaction), and runs the same
-leak scan.
+**Redaction rule (coordination's ruling, 2026-11-29).** A first scan searched
+all output text, and with `--allow-short-password` and the password `true` it
+found the password raw in `ctl launch` and `ctl state`. Those were the JSON
+booleans `"allow_short_password": true` and state flags. The CLI redacts string
+values and object keys only (`ctl/redact.rs` `fields`). Coordination ruled
+that this is not a leak, because a scalar such as `true` or a number is printed
+whatever the password is, and tells a reader nothing about it. Redacting it
+would be worse: the marker would appear only when the password equals that
+value. The scan therefore checks strings, keys and plain text, and the
+dependence test checks that no scalar changes with the password. The client's
+docs say the same.
+
+`run --variant ctl-short` starts the server with a per-run 7-letter lowercase
+password (never a JSON literal, never committed). `launch` without
+`--allow-short-password` must exit 2 with `password_too_short`. With the
+flag, the launch reports `"allow_short_password": true`, and a `face`
+command, its events, its packets and `stop` work, with the modes checked and
+the same leak scan. Every `[redacted]` and `[hidden]` marker in the outputs and
+files is recorded (the over-redaction), as are any `api-port.json` and
+`exit-code.json` sidecars. In an earlier probe the password was part of the
+run directory's name, and `launch` printed `"dir": "[redacted]"`: the CLI
+replaces the whole string, not just the matching part.
 
 ## Result
 

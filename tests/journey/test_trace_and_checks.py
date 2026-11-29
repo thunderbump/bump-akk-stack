@@ -767,9 +767,25 @@ class SelfReplies(unittest.TestCase):
 
 class SecretForms(unittest.TestCase):
     def test_forms(self):
-        self.assertEqual(checks.secret_forms("abc123"), [("raw", "abc123")])
         forms = dict(checks.secret_forms('p"a/s s'))
-        self.assertEqual(forms, {"raw": 'p"a/s s', "json_escaped": 'p\\"a/s s', "percent_encoded": "p%22a%2Fs%20s"})
+        self.assertEqual(forms["raw"], 'p"a/s s')
+        self.assertEqual(forms["json_escaped"], 'p\\"a/s s')
+        self.assertEqual(forms["percent_encoded"], "p%22a%2Fs%20s")
+        self.assertEqual(forms["form_encoded"], "p%22a%2Fs+s")
+        self.assertEqual(forms["percent_every_byte"], "%70%22%61%2F%73%20%73")
+
+    def test_secret_in_strings_keys_and_text(self):
+        self.assertEqual(checks.secret_in(b'{"x": "pre%61%2Fb"}', "a/b"), ["raw"])  # decoded string
+        self.assertEqual(checks.secret_in(b'{"a/b": 1}', "a/b"), ["raw"])  # an object key
+        self.assertEqual(checks.secret_in(b'{"k": "\\u0061/b"}', "a/b"), ["raw"])  # JSON escapes decode
+        self.assertEqual(checks.secret_in(b'{"allow_short_password": true}', "true"), [])  # a scalar is not a leak
+        self.assertEqual(checks.secret_in(b'{"port": 41553}', "41553"), [])
+        self.assertIn("percent_encoded_lower", checks.secret_in(b"stderr: a%2fb", "a/b"))  # text, encoded
+        self.assertEqual(checks.secret_in(b'{"x": "clean"}', "a/b"), [])
+
+    def test_json_scalars(self):
+        self.assertEqual(checks.json_scalars({"a": True, "b": [1, "s", None], "c": {"d": 2.5}, "e": "x"}),
+                         {"a": True, "b[0]": 1, "b[2]": None, "c.d": 2.5})
 
 
 class RejectionTolerance(unittest.TestCase):

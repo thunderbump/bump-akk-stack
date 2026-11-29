@@ -245,8 +245,10 @@ class Journey(motion.MotionMilestones, C.CtlMilestones):
 
     # ---- plumbing -------------------------------------------------------
     def scrub(self, text: str) -> str:
-        for secret in self.secrets:
-            text = text.replace(secret, "[REDACTED]")
+        """Replace every known secret, in each of its encoded forms (checks.secret_forms)."""
+        needles = sorted({n for s in self.secrets if s for _, n in checks.secret_forms(s)}, key=len, reverse=True)
+        for needle in needles:
+            text = text.replace(needle, "[REDACTED]")
         return text
 
     def write_json(self, path: Path, data) -> None:
@@ -365,10 +367,12 @@ class Journey(motion.MotionMilestones, C.CtlMilestones):
         return self.result
 
     def cleanup(self):
+        self.ctl_reaped = True
         try:
-            self.stop_all_ctl()  # sessions the CLI supervises are not this guest's children
+            self.ctl_reaped = self.stop_all_ctl()  # sessions the CLI supervises are not this guest's children
         except Exception as error:
             self.result["ctl_stop_error"] = repr(error)
+            self.ctl_reaped = False
         keeper = getattr(self, "lease_keeper", None)
         if keeper:
             try:
@@ -393,7 +397,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones):
             self.result["processes"][child.name] = child.exit
         self.result["guest_processes_reaped"] = all(
             c.exit and c.exit["group_absent"] for c in self.children
-        )
+        ) and getattr(self, "ctl_reaped", True)
         redactions = {}
         for path in sorted(self.logs.glob("*.log")) if self.logs.is_dir() else []:
             raw = path.read_bytes()
@@ -513,7 +517,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones):
 
     def m_server_start(self, ev):
         user = "jrny" + secrets.token_hex(8)
-        password = F.CTL_SHORT_PASSWORD if self.variant == "ctl-short" else secrets.token_hex(24)
+        password = C.short_password() if self.variant == "ctl-short" else secrets.token_hex(24)
         token = secrets.token_hex(32)
         self.secrets = [user, password, token]
         private = Path("/tmp/journey")

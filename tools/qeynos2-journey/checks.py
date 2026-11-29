@@ -887,11 +887,77 @@ def secret_forms(value: str):
     import json as _json
     import urllib.parse as _parse
     seen = []
+    every = "".join(f"%{b:02X}" for b in value.encode())
+    unicode = "".join(f"\\u{ord(c):04x}" for c in value)
     for form, needle in (("raw", value), ("json_escaped", _json.dumps(value)[1:-1]),
-                         ("percent_encoded", _parse.quote(value, safe=""))):
+                         ("json_ascii_escaped", _json.dumps(value, ensure_ascii=True)[1:-1]),
+                         ("percent_encoded", _parse.quote(value, safe="")),
+                         ("percent_encoded_lower", _parse.quote(value, safe="").lower()),
+                         ("form_encoded", _parse.quote_plus(value, safe="")),
+                         ("percent_every_byte", every), ("percent_every_byte_lower", every.lower()),
+                         ("unicode_escaped", unicode)):
         if needle and needle not in [n for _, n in seen]:
             seen.append((form, needle))
     return seen
+
+
+def _decodings(text: str) -> list[str]:
+    import urllib.parse as _parse
+    out = [text, _parse.unquote(text), _parse.unquote_plus(text)]
+    return list(dict.fromkeys(out))
+
+
+def secret_in(data, value: str) -> list[str]:
+    """Where ``value`` shows in one CLI output or file: forms found in its strings, keys or text.
+
+    A JSON document is checked in its string values and object keys only (decoded, then each
+    percent/form decoding), per coordination's ruling: numbers, booleans and null are not
+    secret-bearing. Anything else is checked as text: decoded the same way, and for every
+    encoded form of the secret.
+    """
+    import json as _json
+    text = data.decode("utf-8", "replace") if isinstance(data, bytes) else data
+    try:
+        document = _json.loads(text)
+    except ValueError:
+        document = None
+    found = []
+    if document is not None and not isinstance(document, (int, float, bool)) and document is not None:
+        def strings(node):
+            if isinstance(node, str):
+                yield node
+            elif isinstance(node, list):
+                for item in node:
+                    yield from strings(item)
+            elif isinstance(node, dict):
+                for key, item in node.items():
+                    yield key
+                    yield from strings(item)
+        for s in strings(document):
+            for decoded in _decodings(s):
+                for form, needle in secret_forms(value):
+                    if needle in decoded and form not in found:
+                        found.append(form)
+        return found
+    for decoded in _decodings(text):
+        for form, needle in secret_forms(value):
+            if needle in decoded and form not in found:
+                found.append(form)
+    return found
+
+
+def json_scalars(node, path: str = "") -> dict:
+    """Every number, boolean and null in a JSON document, by path."""
+    out = {}
+    if isinstance(node, dict):
+        for key, item in node.items():
+            out.update(json_scalars(item, f"{path}.{key}" if path else key))
+    elif isinstance(node, list):
+        for i, item in enumerate(node):
+            out.update(json_scalars(item, f"{path}[{i}]"))
+    elif not isinstance(node, str):
+        out[path] = node
+    return out
 
 
 def hp_percent(hp: int, max_hp: int) -> int:
