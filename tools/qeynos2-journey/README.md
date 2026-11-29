@@ -117,6 +117,47 @@ routine), `…170934Z-b3d806`, `…171249Z-980772` (observer kill-respawn),
 `…165921Z-7dedff`, `…171744Z-fb5855`, `…165959Z-217105` and
 `…170058Z-eecd32`.
 
+Census record at the eb68b87 pin (2026-11-29), against Rust 98fc209
+(`box-corrected`), with `run --census` from Stack c2d8454. The candidate was
+run with `--launcher-contract required --attack-confirmation required`
+before its pin. The differences found, all listed:
+
+* **Client reliable packets: identical to 4e01bd7** in both journeys
+  (sequence, opcode, first byte, length: 20 routine, 24 kill-respawn).
+* **Unreliable: one update fewer in each journey** (routine 26 vs 27,
+  kill-respawn 42 vs 43; server ACKs and packets one fewer to match).
+  eb68b87 sent `[rest]` alone and 4e01bd7 `[moving, rest]`. In routine the
+  server logged `moved` and `stopped` at −931.25 (sequence 0), against
+  −931.875 (sequence 1). In kill-respawn both logged −931.875, stopping on
+  sequence 0 against 1. This is the move's known timer-driven variation in
+  when the moving update is sent. The stop-probe runs below sent both forms.
+* No server retransmissions in any of the four runs.
+* **Stop flush, re-measured** because state and events became shared
+  handles on the host's publish path: in six client-api routine runs
+  (`20261129T215124Z-fc7d32`, `…215203Z-7f0235`, `…215243Z-629bbd`,
+  `…215322Z-8e7ab6`, `…215401Z-866ccb`, `…215440Z-808e84`) the rest went
+  out 19–48 ms after the 200 ms move lease ended (accepted + 200 ms, client
+  clock), 6/6 within 280 ms. The earlier figure was 12–42 ms. Four runs sent
+  `[rest]` and two `[moving, rest]`. The server's stop preceded the stop
+  command in all six.
+
+| Run | eb68b87 | 4e01bd7 |
+| --- | --- | --- |
+| Census, routine | `20261129T214805Z-793810` | `…214845Z-d353fb` |
+| Census, kill-respawn | `…214923Z-eedc0f` | `…215024Z-8809b2` |
+
+Qualification on merged c2d8454:
+
+| Journey | Run |
+| --- | --- |
+| Observer, routine | `20261129T214119Z-685354` |
+| Observer, kill-respawn | `…214158Z-b656d7` |
+| Client-api, routine | `…214258Z-bfb74a` |
+| Client-api, kill-respawn | `…214338Z-1150c3` |
+| Login-failure | `…215531Z-1e48c8` |
+| Motion, observer | `…214441Z-875174` |
+| Motion, client-api | `…214624Z-d7b134` |
+
 Census record at the 4e01bd7 pin (2026-11-29), against Rust 98fc209, with
 `run --census` from Stack 0d705ee:
 
