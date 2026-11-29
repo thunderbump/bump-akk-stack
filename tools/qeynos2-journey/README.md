@@ -102,7 +102,18 @@ listed:
   swing 3651.7 ms after that ACK, against the client's 3647 ms. The
   observer measured about 5 ms more than the client in every observer run
   (3652.3 vs 3647 in `…015442Z-b628bf`). The earlier swing was 151 ms
-  after the ACK.
+  after the ACK. On the reviewed Stack 57cd5db all five journeys passed
+  with the client pinned, so attack confirmation was required:
+  * observer routine `20261129T020429Z-47e7da`;
+  * observer kill-respawn `…020507Z-c5580d`;
+  * client-api routine `…020607Z-b40387`;
+  * client-api kill-respawn `…020645Z-e6765c`;
+  * login-failure `…020809Z-93ed59`.
+
+  In the two kill-respawn runs the implied send-to-ACK was 12 and 11 ms,
+  and the receipt confirmed 272 and 262 ms after its swing. The observer
+  saw the ACK 1.5 ms after the send, and the swing 3652.0 ms after the ACK
+  against the claim of 3646. The claim was understated by 6 ms.
 
 Census runs: `20261129T013043Z-9e756b` (a297c1a routine),
 `…013121Z-bb4f8d` (ab56712 routine), `…013200Z-2f46d9` (a297c1a
