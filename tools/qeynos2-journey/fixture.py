@@ -49,11 +49,14 @@ POSE_FILE = "clientab.pose"
 # `confirmed` by its first attributed swing (bump-eqoxide PR 13); the
 # kill-respawn variant then asserts that receipt (`attack_receipt`).
 VALIDATION_CLIENTS = {
+    "d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc": {
+        "revision": "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38", "role": "routine", "launcher_contract": True,
+        "attack_confirmation": True},
     "a946b53487819d8f84c87dbec09d642850fb7e162b492f6c713ce948fc7e159c": {
-        "revision": "a297c1a2491590dc31f8bfd0fb0a525c45855d4e", "role": "routine", "launcher_contract": True,
+        "revision": "a297c1a2491590dc31f8bfd0fb0a525c45855d4e", "role": "previous_routine", "launcher_contract": True,
         "attack_confirmation": True},
     "a58dcdcdec6130e36b19192b745b337fd753ae02fb98eebc5f36e57b9ef9cb6b": {
-        "revision": "ab56712f65c455990b4d05d882da733a5347e584", "role": "previous_routine", "launcher_contract": True},
+        "revision": "ab56712f65c455990b4d05d882da733a5347e584", "role": "historical", "launcher_contract": True},
     "ae3b5fbb3abadee6b87f174c05636713ec2641ca3b40a4c1df26aab06554e5fd": {
         "revision": "1097f4689e4889c59fba7a1244d962c353406b31", "role": "historical", "launcher_contract": True},
     "61a029a44de603a59d6b64c0094420a461f8ea999d76c4cc09a5ea279599c639": {

@@ -59,13 +59,15 @@ class Inputs(unittest.TestCase):
         roles = {v["role"] for v in F.VALIDATION_CLIENTS.values()}
         self.assertEqual(roles, {"routine", "older_client_check", "previous_routine", "historical"})
         self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v["role"] == "routine"],
-                         ["a297c1a2491590dc31f8bfd0fb0a525c45855d4e"])
+                         ["ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38"])
         contract = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("launcher_contract")]
-        self.assertEqual(contract, ["a297c1a2491590dc31f8bfd0fb0a525c45855d4e",
+        self.assertEqual(contract, ["ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
+                                    "a297c1a2491590dc31f8bfd0fb0a525c45855d4e",
                                     "ab56712f65c455990b4d05d882da733a5347e584",
                                     "1097f4689e4889c59fba7a1244d962c353406b31"])
         confirm = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("attack_confirmation")]
-        self.assertEqual(confirm, ["a297c1a2491590dc31f8bfd0fb0a525c45855d4e"])
+        self.assertEqual(confirm, ["ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
+                                   "a297c1a2491590dc31f8bfd0fb0a525c45855d4e"])
 
     def test_missing_inputs(self):
         with self.assertRaises(host.UsageError):

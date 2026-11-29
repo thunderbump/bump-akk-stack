@@ -397,6 +397,24 @@ def implied_ack_ms(*, on_at: int, swing_at: int, claimed_ms: int, max_send_to_ac
     return ack
 
 
+def transactions_unblocked(state: dict) -> dict:
+    """No inventory transaction is blocked at the end of a session.
+
+    ``transactions_blocked_until_relog`` (every client) must be False.
+    ``transactions_blocked_by`` (bump-eqoxide ca15a39+, ``{command, reason}``
+    or null) must be null when present; its absence is recorded, so older
+    clients still run. Nothing in the journey sends an inventory-changing
+    request, so either being set is a finding against the client.
+    """
+    require("transactions_blocked_until_relog" in state, "state has no transactions_blocked_until_relog")
+    flag = state["transactions_blocked_until_relog"]
+    present = "transactions_blocked_by" in state
+    by = state.get("transactions_blocked_by")
+    require(flag is False, f"transactions_blocked_until_relog is {flag!r} (blocked by {by!r})")
+    require(by is None, f"transactions_blocked_by is {by!r}")
+    return {"transactions_blocked_until_relog": flag, "transactions_blocked_by": by, "by_present": present}
+
+
 def rearm_states(states: list[str]) -> None:
     """The re-arm's sampled receipt states: accepted (optional), then sent, then confirmed.
 
