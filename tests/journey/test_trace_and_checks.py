@@ -740,6 +740,12 @@ class SelfReplies(unittest.TestCase):
         r = lambda s, x: {"sequence": s, "position": [x, 1194.0, 3.125]}
         matched = checks.match_self_replies(expected, [r(10, -980.0), r(11, -980.0), r(12, -979.0)])
         self.assertEqual(matched[1][2]["sequence"], 11)
+        # Timed: each reply at or after the sample it answers. An echo before the rejection fails.
+        ups = [{"t": 1.0}, {"t": 2.0}, {"t": 3.0}, {"t": 4.0}]
+        rt = lambda s, x, at: {**r(s, x), "monotonic": at}
+        checks.match_self_replies(expected, [rt(10, -980.0, 1.01), rt(11, -980.0, 2.01), rt(12, -979.0, 4.01)], ups)
+        with self.assertRaises(checks.CheckFailed):  # reply 11 (same pose) sent before rejected sample 1
+            checks.match_self_replies(expected, [rt(10, -980.0, 1.01), rt(11, -980.0, 1.7), rt(12, -979.0, 4.01)], ups)
         for bad in ([r(10, -980.0), r(12, -979.0)],  # the correction missing: an echo cannot stand in for it
                     [r(10, -980.0), r(11, -980.0), r(12, -979.0), r(13, -979.0)],  # an unsolicited self update
                     [r(10, -980.0), r(11, -975.0), r(12, -979.0)]):  # the correction at the wrong pose
@@ -797,6 +803,16 @@ class RejectionTolerance(unittest.TestCase):
         server.lines.append("entry attempt=1 stage=gameplay outcome=rejected movement_too_fast")
         with self.assertRaises(checks.CheckFailed):  # another reason is never tolerated
             trace(server)
+
+    def test_position_corrected_only_in_motion(self):
+        trace, stub = self.journey()
+        server = self.Server()
+        server.lines.append("gameplay attempt=1 outcome=position_corrected reason=outside_walkable_area "
+                            "x=-983.75 y=1194 z=3.125")
+        with self.assertRaises(checks.CheckFailed):  # routine: no correction may ever appear
+            trace(server)
+        stub.variant = "motion"
+        trace(server)  # the motion variant leaves the area on purpose
 
 
 class Pose(unittest.TestCase):

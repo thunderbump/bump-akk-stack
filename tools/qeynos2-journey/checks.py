@@ -770,11 +770,14 @@ def expected_self_replies(produced: list[list[tuple]]) -> list[tuple]:
     return out
 
 
-def match_self_replies(expected: list[tuple], replies: list[dict]) -> list[tuple]:
+def match_self_replies(expected: list[tuple], replies: list[dict], updates: list[dict] | None = None) -> list[tuple]:
     """Every reliable self reply in sequence order is the expected one, with nothing extra or missing.
 
     ``replies`` are the session's server-to-client ``0x7dfc`` rows for the
-    player (first copy per sequence). Returns (kind, update index, reply).
+    player (first copy per sequence). With ``updates`` (same clock as the
+    replies' ``monotonic``), each reply must also come at or after the sample
+    it answers, so an earlier echo at the same pose cannot pass as a later
+    correction. Returns (kind, update index, reply).
     """
     seqs = [r["sequence"] for r in replies]
     require(all(forward(a, b) for a, b in zip(seqs, seqs[1:])), f"self replies out of order: {seqs[:20]}")
@@ -784,6 +787,10 @@ def match_self_replies(expected: list[tuple], replies: list[dict]) -> list[tuple
     for (kind, index, pose), reply in zip(expected, replies):
         require(list(reply["position"]) == pose, f"self update {reply['sequence']} at {reply['position']}, "
                                                   f"expected the {kind} at {pose}")
+        if updates is not None:
+            require(reply["monotonic"] >= updates[index]["t"],
+                    f"self update {reply['sequence']} ({kind}) at {reply['monotonic']:.3f} precedes the sample it "
+                    f"answers at {updates[index]['t']:.3f}")
         out.append((kind, index, reply))
     return out
 

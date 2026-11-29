@@ -257,7 +257,7 @@ class MotionMilestones:
             self.correction_check(ev)
             # Every reliable self update of the session is an echo or a correction the trace implies.
             produced = checks.align_model(expected, actual)
-            matched = checks.match_self_replies(checks.expected_self_replies(produced), self.self_replies())
+            matched = checks.match_self_replies(checks.expected_self_replies(produced), self.self_replies(), updates)
             ev["self_replies_session"] = {"replies": len(matched),
                                           "corrections": sum(1 for k, _, _ in matched if k == "correction"),
                                           "independent": self.evidence_mode == "observer"}
@@ -714,18 +714,21 @@ class MotionMilestones:
     def outside_run(self, name: str, goal, timeout_ms: int, *, require_converged: bool) -> dict:
         """One goto past the west edge: completion, the server's corrections, and the settled pair."""
         out = {"goal": list(goal)}
-        _, me = self.state_now()
-        adopted_before = me["corrections"]["count"]
         mark, umark = self.model_marks()
+        data, me = self.state_now()
+        adopted_before = me["corrections"]["count"]
+        require(isinstance(data.get("clock_ms"), int), f"state has no clock_ms: {sorted(data)}")
+        put_clock = data["clock_ms"]  # read before the PUT: a lower bound for this goto's adoptions
+        out["umark"] = umark
         self.put(name, {"kind": "goto", "x": goal[0], "y": goal[1], "tolerance": F.GOTO_TOLERANCE,
                         "timeout_ms": timeout_ms})
-        put_clock = self.state_now()[0].get("clock_ms", 0)
         receipt = self.await_completion(name, timeout_ms / 1000 + F.GOTO_COMPLETION_TIMEOUT)
         out["completion"] = receipt.get("completion")
 
         def server_pose():
-            lines = checks.server_lines(self.trace(self.server).lines)
-            return list([l for l in lines if l[0] in ("moved", "stopped", "corrected")][-1][-3:])
+            lines = [l for l in checks.server_lines(self.trace(self.server).lines) if l[0] in ("moved", "stopped", "corrected")]
+            require(lines, "the server has logged no position yet")
+            return list(lines[-1][-3:])
 
         def matches(me, pose):
             sp = (me.get("server_position") or {}).get("position")
@@ -754,8 +757,9 @@ class MotionMilestones:
         data_after, me_after = self.state_now()
         out["client"] = {"position": me_after["position"], "server_position": me_after.get("server_position"),
                          "corrections": me_after["corrections"], "motion_active": me_after["motion_active"]}
-        if out["converged"]:
-            require(matches(me_after, server_pose()), f"{name}: the pair no longer matches after the settle: {out['client']}")
+        out["converged_after_settle"] = bool(out["converged"] and matches(me_after, server_pose()))
+        if require_converged:
+            require(out["converged_after_settle"], f"{name}: the pair no longer matches after the settle: {out['client']}")
         out["server_pose"] = pose
         window = produced[umark:]
         rejected = [(u, ls) for u, ls in zip(updates[umark:], window) if any(l[0] == "rejected" for l in ls)]
@@ -763,13 +767,15 @@ class MotionMilestones:
         out["server_corrections"] = sum(1 for ls in window for l in ls if l[0] == "corrected")
         out["server_correction_reasons"] = sorted({l[1] for ls in window for l in ls if l[0] == "corrected"})
         out["client_adopted"] = me_after["corrections"]["count"] - adopted_before
-        out["client_ignored"] = out["server_corrections"] - out["client_adopted"]
+        # Inferred: the client's counter also counts any self update more than 12 units away, so this
+        # assumes every adoption was one of the server's corrections (true when no echo is that far).
+        out["client_ignored_inferred"] = out["server_corrections"] - out["client_adopted"]
         out["independent"] = self.evidence_mode == "observer"
         out["put_clock_ms"] = put_clock
         if rejected and at is not None:
             first_t = rejected[0][0]["t"]
             # Measured when the convergence poll succeeded (guest clock in observer mode, client clock otherwise).
-            end = at if out["independent"] else data.get("clock_ms", 0) / 1000
+            end = at if out["independent"] else data["clock_ms"] / 1000
             out["first_rejection_to_converged_s"] = round(end - first_t, 3)
         out["first_rejected_update"] = rejected[0][0]["update_sequence"] if rejected else None
         return out
@@ -779,9 +785,13 @@ class MotionMilestones:
         return rows
 
     def corrections_on_wire(self, ev, umark: int) -> list[dict]:
-        """Every reliable self update this session is an expected echo or correction; this run's are ACKed."""
+        """Every reliable self update this session is an expected echo or correction; this run's are ACKed.
+
+        The wire is read after the trace snapshot: safe while the client rests (keepalives log no
+        line and draw no echo).
+        """
         updates, produced = self.last_model
-        matched = checks.match_self_replies(checks.expected_self_replies(produced), self.self_replies())
+        matched = checks.match_self_replies(checks.expected_self_replies(produced), self.self_replies(), updates)
         mine = [r for kind, index, r in matched if kind == "correction" and index >= umark]
         require(mine, "no correction among the reliable self updates of this goto")
         proof = self.wire(lambda rows: [r for r in checks.unique_replies(rows, "0x7dfc")
@@ -799,9 +809,9 @@ class MotionMilestones:
         start = self.self_position()
         self.allowed_rejections.add(reason)
         try:
-            umark = self.update_mark()
             near = self.outside_run("journey-goto-outside", (self.area["x"][0] - F.OUTSIDE_NEAR, start[1]),
                                     F.GOTO_TIMEOUT_MS, require_converged=True)
+            umark = near["umark"]
             ev["near"] = near
             require(near["client_adopted"] >= 1, f"the client adopted no correction during the near goto: {near['client']}")
             last = near["client"]["corrections"]["last"] or {}
@@ -823,12 +833,27 @@ class MotionMilestones:
                 self.return_inside(f"journey-goto-return-{i + 1}", start[1], run["return"])
             ev["far"] = far
             ev["far_summary"] = {"runs": len(far), "converged": sum(1 for r in far if r["converged"]),
+                                 "converged_after_settle": sum(1 for r in far if r["converged_after_settle"]),
                                  "results": [((r["completion"] or {}).get("result")) for r in far],
                                  "server_corrections": [r["server_corrections"] for r in far],
                                  "client_adopted": [r["client_adopted"] for r in far]}
             self.correction_check(ev)
         finally:
             self.allowed_rejections.discard(reason)
+
+    def final_self_replies(self, ev) -> None:
+        """After the camp, on the complete session-1 capture: every reliable self update is still explained."""
+        updates = self.drained_final()
+        expected = checks.simulate_server(updates, self.server_area, F.SEED_XYZ, areas=F.SERVER_AREAS)
+        produced = checks.align_model(expected, checks.server_lines(self.trace(self.server).lines))
+        matched = checks.match_self_replies(checks.expected_self_replies(produced), self.self_replies(), updates)
+        ev["self_replies_final"] = {"replies": len(matched), "updates": len(updates), "independent": True}
+
+    def drained_final(self) -> list[dict]:
+        """Session 1's captured updates once the client has exited (no client trace to compare with)."""
+        time.sleep(F.OBSERVER_SETTLE)
+        updates, _ = self.motion_updates()
+        return updates
 
     def return_inside(self, name: str, y: float, record: dict | None = None) -> dict:
         back = {} if record is None else record

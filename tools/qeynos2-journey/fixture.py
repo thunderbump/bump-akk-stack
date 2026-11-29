@@ -317,6 +317,5 @@ OUTSIDE_FAR_REPEATS = 5
 CONVERGE_TIMEOUT = 6.0  # wait this long after the goto for the client to rest and match the server
 CORRECTION_SLACK = 0.02  # capture-time jitter allowed against the server's 1 s interval: a violation
 # smaller than this is not detectable (the trace has no timestamps)
-CLIENT_ADOPT_UNITS = 12.0  # the client adopts a self update more than this far away (docs "server_correction")
 RETURN_MIN_STEP = 5.0
 CORRECTION_QUIET = 0.1  # a snapshot ending on a correctable rejection must stay unchanged this long
