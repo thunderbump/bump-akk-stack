@@ -28,6 +28,21 @@ chooses the parent of the run directory and must be outside this source tree.
 Maps must match the pinned fixture hashes in `fixture.py` unless
 `--allow-unpinned-maps` is given.
 
+### Servers
+
+The routine Rust server is bump-eqemu-rust
+`f44aee173cc9dde6c730018aac724f270507d17f` (binary
+`ca977b73636a43374b853a33db8e720ba4601a1b1f1ab87744ac3e0e867d58fa` from
+`build-server`, matching the release build). It accepts movement across a
+box over Qeynos2's flat field (`box`). The previous server
+`b395aee6ac435a8c4e166b7add2557264125c4b1` (binary `c680d052…`) accepts it
+only on a 10-unit strip (`strip`). `fixture.SERVER_REVISIONS` maps each
+revision to its area; `run --server-area strip|box` overrides it, and the
+motion variant refuses to run without one (exit 2). `result.json` records
+`server_area` and `server_pin` (with `binary_matches`). The other variants do
+not depend on the area: on f44aee1 their server lines match b395aee's apart
+from the move-to-rest timing variation (census record below).
+
 ### Clients
 
 Routine runs use headless EQOxide `fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9`,
@@ -62,6 +77,35 @@ with `--census` for both the previous and the new routine client, and compare
 the `transport-census.json` files. Do not take a "no wire change" claim on
 trust. The census compares ACK, keepalive and session datagrams by count only;
 it records opcode, first payload byte and length for every client packet.
+
+Server move to f44aee1 (2026-11-29), client fb883ca, Stack a9dcfe6. The
+existing journeys were run twice each on f44aee1 and compared with four
+b395aee runs of the same journeys. The differences found, all listed:
+
+* **Every server line other than the movement samples is identical** across
+  all runs and both servers. That covers entry, target, melee, death,
+  respawn, camp, logout and login-failure (22 routine lines, 32
+  kill-and-respawn lines, 2 login-failure lines).
+* **The movement samples and the pose saved and loaded from them differ by
+  run**, in four shapes. In one, `moved` and `stopped` share sequence 0 at
+  −931.25. In another they share sequence 0 at −931.875. In the other two,
+  `stopped` is on sequence 1: once after `moved` 0 at −931.875, and once
+  after `moved` 0 at −931.25 and `moved` 1 at −931.875. Each shape occurs on
+  both servers, and two b395aee runs of the same journey differ from each
+  other. This is the move's timer-driven variation, not a server change.
+* **A rule change no journey reaches**, from the source: b395aee logs
+  `stopped` for a zero-planar-delta sample while moving even with an
+  animation or vertical delta. f44aee1 also requires zero vertical delta and
+  animation 0, and a grounded z.
+
+Runs: f44aee1 `20261129T170855Z-c0877b`, `…171211Z-4c2a6b` (observer
+routine), `…170934Z-b3d806`, `…171249Z-980772` (observer kill-respawn),
+`…171034Z-933b19`, `…171349Z-d7b575` (client-api routine),
+`…171112Z-beece0`, `…171427Z-fc506b` (client-api kill-respawn) and
+`…171526Z-392b7d` (login-failure). b395aee `…171528Z-a7db21`,
+`…165743Z-54bd63`, `…171606Z-8a99b8`, `…165821Z-cc7ec5`, `…171706Z-d35ac3`,
+`…165921Z-7dedff`, `…171744Z-fb5855`, `…165959Z-217105` and
+`…170058Z-eecd32`.
 
 Census record at the fb883ca pin (2026-11-29), against Rust b395aee, with
 `run --census` from Stack d09feeb. The candidate was run with
@@ -557,7 +601,15 @@ mid-air" and "face and jump") and checks every client claim against the
 client's own packet trace, the observer's capture of the client's
 `OP_ClientUpdate` datagrams, and the server trace. It needs fb883ca or later.
 
-**The Rust server limits distance and jump coverage.** It accepts a position
+**Server area profiles.** The goals and checks below follow the server's
+accepted movement area (`--server-area`, see Servers). Every motion check
+also compares the server's own lines with a model of its position rule
+(`checks.simulate_server`, mirroring `src/rof2/play.rs` at b395aee and
+f44aee1): each goto window, each jump window and, at camp, the whole
+session must match line for line, rejections included. On the box profile
+the model is what makes the arc assertions server-side.
+
+**On the strip profile (b395aee) the server limits distance and jump coverage.** It accepts a position
 only on the fixture's flat strip, x in [−934, −924], |y − 1194| ≤ 0.5 and z
 within 1 of 3.125 (bump-eqemu-rust b395aee `src/rof2/play.rs` `hunting_xy`),
 and rejects anything else as `outside_hunting_approach`. Every goal here is
@@ -638,10 +690,30 @@ The other five journeys also passed on 8107374:
 | Client-api, kill-respawn | `…165959Z-217105` |
 | Login-failure | `…170058Z-eecd32` |
 
-Not reachable on this server and fixture: a 30–60 unit goto (the strip),
-`blocked` (no obstacle on the strip), `fell` and deep drops (flat ground),
-water, server corrections during a goto (the server never corrects), and death
-during a goto (nothing attacks the player).
+**Box profile (f44aee1).** The jump milestones' arcs are accepted. Each
+airborne sample logs `moved` at its z truncated to 1/8 (a raw z just above the
+1-unit grounded band, such as 4.2158, logs 4.125). The milestones then also
+require (`checks.arc_on_server`) airborne z on the 1/8 grid within floor + 8,
+rising to one peak and falling, no `stopped` before the landing rest, and
+exactly one `stopped` on the landing rest's sequence, after grounded lines.
+The variant then adds:
+
+| Milestone | Passes when |
+| --- | --- |
+| `goto_long` | A goto 50 units north on the field. The goto checks hold at distance: `arrived` within 1.0, the observed rest within 1.0, and the server stop within 1.125. Recorded: the client's moving updates against the server's `moved` lines. A `movement_too_fast` reject (planar budget 45 u/s against the goto's 35) would fail the model check. |
+| `jump_running` | A goto 40 units west with a `jump` 0.4 s in. It arrives, and its window has airborne updates with vertical delta. The server's arc assertions hold with the single stop on the goto's rest. |
+| `approach_rat` | A goto to the rat's north side (the old approach was from the east, along the strip). The server stop is north of the rat and within the 3-D melee reach of 8 (`melee.rs`); the rat's origin is at z 9.125. `target` and `hit` then run their routine checks from there. |
+| `goto_outside` | A goto to x −995, 10 past the box's west edge, then one back to −975. The server rejects at least one sample as `outside_walkable_area` and logs no stop outside the box, all per the model. The client's completion and the server's last accepted position are recorded as a finding (`finding`): with no server correction, the client reports `arrived` outside while the server holds the player at the edge. The return goto passes the goto checks. |
+
+A rest's wire z may differ from 3.125 by float noise of the client's
+collision floor (live 3.1249924); `GROUND_Z_NOISE` (0.01) bounds that.
+
+Not reachable on the strip profile: a 30–60 unit goto (the strip). Not reachable on either:
+`blocked` (no obstacle on the strip or the field's goto paths), `fell` and
+deep drops (flat ground), water, server corrections during a goto (the
+server never corrects), and death during a goto (nothing attacks the
+player). Not covered: a camp started mid-air (f44aee1 rejects samples as
+`camp_in_progress` until it ends); it was optional and is left out.
 
 ## Result
 
