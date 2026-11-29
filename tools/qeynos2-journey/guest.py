@@ -28,6 +28,7 @@ from pathlib import Path
 import checks
 import fixture as F
 import launcher as L
+import motion
 import observer as obs
 import wire as W
 from checks import CheckFailed, require
@@ -201,7 +202,7 @@ class LeaseKeeper(threading.Thread):
         require(not self.is_alive(), "lease keeper did not stop")
 
 
-class Journey:
+class Journey(motion.MotionMilestones):
     def __init__(self, args):
         self.out = Path(args.output)
         self.logs = self.out / "logs"
@@ -215,6 +216,7 @@ class Journey:
         # Exact `entry ... stage=gameplay outcome=rejected <detail>` texts a
         # milestone currently expects; any other rejection still fails.
         self.allowed_rejections: set[str] = set()
+        self.tolerated_rejections: set[tuple] = set()  # (server, line index, raw) read while allowed
         self.result = {
             "schema": "qeynos2-journey-guest/v1",
             "variant": getattr(args, "variant", "routine"),
@@ -275,7 +277,12 @@ class Journey:
         if bad:
             self.result["trace_contract_violations"] = [l.as_dict() for l in bad]
             raise CheckFailed(f"server trace contract violation: {bad[0].raw!r} ({bad[0].problem})")
-        rejected = [l for l in trace.rejections() if l.detail not in self.allowed_rejections]
+        # A rejection is tolerated only if it was first read while its reason was
+        # allowed; it stays tolerated after the allowance ends, and nothing else does.
+        for l in trace.rejections():
+            if l.detail in self.allowed_rejections:
+                self.tolerated_rejections.add((server.name, l.index, l.raw))
+        rejected = [l for l in trace.rejections() if (server.name, l.index, l.raw) not in self.tolerated_rejections]
         if rejected:
             self.result["server_rejections"] = [l.raw for l in rejected]
             raise CheckFailed(f"server rejected gameplay input: {rejected[0].raw!r}")

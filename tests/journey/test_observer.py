@@ -149,6 +149,35 @@ class DatagramTests(unittest.TestCase):
             self.assertIsNone(self.decode(wrong, src=PEER_PORT, dst=ZONE_PORT))
             self.assertIsNone(self.decode(wrong))
 
+    def test_client_position_update(self):
+        datagram = observer.encode_client_update(sequence=0x1234, entity=1, position=(-931.25, 1194.0, 3.125),
+                                                 delta=(-6.25, 0.5, -1.0), heading=1536, animation=14, heading_delta=-2)
+        self.assertEqual(len(datagram), 48)
+        row = self.decode(datagram, src=PEER_PORT, dst=ZONE_PORT)
+        self.assertEqual({k: row[k] for k in ("direction", "opcode", "update_sequence", "entity", "position", "delta",
+                                              "heading", "heading_delta", "animation")},
+                         {"direction": "client_to_server", "opcode": "0x7dfc", "update_sequence": 0x1234, "entity": 1,
+                          "position": [-931.25, 1194.0, 3.125], "delta": [-6.25, 0.5, -1.0], "heading": 1536,
+                          "heading_delta": -2, "animation": 14})
+        self.assertIsNone(self.decode(datagram))  # from the zone port: not the client's
+        self.assertIsNone(self.decode(datagram[:-1], src=PEER_PORT, dst=ZONE_PORT))
+        vehicle = datagram[:6] + b"\x01\x00" + datagram[8:]
+        self.assertIsNone(self.decode(vehicle, src=PEER_PORT, dst=ZONE_PORT))
+        # A server-direction 0x7dfc echo keeps its own decoder.
+        self.assertEqual(self.decode(reliable(0x7dfc, bytes(24)))["direction"], "server_to_client")
+
+    def test_client_update_captured_from_the_pinned_client(self):
+        # A rest the pinned client fb883ca sent in run 20261129T163920Z-2cb45d (observer payload),
+        # against that update's fields in the client's own trace (goto_arrived rest_trace_row).
+        payload = bytes.fromhex("020001000000000000000000000000060000d7fe68c4000000000000484000409544"
+                                "000000000000000000000000")
+        row = observer.decode_client_update(payload)
+        trace = {"animation": 0, "delta": [0.0, 0.0, 0.0], "heading": 1536,
+                 "position": [-931.9818725585938, 1194.0, 3.125], "sequence": 2}
+        self.assertEqual((row["update_sequence"], row["position"], row["delta"], row["heading"], row["animation"],
+                          row["heading_delta"]),
+                         (trace["sequence"], trace["position"], trace["delta"], trace["heading"], trace["animation"], 0))
+
     def test_server_acks_are_not_replies(self):
         reply = {"direction": "server_to_client", "sequence": 5, "opcode": "0x58e2", "src_port": ZONE_PORT,
                  "dst_port": PEER_PORT, "monotonic": 1.0}
@@ -328,7 +357,7 @@ class LiveObserverTests(unittest.TestCase):
             return
         result = observer.self_check(CHARACTER)
         self.assertEqual(result["status"], "PASS")
-        self.assertEqual(len(result["observation"]["rows"]), 10)
+        self.assertEqual(len(result["observation"]["rows"]), 12)  # 8 replies, ACK, attack, two updates
         self.assertEqual([pair["reply"]["sequence"] for pair in result["correlations"]], list(range(5, 13)))
         self.assertEqual([pair["ack"]["ACK"] for pair in result["correlations"]], [12] * 8)
 

@@ -88,6 +88,21 @@ client's reliable packets) is kept as::
 
 It has no ``sequence``; ``correlate`` skips it.
 
+The client's own unreliable ``OP_ClientUpdate`` to ``zone_port`` (opcode
+``0x7dfc`` little-endian, then the 46-byte payload the Rust server decodes in
+bump-eqemu-rust b395aee src/rof2/wire.rs ``position_sample``) is kept as::
+
+    {"direction": "client_to_server", "opcode": "0x7dfc", "update_sequence": u16le[0:2],
+     "entity": u16le[2:4], "position": [f32 x@18, f32 y@30, f32 z@26],
+     "delta": [f32@10, f32@38, f32@22], "heading": u16le[14:16] & 0xfff,
+     "heading_delta": signed 10 bits of u32le[42:46], "animation": u32le[34:38] & 0x3ff,
+     "payload_hex": str}
+
+``update_sequence`` is the update's own counter (the client trace's
+``fields.sequence``), not a reliable transport sequence. A vehicle ID
+(bytes 4..6 nonzero), another length, or an update packed into a combined
+datagram is not decoded.
+
 Every retained row additionally gets ``monotonic`` (``time.monotonic()`` at
 capture), ``src_port``, ``dst_port`` and ``packet_type``.
 """
@@ -130,6 +145,43 @@ def _position(words: tuple[int, ...]) -> list[float]:
     ]
 
 
+def decode_client_update(payload: bytes) -> dict:
+    """One 46-byte client OP_ClientUpdate payload (the Rust server's ``position_sample`` layout)."""
+    u16 = lambda at: int.from_bytes(payload[at:at + 2], "little")
+    u32 = lambda at: int.from_bytes(payload[at:at + 4], "little")
+    f32 = lambda at: struct.unpack_from("<f", payload, at)[0]
+    raw_delta = u32(42) & 0x3ff
+    return {
+        "direction": "client_to_server",
+        "opcode": "0x7dfc",
+        "update_sequence": u16(0),
+        "entity": u16(2),
+        "position": [f32(18), f32(30), f32(26)],
+        "delta": [f32(10), f32(38), f32(22)],
+        "heading": u16(14) & 0xfff,
+        "heading_delta": raw_delta - 0x400 if raw_delta & 0x200 else raw_delta,
+        "animation": u32(34) & 0x3ff,
+        "payload_hex": payload.hex(),
+    }
+
+
+def encode_client_update(sequence: int, entity: int, position, delta, heading: int, animation: int,
+                         heading_delta: int = 0) -> bytes:
+    """The inverse of ``decode_client_update``, for the self-check and tests."""
+    payload = bytearray(46)
+    struct.pack_into("<HH", payload, 0, sequence, entity)
+    struct.pack_into("<f", payload, 10, delta[0])
+    struct.pack_into("<H", payload, 14, heading)
+    struct.pack_into("<f", payload, 18, position[0])
+    struct.pack_into("<f", payload, 22, delta[2])
+    struct.pack_into("<f", payload, 26, position[2])
+    struct.pack_into("<f", payload, 30, position[1])
+    struct.pack_into("<I", payload, 34, animation & 0x3ff)
+    struct.pack_into("<f", payload, 38, delta[1])
+    struct.pack_into("<I", payload, 42, heading_delta & 0x3ff)
+    return OPCODE_POSITION.to_bytes(2, "little") + bytes(payload)
+
+
 def decode_datagram(
     udp_payload: bytes, src_port: int, dst_port: int, zone_port: int, character: str
 ) -> dict | None:
@@ -155,6 +207,9 @@ def decode_datagram(
             "on": on,
             "payload_hex": body.hex(),
         }
+    if (dst_port == zone_port and len(udp_payload) == 48 and udp_payload[0] != 0
+            and int.from_bytes(udp_payload[0:2], "little") == OPCODE_POSITION and udp_payload[6:8] == b"\x00\x00"):
+        return decode_client_update(udp_payload[2:])
     if dst_port == zone_port and len(udp_payload) == 4 and udp_payload[:2] == b"\x00\x15":
         return {
             "direction": "client_to_server",
@@ -431,6 +486,14 @@ def correlate(observation: dict) -> list[dict]:
     return correlations
 
 
+SELF_CHECK_UPDATES = (
+    {"sequence": 7, "entity": 1, "position": (-928.5, 1194.0, 3.125), "delta": (-1.5, 0.0, 0.0), "heading": 1536,
+     "animation": 14},
+    {"sequence": 8, "entity": 1, "position": (-929.0, 1194.0, 3.125), "delta": (0.0, 0.0, 0.0), "heading": 1024,
+     "animation": 0},
+)
+
+
 def self_check(character: str) -> dict:
     """Known-traffic control run before the journey starts.
 
@@ -527,6 +590,12 @@ def self_check(character: str) -> dict:
                 client.sendto(attack, server_address)
                 if server.recvfrom(1024) != (attack, client_address):
                     raise ObserverError("self-check server received an unexpected attack packet")
+                # Two known client position updates: a moving one and a rest.
+                for update in SELF_CHECK_UPDATES:
+                    datagram = encode_client_update(**update)
+                    client.sendto(datagram, server_address)
+                    if server.recvfrom(1024) != (datagram, client_address):
+                        raise ObserverError("self-check server received an unexpected position update")
                 time.sleep(0.1)
             finally:
                 observation = observer.stop()
@@ -545,6 +614,12 @@ def self_check(character: str) -> dict:
     attacks = [r for r in observation["rows"] if r.get("opcode") == "0x109d"]
     if [(r["direction"], r["sequence"], r["on"]) for r in attacks] != [("client_to_server", 3, 1)]:
         raise ObserverError(f"self-check expected one client OP_AutoAttack on, got {attacks}")
+    updates = [r for r in observation["rows"] if r.get("opcode") == "0x7dfc" and r["direction"] == "client_to_server"]
+    want = [(u["sequence"], u["entity"], list(u["position"]), list(u["delta"]), u["heading"], u["animation"])
+            for u in SELF_CHECK_UPDATES]
+    got = [(r["update_sequence"], r["entity"], r["position"], r["delta"], r["heading"], r["animation"]) for r in updates]
+    if got != want:
+        raise ObserverError(f"self-check expected two client position updates {want}, got {got}")
     return {
         "status": "PASS",
         "scope": "Known loopback UDP traffic only",

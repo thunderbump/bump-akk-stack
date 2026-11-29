@@ -1,0 +1,498 @@
+"""Motion variant milestones: goto, face and jump (bump-eqoxide fb883ca, docs/headless-player.md
+"Completions", "goto", "No rest update in mid-air", "face and jump").
+
+Each command's client claim (receipt, completion, named packet) is checked against
+three sources: the client's own packet trace, the observer's capture of the
+client's OP_ClientUpdate datagrams (observer mode), and the Rust server's trace.
+In client-api mode there is no observer: the client's trace stands in for it
+and those comparisons are labelled ``independent: false``.
+
+Every packet check uses the command's own window: the updates captured after
+the last one before its PUT, in capture order. In observer mode each window's
+observed sequences must equal the client trace's outbound sequences for it, so
+a dropped or undecoded update cannot make a check pass vacuously.
+
+The Rust server accepts positions only on the fixture's flat strip, x in
+[-934, -924] and |y - 1194| <= 0.5 with z within 1 of the floor (b395aee
+src/rof2/play.rs ``hunting_xy``). Every goal here is on that strip, so goto
+distance is limited by the server's accepted area. A jump's arc above z
+4.125 is rejected by the server as ``outside_hunting_approach``: the jump
+milestones account for every such line with one observed update above that
+height on the strip, and their arc assertions are client-wire-only on this
+server.
+"""
+
+from __future__ import annotations
+
+import time
+
+import checks
+import fixture as F
+from checks import CheckFailed, require
+
+
+class MotionMilestones:
+    """Mixed into guest.Journey; uses its api, wire_source, client_trace, trace and wait."""
+
+    # ---- plumbing ------------------------------------------------------------
+    def motion_updates(self) -> tuple[list[dict], bool]:
+        """Client OP_ClientUpdate rows in capture order, one shape, and whether they are independent."""
+        if self.evidence_mode == "observer":
+            rows = [dict(r, t=r["monotonic"]) for r in self.wire_source.rows
+                    if r.get("opcode") == "0x7dfc" and r["direction"] == "client_to_server"]
+            return rows, True
+        return self.trace_updates(), False
+
+    def trace_updates(self) -> list[dict]:
+        self.client_trace.refresh()
+        rows = []
+        for r in self.client_trace.raw:
+            if r.get("dir") == "out" and r.get("opcode_name") == "OP_CLIENT_UPDATE":
+                f = r.get("fields") or {}
+                rows.append({"update_sequence": f.get("sequence"), "position": f.get("position"),
+                             "delta": f.get("delta"), "heading": f.get("heading"), "animation": f.get("animation"),
+                             "t": r["at_ms"] / 1000.0, "at_ms": r["at_ms"], "n": r["n"], "reason": f.get("reason"),
+                             "command_id": r.get("command_id"), "client_clock": True})
+        return rows
+
+    def drained(self) -> list[dict]:
+        """In observer mode, wait until the capture holds every update the client traced (none undrained)."""
+        updates, independent = self.motion_updates()
+        if not independent:
+            return updates
+
+        def complete():
+            got, _ = self.motion_updates()
+            traced = [u["update_sequence"] for u in self.trace_updates()]
+            return got if [u["update_sequence"] for u in got] == traced else None
+        try:
+            return self.wait(complete, F.CAPTURE_DRAIN, "observer capture drains to the client trace", interval=0.02)
+        except CheckFailed:
+            got, _ = self.motion_updates()
+            checks.capture_complete([u["update_sequence"] for u in got],
+                                    [u["update_sequence"] for u in self.trace_updates()], undrained=0)
+            raise
+
+    def window(self, mark: int) -> tuple[list[dict], bool]:
+        """Updates since ``mark`` (a count of updates before the command), complete in observer mode."""
+        updates = self.drained()
+        independent = self.evidence_mode == "observer"
+        window = updates[mark:]
+        checks.sequences_progress(window)
+        return window, independent
+
+    def update_mark(self) -> int:
+        return len(self.motion_updates()[0])
+
+    def trace_rows(self) -> dict:
+        self.client_trace.refresh()
+        return dict(self.client_trace.by_n)
+
+    def await_completion(self, name: str, timeout: float) -> dict:
+        def done():
+            receipt = self.api.receipt(name)
+            return receipt if isinstance(receipt.get("completion"), dict) else None
+        return self.wait(done, timeout, f"{name} completion", interval=0.02, watch=[self.server, self.client])
+
+    def command_events(self, name: str, cursor: str, completion: dict) -> dict:
+        """The receipt events for ``name`` from its PUT: the states it went through, then command_completed."""
+        deadline = time.monotonic() + F.EVENT_TIMEOUT
+        after, states = cursor, []
+        while time.monotonic() < deadline:
+            batch = self.api.call(f"events?after={after}&wait=1", timeout=3)
+            require(not batch.get("gap"), f"event gap while waiting for {name}'s completion")
+            for item in batch.get("events") or []:
+                event = item.get("event") or {}
+                if event.get("kind") == "command" and (event.get("command") or {}).get("id") == name:
+                    c = event["command"]
+                    states.append({k: c.get(k) for k in ("status", "terminal", "completion_pending")})
+                if event.get("kind") == "command_completed" and event.get("command_id") == name:
+                    require(event.get("completion") == completion,
+                            f"{name} command_completed {event.get('completion')} != receipt completion {completion}")
+                    return {"states": states, "completed_cursor": item.get("cursor"), "completed_at_ms": item.get("at_ms")}
+            after = batch.get("cursor") or after
+        raise CheckFailed(f"no command_completed event for {name} within {F.EVENT_TIMEOUT}s (states {states})")
+
+    def put(self, name: str, operation: dict) -> tuple[dict, float]:
+        """Send a command; first prove the previous motion's rest stayed final up to this boundary."""
+        self.check_open_rest()
+        at = time.monotonic()
+        response = self.api.command(name, operation)
+        return response, at
+
+    def check_open_rest(self) -> None:
+        open_rest = getattr(self, "open_rest", None)
+        if open_rest is None:
+            return
+        index, owner = open_rest
+        updates = self.drained()
+        later = updates[index + 1:]
+        moving = [u for u in later if not checks.is_rest(u)]
+        require(not moving, f"moving updates after {owner}'s rest, before the next command: {moving[:3]}")
+        self.open_rest = None
+
+    def settled(self, name: str) -> tuple[dict, float]:
+        """The first receipt read after ``name`` leaves `accepted`, and when it was read."""
+        def out_of_accepted():
+            receipt = self.api.receipt(name)
+            return receipt if receipt.get("status") != "accepted" else None
+        receipt = self.wait(out_of_accepted, F.RECEIPT_SETTLE, f"{name} receipt leaves accepted", interval=0.005)
+        return receipt, time.monotonic()
+
+    def server_marks(self) -> int:
+        return len(self.trace(self.server).lines)
+
+    def server_motion_since(self, mark: int) -> list:
+        return [l for l in self.trace(self.server).lines[mark:]
+                if l.kind == "gameplay" and l.outcome in ("moved", "stopped")]
+
+    def self_position(self) -> list:
+        return self.api.state()["self"]["position"]
+
+    def record_motion_end(self) -> None:
+        """Camp compares the save with the final stop: hand it the server's record."""
+        time.sleep(F.REST_FINAL_WATCH)
+        self.check_open_rest()
+        trace = self.trace(self.server)
+        self.stop_samples = [l.raw for l in trace.gameplay("moved", "stopped")]
+        stops = trace.gameplay("stopped")
+        require(stops, "no server stopped line in the motion variant")
+        self.stop_line = stops[-1]
+
+    # ---- goto ----------------------------------------------------------------
+    def goto(self, ev, name: str, goal, *, timeout_ms: int, results: tuple, stop_after: float | None = None,
+             jump: bool = False, z: float | None = None):
+        """Run one goto and check its completion, named rest, observer copy and server stop."""
+        start = self.self_position()
+        ev["start_position"] = start
+        ev["goal"] = list(goal)
+        mark = self.server_marks()
+        umark = self.update_mark()
+        operation = {"kind": "goto", "x": goal[0], "y": goal[1], "tolerance": F.GOTO_TOLERANCE,
+                     "timeout_ms": timeout_ms}
+        if z is not None:
+            operation.update(z=z, z_tolerance=F.GOTO_Z_TOLERANCE)
+        response, sent_at = self.put(name, operation)
+        ev["operation"] = operation
+        first, claimed_at = self.settled(name)
+        ev["first_receipt"] = {k: first.get(k) for k in ("status", "terminal", "completion_pending", "evidence")}
+        stop_name, stop_at, jump_receipt = None, None, None
+        if jump:
+            self.api.command(name + "-jump", {"kind": "jump"})
+            jump_receipt, _ = self.settled(name + "-jump")
+            ev["jump_receipt"] = {k: jump_receipt.get(k) for k in ("status", "evidence", "accepted_at_ms")}
+            require(jump_receipt.get("status") == "applied_local"
+                    and (jump_receipt.get("evidence") or {}).get("kind") == "controller_jump",
+                    f"{name}'s jump receipt {ev['jump_receipt']}")
+        if stop_after is not None:
+            # Anchored to the observed claim, not the PUT.
+            time.sleep(max(0.0, claimed_at + stop_after - time.monotonic()))
+            stop_name = name + "-stop"
+            stop_at = time.monotonic()
+            self.api.command(stop_name, {"kind": "stop"})
+            ev["stop_after_claim_s"] = round(stop_at - claimed_at, 4)
+            # Server stops timed by polling its log (an upper bound: it includes the read interval),
+            # until the completion names its rest and the server's stop on that sequence was seen.
+            first_seen: dict[str, float] = {}
+
+            def named_stop_seen():
+                now = time.monotonic()
+                for l in self.server_motion_since(mark):
+                    if l.outcome == "stopped":
+                        first_seen.setdefault(l.raw, now)
+                receipt = self.api.receipt(name)
+                ref = (receipt.get("completion") or {}).get("rest_update") if isinstance(receipt.get("completion"), dict) else None
+                if not isinstance(ref, dict):
+                    return None
+                hits = [raw for raw in first_seen if f" sequence={ref.get('seq')} " in raw]
+                return hits[0] if hits else None
+            named = self.wait(named_stop_seen, F.SERVER_STOP_WAIT, f"server stop on {name}'s named rest",
+                              interval=F.SERVER_STOP_POLL, watch=[self.server, self.client])
+            ev["server_stop_seen_s"] = round(first_seen[named] - stop_at, 4)
+            ev["server_stop_first_seen"] = named
+        receipt = self.await_completion(name, F.GOTO_COMPLETION_TIMEOUT)
+        completion = checks.completed_receipt(receipt, kind="controller_goal", results=results)
+        ev["completion"] = completion
+        ev["events"] = self.command_events(name, response["event_cursor"], completion)
+        # The receipt went applied_local with the completion still owed, from the journal's own events.
+        require({"status": "applied_local", "terminal": True, "completion_pending": True} in ev["events"]["states"],
+                f"{name} never reported applied_local with completion_pending true: {ev['events']['states']}")
+        extra = ("by",) if completion["result"] == "stopped" else ()
+        checks.goto_completion(completion, extra=extra)
+        if stop_name:
+            require(completion.get("by") == stop_name, f"{name} stopped by {completion.get('by')}, expected {stop_name}")
+        require(completion["corrections"] == 0, f"{name} corrections {completion['corrections']}")
+        if not jump:
+            require(completion["fell"] is False, f"{name} fell {completion['fell']}")
+        rows = self.trace_rows()
+        rest = checks.named_update(completion["rest_update"], rows, owner=name, reasons=("rest", "rest_requested"))
+        require(checks.is_rest(rest["fields"]), f"{name} named rest is not a rest: {rest['fields']}")
+        ev["rest_trace_row"] = {k: rest.get(k) for k in ("n", "at_ms", "command_id", "fields")}
+        time.sleep(F.MOTION_SETTLE)  # let the capture and the server catch up with the rest
+        window, independent = self.window(umark)
+        observed = checks.observed_update(window, rest)
+        index = window.index(observed)
+        seq = observed["update_sequence"]
+        ev["rest_observed"] = {"independent": independent, **{k: observed.get(k) for k in
+                                                               ("update_sequence", "position", "heading",
+                                                                "heading_delta", "t")}}
+        if "heading_delta" in observed:
+            require(observed["heading_delta"] == 0, f"rest heading delta {observed['heading_delta']}")
+        if not jump:
+            require(observed["position"][2] == F.GROUND_WIRE_Z,
+                    f"grounded rest at wire z {observed['position'][2]}, ground {F.GROUND_WIRE_Z}")
+        checks.rest_is_final(window[index + 1:])
+        moving = [u for u in window[:index] if not checks.is_rest(u)]
+        ev["window"] = [{k: u.get(k) for k in ("update_sequence", "position", "delta", "animation", "t")} for u in window]
+        ev["last_moving_to_rest_s"] = round(observed["t"] - moving[-1]["t"], 4) if moving else None
+        ev["moving_updates"] = len(moving)
+        motion = self.server_motion_since(mark)
+        ev["server_motion"] = [l.raw for l in motion]
+        stops = [l for l in motion if l.outcome == "stopped"]
+        require(len(stops) == 1, f"server logged {len(stops)} stopped lines after {name}: {ev['server_motion']}")
+        stop = stops[0]
+        checks.server_stop_matches(stop, observed["position"])
+        require(int(stop.fields["sequence"]) == seq,
+                f"server stopped on sequence {stop.fields['sequence']}, the named rest is {seq}: {stop.raw}")
+        ev["server_stop"] = stop.raw
+        ev["overshoot"] = round(checks.overshoot(stop.xyz()[:2], goal, start[:2]), 4)
+        ev["server_stop_to_goal_2d"] = round(((stop.xyz()[0] - goal[0]) ** 2 + (stop.xyz()[1] - goal[1]) ** 2) ** 0.5, 4)
+        if stop_name:
+            require(ev["server_stop_first_seen"] == stop.raw,
+                    f"timed server stop {ev['server_stop_first_seen']} is not the named rest's {stop.raw}")
+            ev["stop_to_rest_s"] = round(observed["t"] - stop_at, 4) if independent else None
+            ev["stop_to_rest_client_ms"] = rest["at_ms"] - self.api.receipt(stop_name)["accepted_at_ms"]
+            require(ev["stop_to_rest_client_ms"] >= 0 and (ev["stop_to_rest_s"] is None or ev["stop_to_rest_s"] >= 0),
+                    f"rest before the stop: {ev['stop_to_rest_client_ms']} ms / {ev['stop_to_rest_s']} s")
+        ev["rest_to_goal_2d"] = round(((observed["position"][0] - goal[0]) ** 2
+                                       + (observed["position"][1] - goal[1]) ** 2) ** 0.5, 4)
+        self.open_rest = (umark + index, name)
+        return completion, observed, stop, {"window": window, "index": index, "independent": independent,
+                                            "stop_name": stop_name, "jump_receipt": jump_receipt, "mark": mark}
+
+    def m_goto_stopped(self, ev):
+        """`stop` during a goto: completion `stopped` by the stop, rest named, server stop within 280 ms."""
+        completion, observed, stop, _ = self.goto(ev, "journey-goto-stop", F.GOTO_STOP_GOAL,
+                                                  timeout_ms=F.GOTO_TIMEOUT_MS, results=("stopped",),
+                                                  stop_after=F.GOTO_STOP_AFTER)
+        require(completion["distance_2d"] > F.GOTO_TOLERANCE and ev["rest_to_goal_2d"] > F.GOTO_TOLERANCE,
+                f"harness window missed: the goto reached the goal before the stop ({completion}, rest "
+                f"{ev['rest_to_goal_2d']} from the goal)")
+        bound = F.STOP_FLUSH_BOUND_MS
+        require(ev["server_stop_seen_s"] <= bound / 1000,
+                f"server stop first seen {ev['server_stop_seen_s']} s after the stop, bound {bound} ms")
+        require(ev["stop_to_rest_client_ms"] <= bound,
+                f"rest {ev['stop_to_rest_client_ms']} ms after the stop was accepted (client clock), bound {bound}")
+        if ev["stop_to_rest_s"] is not None:
+            require(ev["stop_to_rest_s"] <= bound / 1000, f"observer: rest {ev['stop_to_rest_s']} s after the stop")
+
+    def m_goto_arrived(self, ev):
+        completion, observed, stop, _ = self.goto(ev, "journey-goto-arrive", F.GOTO_ARRIVE_GOAL,
+                                                  timeout_ms=F.GOTO_TIMEOUT_MS, results=("arrived",))
+        tol = F.GOTO_TOLERANCE
+        require(completion["distance_2d"] <= tol, f"distance_2d {completion['distance_2d']} > tolerance {tol}")
+        d = ev["rest_to_goal_2d"]
+        require(d <= tol, f"observed rest {observed['position']} is {d:.3f} from the goal, tolerance {tol}")
+        # The server stores the rest truncated to 1/8, so its stop may sit one step further away.
+        require(ev["server_stop_to_goal_2d"] <= tol + F.SERVER_STEP,
+                f"server stop {stop.raw} is {ev['server_stop_to_goal_2d']} from the goal")
+
+    def m_goto_timeout(self, ev):
+        completion, observed, stop, _ = self.goto(ev, "journey-goto-timeout", F.GOTO_TIMEOUT_GOAL,
+                                                  timeout_ms=F.GOTO_SHORT_TIMEOUT_MS, results=("timeout",))
+        require(completion["distance_2d"] > F.GOTO_TOLERANCE and ev["rest_to_goal_2d"] > F.GOTO_TOLERANCE,
+                f"timeout goto arrived: {completion}, rest {ev['rest_to_goal_2d']} from the goal")
+        require(completion["elapsed_ms"] >= F.GOTO_SHORT_TIMEOUT_MS, f"timeout after {completion['elapsed_ms']} ms")
+
+    def m_goto_z_mismatch(self, ev):
+        """A goal 10 units above the flat strip: 2-D arrival with |dz| over z_tolerance ends arrived_z_mismatch."""
+        feet_z = self.self_position()[2]
+        goal_z = feet_z + F.GOTO_Z_ABOVE
+        completion, observed, stop, _ = self.goto(ev, "journey-goto-z", F.GOTO_Z_GOAL, timeout_ms=F.GOTO_TIMEOUT_MS,
+                                                  results=("arrived_z_mismatch",), z=goal_z)
+        ev["goal_z"] = goal_z
+        require(completion["distance_2d"] <= F.GOTO_TOLERANCE and ev["rest_to_goal_2d"] <= F.GOTO_TOLERANCE,
+                f"distance_2d {completion['distance_2d']}, rest {ev['rest_to_goal_2d']} from the goal")
+        require(isinstance(completion["dz"], (int, float)) and abs(completion["dz"] + F.GOTO_Z_ABOVE) <= F.GOTO_Z_TOLERANCE,
+                f"dz {completion['dz']}, expected about -{F.GOTO_Z_ABOVE}")
+
+    # ---- face ----------------------------------------------------------------
+    def face(self, ev, name: str, operation: dict) -> dict:
+        before = self.api.state()["self"]
+        mark = self.server_marks()
+        umark = self.update_mark()
+        response, _ = self.put(name, operation)
+        ev["operation"] = operation
+        receipt = self.await_completion(name, F.FACE_COMPLETION_TIMEOUT)
+        completion = checks.completed_receipt(receipt, kind="controller_heading", results=("heading_sent",))
+        ev["completion"] = completion
+        ev["evidence"] = receipt.get("evidence")
+        ev["events"] = self.command_events(name, response["event_cursor"], completion)
+        rows = self.trace_rows()
+        row = checks.named_update(completion.get("update"), rows, owner=name, reasons=("heading",))
+        require(checks.is_rest(row["fields"]), f"{name} heading update is not zero delta, animation 0: {row['fields']}")
+        time.sleep(F.MOTION_SETTLE)
+        window, independent = self.window(umark)
+        observed = checks.observed_update(window, row)
+        want = checks.wire_heading(completion["heading"])
+        ev["heading"] = {"api_degrees_ccw": completion["heading"], "wire": observed["heading"], "wire_expected": want,
+                         "wire_units": "2048 per circle, clockwise from north; the server keeps 11 bits"}
+        require(observed["heading"] == want and observed["heading"] < 2048,
+                f"wire heading {observed['heading']} != {want} for {completion['heading']}°")
+        if "heading_delta" in observed:
+            require(observed["heading_delta"] == 0, f"heading update carries heading delta {observed['heading_delta']}")
+        all_updates, _ = self.motion_updates()
+        prior = all_updates[:umark]
+        require(prior, "no client update before the heading update")
+        require(observed["position"] == prior[-1]["position"],
+                f"heading update moved the body: {prior[-1]['position']} -> {observed['position']}")
+        others = [u for u in window if u is not observed and not checks.is_rest(u)]
+        require(not others, f"moving updates around the heading update: {others[:2]}")
+        ev["observed"] = {"independent": independent, **{k: observed[k] for k in ("update_sequence", "position")}}
+        motion = self.server_motion_since(mark)
+        ev["server_motion"] = [l.raw for l in motion]
+        require(not motion, f"server logged motion for a heading-only update: {ev['server_motion']}")
+        ev["server_note"] = "the server logs nothing for a heading-only update (no position change)"
+        ev["client_heading_before"] = before.get("heading")
+        return completion
+
+    def m_face_heading(self, ev):
+        completion = self.face(ev, "journey-face-heading", {"kind": "face", "heading": F.FACE_HEADING})
+        require(abs(completion["heading"] - F.FACE_HEADING) < 1e-3, f"face heading {completion['heading']}")
+
+    def m_face_entity(self, ev):
+        state = self.api.state()
+        rats = [e for e in state["nearby"]["entities"] if e["name"].startswith(F.RAT_NAME_PREFIX) and e["npc"]]
+        require(len(rats) == 1, f"{len(rats)} rats in the roster")
+        rat, me = rats[0], state["self"]["position"]
+        ev["rat"] = {k: rat.get(k) for k in ("id", "name", "position")}
+        completion = self.face(ev, "journey-face-entity", {"kind": "face", "entity_id": rat["id"]})
+        expected = checks.facing_degrees(me[:2], rat["position"][:2])
+        ev["expected_heading"] = round(expected, 3)
+        diff = abs((completion["heading"] - expected + 180) % 360 - 180)
+        require(diff <= F.FACE_ENTITY_DEGREES, f"faced {completion['heading']}°, the rat is at {expected:.2f}°")
+
+    # ---- jump ----------------------------------------------------------------
+    def arc_window_start(self):
+        mark = self.server_marks()  # read before the allowance: any earlier rejection still fails here
+        self.allowed_rejections.add(F.ARC_REJECTION)
+        return mark
+
+    def arc_window_end(self, ev, mark: int, window: list[dict]) -> None:
+        """Account for every tolerated rejection with one observed update above the ceiling, on the strip."""
+        try:
+            lines = [l for l in self.trace(self.server).lines[mark:] if l.kind == "entry" and l.stage == "gameplay"]
+        finally:
+            self.allowed_rejections.discard(F.ARC_REJECTION)
+        ev["server_rejections"] = [l.raw for l in lines]
+        ev["server_acceptance"] = checks.arc_rejections_accounted(window, lines, attempt=self.attempt)
+        ev["arc_assertions"] = ("client-wire-only: the server rejected the arc, so only the client's packets "
+                                "(observer and trace) show it")
+
+    def arc_milestone(self, ev, body):
+        """Run ``body`` inside the arc window; the accounting runs after it and never hides its failure."""
+        mark = self.arc_window_start()
+        umark = self.update_mark()
+        try:
+            body(mark, umark)
+        except BaseException:
+            try:
+                self.arc_window_end(ev, mark, self.motion_updates()[0][umark:])
+            except Exception as error:
+                ev["arc_accounting_error"] = repr(error)
+            raise
+        self.arc_window_end(ev, mark, self.drained()[umark:])
+
+    def m_jump(self, ev):
+        self.arc_milestone(ev, lambda mark, umark: self.jump_in_place(ev, mark, umark))
+
+    def jump_in_place(self, ev, mark: int, umark: int):
+        """A jump in place: moving updates through the arc, one rest on landing, nothing at rest in the air."""
+        start = self.motion_updates()[0][umark - 1]["position"]
+        ev["start_wire_position"] = start
+        response, jumped_at = self.put("journey-jump", {"kind": "jump"})
+        receipt, _ = self.settled("journey-jump")
+        ev["receipt"] = {k: receipt.get(k) for k in ("status", "evidence", "completion_pending", "completion",
+                                                      "accepted_at_ms")}
+        require(receipt.get("status") == "applied_local" and (receipt.get("evidence") or {}).get("kind")
+                == "controller_jump" and "completion_pending" not in receipt,
+                f"jump receipt {ev['receipt']} (applied_local, controller_jump, no completion owed)")
+
+        def landed():
+            updates, _ = self.motion_updates()
+            new = updates[umark:]
+            above = [i for i, u in enumerate(new) if u["position"][2] > start[2]]
+            rests = [u for u in new[above[0]:] if checks.is_rest(u)] if above else []
+            return rests[0] if rests else None
+        rest = self.wait(landed, F.JUMP_LAND_TIMEOUT, "landing rest", interval=0.05,
+                         watch=[self.server, self.client])
+        time.sleep(F.JUMP_AFTER_LAND)
+        window, independent = self.window(umark)
+        window = [u for u in window if u["t"] <= rest["t"] + F.JUMP_AFTER_LAND]
+        ev["observed"] = {"independent": independent,
+                          "updates": [{k: u.get(k) for k in ("update_sequence", "position", "delta", "animation", "t")}
+                                      for u in window]}
+        ev["arc"] = checks.airborne_arc(window, ground_z=start[2], start_xy=start[:2],
+                                        rest_sequence=rest["update_sequence"])
+        if independent:
+            ev["airborne_s"] = round(rest["t"] - jumped_at, 3)
+        else:  # both on the client's clock
+            ev["airborne_s_client"] = round(rest["at_ms"] / 1000 - receipt["accepted_at_ms"] / 1000, 3)
+        rows = self.trace_rows()
+        rest_rows = [r for r in rows.values() if r.get("opcode_name") == "OP_CLIENT_UPDATE" and r.get("dir") == "out"
+                     and (r.get("fields") or {}).get("sequence") == rest["update_sequence"]]
+        require(len(rest_rows) == 1 and (rest_rows[0].get("fields") or {}).get("reason") == "rest",
+                f"landing rest trace rows {rest_rows}")
+        motion = self.server_motion_since(mark)
+        ev["server_motion"] = [l.raw for l in motion]
+        # A server stop before the landing rest is a finding; one on it must carry its sequence.
+        early = [l.raw for l in motion if l.outcome == "stopped" and int(l.fields["sequence"]) != rest["update_sequence"]]
+        require(not early, f"server logged stopped during the jump, not on the landing rest: {early}")
+        ev["landing_rest_logged"] = any(l.outcome == "stopped" for l in motion)
+        landing = window[[u["update_sequence"] for u in window].index(rest["update_sequence"])]
+        if "heading_delta" in landing:
+            require(landing["heading_delta"] == 0, f"landing rest heading delta {landing['heading_delta']}")
+        self.open_rest = (umark + [u["update_sequence"] for u in window].index(rest["update_sequence"]), "journey-jump")
+
+    def m_jump_stop(self, ev):
+        self.arc_milestone(ev, lambda mark, umark: self.jump_with_stop(ev, mark, umark))
+        self.record_motion_end()
+
+    def jump_with_stop(self, ev, mark: int, umark: int):
+        """A goto, a jump and a stop at once: the rest waits for the landing and the completion names it."""
+        start = self.motion_updates()[0][umark - 1]["position"]
+        goal = F.JUMP_STOP_WEST if start[0] > F.STRIP_MIDDLE_X else F.JUMP_STOP_EAST
+        completion, observed, stop, run = self.goto(ev, "journey-goto-jump", goal, timeout_ms=F.GOTO_TIMEOUT_MS,
+                                                    results=("stopped",), stop_after=0.0, jump=True)
+        window, index = run["window"], run["index"]
+        airborne = [u for u in window[:index] if u["position"][2] > start[2]]
+        ev["airborne_updates_before_rest"] = len(airborne)
+        ev["airborne_independent"] = run["independent"]
+        require(airborne, "no airborne update of this jump before the named rest")
+        require(all(u["delta"][2] != 0 for u in airborne), f"an airborne update with no vertical motion: {airborne}")
+        require(all(not checks.is_rest(u) for u in window[:index]),
+                f"a rest-shaped update before the named landing rest: {[u for u in window[:index] if checks.is_rest(u)]}")
+        require(observed["position"][2] == start[2], f"named rest at z {observed['position'][2]}, ground {start[2]}")
+        # The stop was accepted while the body was in the air (client clock).
+        stop_accepted = self.api.receipt(run["stop_name"])["accepted_at_ms"]
+        traced = {u["update_sequence"]: u for u in self.trace_updates()}
+        first_air = traced.get(airborne[0]["update_sequence"])
+        require(first_air is not None, "the first airborne update is not in the client trace")
+        ev["stop_accepted_ms"], ev["first_airborne_sent_ms"] = stop_accepted, first_air["at_ms"]
+        ev["rest_sent_ms"] = ev["rest_trace_row"]["at_ms"]
+        jump_accepted = run["jump_receipt"]["accepted_at_ms"]
+        ev["jump_accepted_ms"] = jump_accepted
+        # The jump was claimed before the stop, and the rest went out well after a grounded
+        # stop flush would have sent it: it waited for the landing.
+        require(jump_accepted <= stop_accepted < first_air["at_ms"] <= ev["rest_sent_ms"],
+                f"jump {jump_accepted} / stop {stop_accepted} / first airborne {first_air['at_ms']} / "
+                f"rest {ev['rest_sent_ms']} (client ms)")
+        require(ev["rest_sent_ms"] - stop_accepted > F.STOP_FLUSH_BOUND_MS,
+                f"rest {ev['rest_sent_ms'] - stop_accepted} ms after the stop: not deferred to a landing")
+        ev["fell"] = completion["fell"]
+
+    def wire_ground(self) -> list:
+        """The last observed client update's position: the wire pose (z 3.125 here; the state reports feet)."""
+        updates, _ = self.motion_updates()
+        require(updates, "no client position update observed yet")
+        return updates[-1]["position"]

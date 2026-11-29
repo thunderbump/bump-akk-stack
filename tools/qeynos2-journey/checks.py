@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import struct
 
 
 class CheckFailed(AssertionError):
@@ -459,6 +460,185 @@ def attack_timing(*, ack_t: float, swing_t: float, earlier_ts: list[float], clai
     require(not early, f"earlier swings {early} s after the on's ACK already qualified; the client confirmed a later one")
     return {"ack_to_swing_s": round(gap, 4), "claim_understated_s": round(gap - claimed_ms / 1000, 4),
             "earlier_swings_after_ack_s": after}
+
+
+# ---- motion (bump-eqoxide fb883ca goto / face / jump, docs "Completions") ----
+
+def server_quantize(value: float) -> float:
+    """The Rust server's stored coordinate: truncated to 1/8 (b395aee src/rof2/play.rs ``quantize``)."""
+    return math.trunc(value * 8.0) / 8.0
+
+
+def wire_heading(api_degrees: float) -> int:
+    """The client's wire heading for an API heading (degrees CCW, 0 = north).
+
+    bump-eqoxide fb883ca action_loop.rs: ``cw = (360 - ccw) mod 360`` and
+    ``wire = trunc(cw * 2048 / 360) & 0xfff`` (2048 units per circle; the
+    Rust server keeps 11 bits).
+    """
+    cw = (360.0 - api_degrees) % 360.0
+    return int(cw * 2048.0 / 360.0) & 0xFFF
+
+
+def facing_degrees(me_xy, target_xy) -> float:
+    """API heading (degrees CCW from north) from ``me`` toward ``target`` (x east, y north)."""
+    dx, dy = target_xy[0] - me_xy[0], target_xy[1] - me_xy[1]
+    return math.degrees(math.atan2(-dx, dy)) % 360.0
+
+
+def is_rest(fields: dict) -> bool:
+    """Zero delta and animation 0: the server's rest rule (b395aee play.rs ``at_rest``, less heading delta)."""
+    return all(d == 0 for d in fields["delta"]) and fields["animation"] == 0
+
+
+def completed_receipt(receipt: dict, *, kind: str, results: tuple) -> dict:
+    """A goto/face receipt that is `applied_local`, done, and has a completion with an expected result."""
+    require(receipt.get("terminal") is True and receipt.get("status") == "applied_local",
+            f"{receipt.get('id')} receipt {receipt.get('status')} ({receipt.get('reason')}), expected applied_local")
+    evidence = receipt.get("evidence") or {}
+    require(evidence.get("kind") == kind, f"{receipt.get('id')} evidence {evidence}, expected kind {kind}")
+    require(receipt.get("completion_pending") is False, f"{receipt.get('id')} completion_pending "
+                                                        f"{receipt.get('completion_pending')!r}")
+    completion = receipt.get("completion")
+    require(isinstance(completion, dict) and completion.get("result") in results,
+            f"{receipt.get('id')} completion {completion}, expected result in {results}")
+    require(_uint(completion.get("at_ms")), f"{receipt.get('id')} completion at_ms {completion.get('at_ms')}")
+    return completion
+
+
+GOTO_COMPLETION_KEYS = {"result", "at_ms", "final_position", "distance_2d", "dz", "elapsed_ms", "corrections", "fell",
+                        "server_position", "rest_update"}
+
+
+def goto_completion(completion: dict, *, extra: tuple = ()) -> None:
+    """The documented goto completion fields, with types."""
+    keys = set(completion) - {"rest_update_missing", "superseded_by"}
+    require(keys == GOTO_COMPLETION_KEYS | set(extra), f"goto completion keys {sorted(completion)}")
+    require(isinstance(completion["final_position"], list) and len(completion["final_position"]) == 3,
+            f"final_position {completion['final_position']}")
+    require(isinstance(completion["distance_2d"], (int, float)) and completion["distance_2d"] >= 0,
+            f"distance_2d {completion['distance_2d']}")
+    require(_uint(completion["elapsed_ms"]) and _uint(completion["corrections"]), f"goto counters {completion}")
+    require(type(completion["fell"]) is bool, f"fell {completion['fell']!r}")
+
+
+def named_update(ref, rows_by_n: dict, *, owner: str, reasons: tuple) -> dict:
+    """The client-trace row a completion names (``{n, seq}``), owned by ``owner``."""
+    require(isinstance(ref, dict) and set(ref) == {"n", "seq"} and _uint(ref["n"]) and _uint(ref["seq"]),
+            f"named update {ref}")
+    row = rows_by_n.get(ref["n"])
+    require(row is not None, f"client trace has no row {ref['n']}")
+    f = row.get("fields") or {}
+    require(row.get("dir") == "out" and row.get("opcode_name") == "OP_CLIENT_UPDATE" and row.get("command_id") == owner,
+            f"row {ref['n']} is not an OP_CLIENT_UPDATE owned by {owner}: {row}")
+    require(f.get("sequence") == ref["seq"], f"row {ref['n']} sequence {f.get('sequence')} != named {ref['seq']}")
+    require(f.get("reason") in reasons, f"row {ref['n']} reason {f.get('reason')}, expected one of {reasons}")
+    return row
+
+
+def observed_update(updates: list[dict], row: dict) -> dict:
+    """Exactly one observed client OP_ClientUpdate with the trace row's sequence, carrying its fields."""
+    f = row["fields"]
+    found = [u for u in updates if u["update_sequence"] == f["sequence"]]
+    require(len(found) == 1, f"{len(found)} observed OP_ClientUpdate with sequence {f['sequence']}")
+    u = found[0]
+    f32 = lambda v: struct.unpack("<f", struct.pack("<f", v))[0]
+    require(u["position"] == [f32(v) for v in f["position"]] and u["delta"] == [f32(v) for v in f["delta"]]
+            and u["heading"] == f["heading"] and u["animation"] == f["animation"],
+            f"observed update {u} differs from the client's trace row {f}")
+    return u
+
+
+def rest_is_final(later: list[dict]) -> None:
+    """No moving update follows the rest: every update captured after it is zero delta, animation 0."""
+    moving = [u for u in later if not is_rest(u)]
+    require(not moving, f"moving updates after the rest: {moving[:3]}")
+
+
+def sequences_progress(updates: list[dict]) -> None:
+    """Each captured update's own sequence is one past the previous one (u16)."""
+    seqs = [u["update_sequence"] for u in updates]
+    bad = [(a, b) for a, b in zip(seqs, seqs[1:]) if (b - a) & 0xFFFF != 1]
+    require(not bad, f"update sequences do not advance by one: {bad[:3]} in {seqs[:20]}")
+
+
+def capture_complete(observed: list[int], traced: list[int], *, undrained: int = 1) -> None:
+    """The observer captured every update the client traced, in order.
+
+    ``observed`` and ``traced`` are the session's update sequences in capture
+    and trace order. The capture must equal the trace's prefix of its length;
+    at most ``undrained`` traced updates may not have been captured yet.
+    """
+    require(observed == traced[:len(observed)] and len(traced) - len(observed) <= undrained,
+            f"observer captured {observed[-12:]} (of {len(observed)}), the client traced {traced[-12:]} "
+            f"(of {len(traced)}): an update was dropped or not decoded")
+
+
+STRIP_X = (-934.0, -924.0)
+STRIP_Y, STRIP_Y_SLACK, FLOOR_Z, Z_SLACK = 1194.0, 0.5, 3.125, 1.0
+
+
+def arc_rejections_accounted(updates: list[dict], lines, *, attempt: str) -> dict:
+    """Every tolerated ``outside_hunting_approach`` line is one update above the server's z ceiling.
+
+    The Rust server rejects a position off its strip or more than 1 from the
+    floor z (b395aee src/rof2/play.rs). Its rejection line names no packet, so
+    this accounts by count: every update in the window is on the strip in x/y,
+    the lines are all ``outside_hunting_approach`` on ``attempt``, and there
+    are exactly as many as updates whose z is out of range.
+    """
+    off = [u for u in updates if not (STRIP_X[0] <= u["position"][0] <= STRIP_X[1]
+                                      and abs(u["position"][1] - STRIP_Y) <= STRIP_Y_SLACK)]
+    require(not off, f"updates off the server's strip in x/y during the arc window: {off[:2]}")
+    high = [u["update_sequence"] for u in updates if abs(u["position"][2] - FLOOR_Z) > Z_SLACK]
+    wrong = [l.raw for l in lines if l.detail != "outside_hunting_approach" or l.attempt != attempt]
+    require(not wrong, f"unexpected rejections in the arc window: {wrong}")
+    require(len(lines) == len(high), f"{len(lines)} outside_hunting_approach lines for {len(high)} updates above "
+                                     f"the ceiling ({high})")
+    return {"rejected_sequences_by_rule": high,
+            "accepted_sequences_by_rule": [u["update_sequence"] for u in updates if u["update_sequence"] not in high],
+            "rejection_lines": len(lines), "attribution": "by count; the server's line names no packet"}
+
+
+def overshoot(stop_xy, goal_xy, start_xy) -> float:
+    """Server stop minus goal along the direction of travel (positive: past the goal)."""
+    dx, dy = goal_xy[0] - start_xy[0], goal_xy[1] - start_xy[1]
+    length = math.hypot(dx, dy)
+    require(length > 0, "goto with no travel")
+    return ((stop_xy[0] - goal_xy[0]) * dx + (stop_xy[1] - goal_xy[1]) * dy) / length
+
+
+def server_stop_matches(stop_line, rest_position) -> None:
+    """The server's ``stopped`` position is the rest's position as the server stores it."""
+    want = [server_quantize(rest_position[0]), server_quantize(rest_position[1])]
+    require(stop_line.xyz()[:2] == want, f"server stop {stop_line.raw} != rest {rest_position} stored as {want}")
+
+
+def airborne_arc(updates: list[dict], *, ground_z: float, start_xy, rest_sequence: int) -> dict:
+    """A jump in place on the wire: moving updates above ground, then one rest on landing.
+
+    ``updates`` are the observed updates from the jump command until one second
+    after the landing rest (no keepalive is due in that span). Requires at
+    least one update above ``ground_z``, no zero-delta/animation-0 update
+    while above ground, exactly one rest (``rest_sequence``) and that rest at
+    ``start_xy`` and ``ground_z``.
+    """
+    above = [u for u in updates if u["position"][2] > ground_z]
+    require(above, f"no update above ground z {ground_z}: the arc was not seen")
+    still_in_air = [u for u in above if all(d == 0 for d in u["delta"])]
+    require(not still_in_air, f"zero-delta update while airborne: {still_in_air[:2]}")
+    require(all(u["delta"][2] != 0 for u in above), f"an airborne update with no vertical motion: {above}")
+    rests = [u for u in updates if is_rest(u)]
+    require([u["update_sequence"] for u in rests] == [rest_sequence],
+            f"rests {[u['update_sequence'] for u in rests]}, expected exactly the landing rest {rest_sequence}")
+    rest = rests[0]
+    drift = [u for u in updates if u["position"][:2] != list(start_xy)]
+    require(not drift, f"a jump in place moved in x/y: {drift[:2]}")
+    require(rest["position"][2] == ground_z and rest["position"][:2] == list(start_xy),
+            f"landing rest at {rest['position']}, expected {list(start_xy)} at z {ground_z}")
+    require(all(forward(u["update_sequence"], rest_sequence) for u in above), "an airborne update after the landing rest")
+    return {"airborne_updates": len(above), "max_z": max(u["position"][2] for u in above),
+            "rest_position": rest["position"]}
 
 
 def hp_percent(hp: int, max_hp: int) -> int:
