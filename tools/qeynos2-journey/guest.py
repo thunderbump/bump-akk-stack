@@ -470,7 +470,8 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         require(state["geometry"]["region"]["status"] == "ready", "client region data not ready")
         self.check_ready_line(client)
         if self.parker is not None:  # every waiting slot re-parked on this client
-            self.parker.probe(f"{client.name} ready", client.alive(), until_full=F.PARKED_READY_TIMEOUT)
+            # At Ready the API has just answered: the full set is required here, a refusal is not a logout.
+            self.parker.probe(f"{client.name} ready", True, until_full=F.PARKED_READY_TIMEOUT, required=True)
         return state
 
     def journey_client_up(self) -> bool:

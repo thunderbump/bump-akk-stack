@@ -83,6 +83,7 @@ def parked_predicate(i: int) -> dict:
 
 def probe_full(port: int, token: str, timeout: float = 2.0) -> dict:
     """One extra wait (1 ms): 429 `wait_limit_reached` means every slot is taken."""
+    deadline = time.monotonic() + timeout
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
             sock.settimeout(timeout)
@@ -90,6 +91,8 @@ def probe_full(port: int, token: str, timeout: float = 2.0) -> dict:
                                                                                           "eq": NEVER}}}))
             raw = b""
             while True:
+                if time.monotonic() > deadline or len(raw) > F.PARKED_REPLY_LIMIT:
+                    return {"status": None, "error": "probe_reply_unbounded"}
                 data = sock.recv(65536)
                 if not data:
                     break
@@ -184,7 +187,7 @@ class WaitParker:
             if not raw:
                 self.halt.wait(F.PARKED_RETRY)  # the client went away: wait for the next one
 
-    def probe(self, where: str, client_up: bool, *, until_full: float = 0.0) -> dict:
+    def probe(self, where: str, client_up: bool, *, until_full: float = 0.0, required: bool = False) -> dict:
         """Are all waits parked? A 17th wait must get 429 wait_limit_reached while the client is up.
 
         Retried briefly (a timed-out wait re-registers at once), or until ``until_full`` seconds pass
@@ -200,7 +203,7 @@ class WaitParker:
                     or time.monotonic() > deadline:
                 break
             time.sleep(0.05)
-        found.update({"after": where, "client_up": client_up, "tries": tries,
+        found.update({"after": where, "client_up": client_up, "required": required, "tries": tries,
                       "ms": round((time.monotonic() - at) * 1000, 1)})
         self.probes.append(found)
         return found
@@ -227,13 +230,16 @@ class WaitParker:
             out.append(f"parker workers died: {summary['worker_errors'][:3]}")
         # With the process up, a refused connection means its API is closed (logout): recorded, not a
         # failure. Anything else but the 429 (a free slot, a timeout, another error) is.
-        partial = [p["after"] for p in summary["probes"] if p["client_up"]
-                   and not (p["status"] == 429 and p["error"] == "wait_limit_reached")
-                   and not (p["status"] is None and p["error"] == "ConnectionRefusedError")]
+        full = lambda p: p["status"] == 429 and p["error"] == "wait_limit_reached"
+        partial = [p["after"] for p in summary["probes"] if p["client_up"] and not full(p)
+                   and (p.get("required") or not (p["status"] is None and p["error"] == "ConnectionRefusedError"))]
         if partial:
             out.append(f"not every wait was parked (client up) after {partial}")
         if not any(p["client_up"] and p["status"] == 429 for p in summary["probes"]):
             out.append("no probe ran while the client was up")
+        missed = [p["after"] for p in summary["probes"] if p.get("required") and not full(p)]
+        if missed and not partial:
+            out.append(f"not every wait was parked at {missed}")
         if not summary["threads_stopped"]:
             out.append("parker threads did not stop")
         return out
@@ -300,12 +306,12 @@ class CtlWaitMilestones:
         record["out"] = out
         # The route's decision time (reply at_ms, client clock) mapped to the guest clock: unlike `end`,
         # it excludes the CLI's start and exit, so a decision made before its cause can be seen.
-        if isinstance(out.get("at_ms"), int):
-            offset = self.client_offset()
-            record["route_at"] = (out["at_ms"] - offset["offset_ms"]) / 1000
-            record["route_uncertainty_ms"] = round(offset["uncertainty_ms"] + 1, 3)  # + at_ms's 1 ms grain
-            record["route_after_start_ms"] = round((record["route_at"] - start) * 1000, 1)
-            record["cli_after_route_ms"] = round((end - record["route_at"]) * 1000, 1)
+        require(isinstance(out.get("at_ms"), int), f"wait {step}: the reply has no integer at_ms")
+        offset = self.client_offset()
+        record["route_at"] = (out["at_ms"] - offset["offset_ms"]) / 1000
+        record["route_uncertainty_ms"] = round(offset["uncertainty_ms"] + 1, 3)  # + at_ms's 1 ms grain
+        record["route_after_start_ms"] = round((record["route_at"] - start) * 1000, 1)
+        record["cli_after_route_ms"] = round((end - record["route_at"]) * 1000, 1)
         return record
 
     def first_row(self, select, after: float, timeout: float = F.WAIT_CAUSE_TIMEOUT):
@@ -340,11 +346,12 @@ class CtlWaitMilestones:
             return
         record["after_cause_ms"] = round((record["end"] - cause) * 1000, 1)
         record["cause_before_wait_start"] = cause < record["start"]
-        record["decisive"] = cause >= record["start"]  # the wait was parked when its cause came
+        # The packet came after the CLI started. Necessary for the wait to have been parked when it came,
+        # not sufficient: the route may have registered the wait later.
+        record["packet_after_cli_start"] = cause >= record["start"]
         early = record["end"] < cause
-        if "route_at" in record:
-            record["route_after_cause_ms"] = round((record["route_at"] - cause) * 1000, 1)
-            early = early or record["route_after_cause_ms"] < -record["route_uncertainty_ms"]
+        record["route_after_cause_ms"] = round((record["route_at"] - cause) * 1000, 1)
+        early = early or record["route_after_cause_ms"] < -record["route_uncertainty_ms"]
         if early:
             record["flags"].append("before_wire_consequence" if consequence else "before_cause")
 
@@ -533,7 +540,10 @@ class CtlWaitMilestones:
         rec["hold_ms"] = F.RIPOSTE_HOLD_MS
         self.caused(rec, damage["monotonic"], "observer: the server OP_Damage the receipt names (held "
                                               f"{F.RIPOSTE_HOLD_MS} ms before it confirms)")
-        if rec["after_cause_ms"] < F.RIPOSTE_HOLD_MS - F.WAIT_HOLD_SLACK_MS:
+        # The route's decision, not the CLI's exit, must come the hold after the swing (within the
+        # clock mapping's uncertainty and the observer's capture slack).
+        threshold = F.RIPOSTE_HOLD_MS - F.WAIT_HOLD_SLACK_MS
+        if rec["after_cause_ms"] < threshold or rec["route_after_cause_ms"] + rec["route_uncertainty_ms"] < threshold:
             rec["flags"].append("before_hold")
 
     def m_wait_timeout(self, ev):
@@ -616,10 +626,27 @@ class CtlWaitMilestones:
             require(rc == 4 and out.get("error") == "wait_limit_reached", f"the 17th wait: {ev['seventeenth']}")
         finally:
             self.reap_ctl(procs, "wait parked (killed)", kill=True)
-        # All 16 slots come free: 16 more waits held together must each time out, none refused.
+        # All 16 slots come free: 16 more waits are parked together (a 17th is refused again while they
+        # are pending), then each times out, none refused.
         killed = time.monotonic()
+        base = self.api_connections(port)
         again = self.park_ctl(F.WAIT_LIMIT, F.WAIT_REUSE_TIMEOUT_MS, "wait reuse")
+        try:
+            refilled = self.wait_quietly(lambda: True if self.api_connections(port) - base >= F.WAIT_LIMIT else None,
+                                         F.WAIT_PARK_TIMEOUT)
+            time.sleep(F.WAIT_PARK_SETTLE)
+            rc, out = self.ctl("wait", "--dir", str(self.ctl_run), json.dumps({"state": {"pointer": "/phase",
+                                                                                           "eq": "ready"}}),
+                               "--timeout-ms", "1000", label="wait 17th again", check_json=False)
+            ev["seventeenth_again"] = {"exit": rc, "error": (out or {}).get("error"),
+                                       "pending": sum(p.poll() is None for p in again)}
+        except BaseException:
+            self.reap_ctl(again, "wait reuse (killed)", kill=True)
+            raise
         results = self.reap_ctl(again, "wait reuse", kill=False)
+        require(refilled and rc == 4 and (out or {}).get("error") == "wait_limit_reached"
+                and ev["seventeenth_again"]["pending"] == F.WAIT_LIMIT,
+                f"16 waits after the kill did not fill every slot: {ev['seventeenth_again']}")
         ev["reuse"] = Counter(f"{rc}:{(b or {}).get('result') or (b or {}).get('error')}" for rc, b in results)
         ev["reuse_ms"] = round((time.monotonic() - killed) * 1000, 1)
         require(ev["reuse"] == Counter({"0:timeout": F.WAIT_LIMIT}), f"after the kill, 16 waits gave {dict(ev['reuse'])}")
@@ -665,7 +692,7 @@ class CtlWaitMilestones:
                   and r["result"] == "satisfied"]
         ev["satisfied_route_after_cause_ms"] = {"n": len(routed), "min": min(routed, default=None),
                                                 "max": max(routed, default=None)}
-        ev["decisive"] = [r["step"] for r in self.wait_log if r.get("decisive")]
+        ev["packet_after_cli_start"] = [r["step"] for r in self.wait_log if r.get("packet_after_cli_start")]
         rc, record = self.ctl("stop", "--dir", str(self.ctl_run), timeout=30)
         require(rc == 0 and record.get("status") == "signal_logout", f"ctl stop exited {rc}")
         ev["scan"] = self.leak_scan()

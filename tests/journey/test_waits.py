@@ -168,6 +168,30 @@ class Parker(unittest.TestCase):
         self.assertEqual(WT.WaitParker.problems({**base, "probes": [up, closed]}), [])
         self.assertTrue(WT.WaitParker.problems({**base, "probes": [up, wedged]}))
 
+    def test_a_refused_ready_probe_fails_even_after_a_full_one(self):
+        up = {"after": "client1 ready", "client_up": True, "required": True, "status": 429,
+              "error": "wait_limit_reached", "ms": 1}
+        refused = {**up, "after": "client2 ready", "status": None, "error": "ConnectionRefusedError"}
+        base = {"unexpected": [], "worker_errors": [], "threads_stopped": True}
+        problems = WT.WaitParker.problems({**base, "probes": [up, refused]})
+        self.assertTrue(any("client2 ready" in p for p in problems), problems)
+
+    def test_probe_reply_is_bounded(self):
+        srv = socket.create_server(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+
+        def flood():
+            conn, _ = srv.accept()
+            try:
+                while True:
+                    conn.sendall(b"x" * 65536)
+            except OSError:
+                pass
+        threading.Thread(target=flood, daemon=True).start()
+        found = WT.probe_full(port, "tok", timeout=2.0)
+        srv.close()
+        self.assertEqual((found["status"], found["error"]), (None, "probe_reply_unbounded"))
+
     def test_a_parker_meeting_a_probe_retries(self):
         """A 429 to a parker is contention with the probe, not a reply: it is retried, not recorded."""
         route = FakeRoute(slots=F.WAIT_LIMIT)
