@@ -138,6 +138,10 @@ class Table(unittest.TestCase):
                          ["goto_stopped", "goto_arrived", "goto_timeout", "goto_z_mismatch", "face_heading",
                           "face_entity", "jump", "jump_stop"])
         self.assertIn("motion.py", host.HARNESS_FILES)
+        box = [m["name"] for m in host.milestone_table(None, {}, None, "motion", "box")]
+        self.assertEqual(box[box.index("jump_stop") + 1:box.index("camp")],
+                         ["goto_long", "jump_running", "approach_rat", "target", "hit", "goto_outside"])
+        self.assertEqual(F.SERVER_REVISIONS["b395aee6ac435a8c4e166b7add2557264125c4b1"]["area"], "strip")
 
 
 def quiet(fn, *args):
@@ -316,6 +320,25 @@ class RunVerdict(unittest.TestCase):
             code, result = self.run_with(guest=self.kill_na())
         self.assertEqual(result["attack_confirmation"], "required")
         self.assertEqual((code, result["first_failed_milestone"]), (host.EXIT_FAIL, "attack_receipt"))
+
+    def test_server_area_from_revision_or_flag(self):
+        self.argv += ["--server-revision", "f44aee173cc9dde6c730018aac724f270507d17f"]
+        code, result = self.run_with(guest=guest_result())
+        self.assertEqual((result["server_area"], result["server_pin"]["role"], result["server_pin"]["binary_matches"]),
+                         ("box", "routine", False))
+        i = FakeContainer.last_argv.index("--server-area")
+        self.assertEqual(FakeContainer.last_argv[i + 1], "box")
+        for p in (self.root / "runs").glob("*/result.json"):
+            p.unlink()
+        self.argv += ["--server-area", "strip"]
+        code, result = self.run_with(guest=guest_result())
+        self.assertEqual(result["server_area"], "strip")
+
+    def test_motion_needs_a_server_area(self):
+        self.argv += ["--variant", "motion"]
+        code, result = self.run_with(guest=guest_result())
+        self.assertEqual(code, host.EXIT_USAGE)
+        self.assertIn("server's movement area", result["failure"]["message"])
 
     def test_attack_confirmation_forced_for_candidate(self):
         self.argv += ["--attack-confirmation", "required"]

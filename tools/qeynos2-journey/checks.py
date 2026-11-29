@@ -641,5 +641,108 @@ def airborne_arc(updates: list[dict], *, ground_z: float, start_xy, rest_sequenc
             "rest_position": rest["position"]}
 
 
+def simulate_server(updates: list[dict], area: str, start, *, areas: dict) -> list[list[tuple]]:
+    """The Rust server's trace for each client update, by its position rule, from ``start`` at rest.
+
+    Mirrors bump-eqemu-rust src/rof2/play.rs ``update`` at b395aee (``strip``)
+    and f44aee1 (``box``, content.rs ``Walkable::settle``). Returns, per update,
+    the lines it should produce: ``("rejected", reason)``, ``("moved", seq,
+    x, y, z)`` and/or ``("stopped", seq, x, y, z)``. Not modelled: the speed
+    budget (``movement_too_fast``), sequence order, camp and entity checks; a
+    server line the model does not predict fails the comparison instead.
+    A missing ``heading_delta`` (client-trace rows) counts as 0.
+    """
+    a = areas[area]
+    pose, moving = list(start), False
+    out = []
+    for u in updates:
+        x, y, z = u["position"]
+        pd, vd = u["delta"][:2], u["delta"][2]
+        hd, anim, seq = u.get("heading_delta", 0), u["animation"], u["update_sequence"]
+        inside = a["x"][0] <= x <= a["x"][1] and a["y"][0] <= y <= a["y"][1]
+        if area == "strip":
+            grounded = abs(z - a["floor_z"]) <= a["snap"]
+            settled = a["floor_z"] if inside and grounded else None
+        else:
+            if abs(z - a["floor_z"]) <= a["snap"]:
+                settled, grounded = a["floor_z"], True
+            elif a["floor_z"] < z <= a["floor_z"] + a["max_rise"]:
+                settled, grounded = math.trunc(z * 8.0) / 8.0, False
+            else:
+                settled, grounded = None, False
+            settled = settled if inside else None
+        if settled is None:
+            out.append([("rejected", a["rejection"])])
+            continue
+        new = [server_quantize(x), server_quantize(y), settled]
+        planar = math.hypot(new[0] - pose[0], new[1] - pose[1])
+        still = pd[0] == 0 and pd[1] == 0 and vd == 0 and anim == 0
+        at_rest = still and hd == 0
+        if area == "strip":
+            changed = planar > 0
+            stop_ok = pd[0] == 0 and pd[1] == 0
+        else:
+            changed = planar > 0 or new[2] != pose[2]
+            stop_ok = grounded and still
+        lines = []
+        if changed and at_rest and (area == "strip" or grounded):
+            lines, moving = [("moved", seq, *new), ("stopped", seq, *new)], False
+        elif changed:
+            lines, moving = [("moved", seq, *new)], True
+        elif moving and stop_ok:
+            lines, moving = [("stopped", seq, *new)], False
+        if lines:
+            pose = new
+        out.append(lines)
+    return out
+
+
+def server_lines(lines) -> list[tuple]:
+    """Server trace lines in the simulator's shape: moved/stopped and gameplay rejections, in order."""
+    out = []
+    for l in lines:
+        if l.kind == "gameplay" and l.outcome in ("moved", "stopped"):
+            out.append((l.outcome, int(l.fields["sequence"]), *l.xyz()))
+        elif l.kind == "entry" and l.stage == "gameplay":
+            out.append(("rejected", l.detail))
+    return out
+
+
+def server_matches_model(expected: list[list[tuple]], actual: list[tuple]) -> None:
+    flat = [line for lines in expected for line in lines]
+    if flat != actual:
+        first = next((i for i, (e, a) in enumerate(zip(flat, actual)) if e != a), min(len(flat), len(actual)))
+        raise CheckFailed(f"server trace differs from its position rule at line {first}: expected "
+                          f"{flat[max(0, first - 2):first + 3]}, logged {actual[max(0, first - 2):first + 3]} "
+                          f"({len(flat)} expected, {len(actual)} logged)")
+
+
+def arc_on_server(lines: list[tuple], *, floor_z: float, max_rise: float, landing_sequence: int | None) -> dict:
+    """A jump as the box server logs it: moved lines through the arc, z rising then falling, one landing stop.
+
+    ``lines`` are the server's lines (simulator shape) from the jump until the
+    landing rest. Airborne z is above the floor, on the 1/8 grid and at most
+    ``floor_z + max_rise``; the airborne z values rise to one peak and fall;
+    no ``stopped`` precedes the landing; exactly one ``stopped`` follows, on
+    ``landing_sequence`` (None: no stop expected in the window).
+    """
+    moved = [l for l in lines if l[0] == "moved"]
+    air = [l[4] for l in moved if l[4] > floor_z]
+    require(air, f"no airborne moved line: {lines}")
+    require(all((z * 8) == int(z * 8) and z <= floor_z + max_rise for z in air),
+            f"airborne z off the 1/8 grid or above floor + {max_rise}: {air}")
+    peak = air.index(max(air))
+    require(all(a <= b for a, b in zip(air[:peak + 1], air[1:peak + 1])) and
+            all(a >= b for a, b in zip(air[peak:], air[peak + 1:])), f"airborne z does not rise then fall: {air}")
+    stops = [l for l in lines if l[0] == "stopped"]
+    if landing_sequence is None:
+        require(not stops, f"server stopped during a running jump: {stops}")
+    else:
+        require([l[1] for l in stops] == [landing_sequence], f"server stops {stops}, expected one on {landing_sequence}")
+        first_stop = lines.index(stops[0])
+        require(all(l[4] == floor_z for l in lines[first_stop - 1:first_stop + 1]), f"landing not grounded: {lines}")
+    return {"airborne_z": air, "moved_lines": len(moved), "stops": [l[1] for l in stops]}
+
+
 def hp_percent(hp: int, max_hp: int) -> int:
     return hp * 100 // max_hp

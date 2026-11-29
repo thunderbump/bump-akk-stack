@@ -359,12 +359,12 @@ def read_guest_json(path: Path) -> dict | None:
 
 
 def milestone_table(guest_rows: list[dict] | None, pre: dict, cleanup_ok: bool | None,
-                    variant: str = "routine") -> list[dict]:
+                    variant: str = "routine", area: str | None = None) -> list[dict]:
     table = []
     for name in F.HOST_PRE:
         table.append(pre.get(name, {"name": name, "status": "not_run"}))
     rows = {m["name"]: m for m in (guest_rows or []) if isinstance(m, dict) and "name" in m}
-    for name in F.VARIANTS[variant]["milestones"]:
+    for name in F.variant_milestones(variant, area):
         table.append(rows.get(name, {"name": name, "status": "not_run"}))
     if cleanup_ok is None:
         table.append({"name": "cleanup", "status": "not_run"})
@@ -460,6 +460,14 @@ def command_run(args) -> int:
             # A pinned client that implements the launcher contract must follow it.
             result["launcher_contract"] = ("required" if pin.get("launcher_contract") or args.launcher_contract == "required"
                                            else "auto")
+            known = F.SERVER_REVISIONS.get(args.server_revision or "")
+            result["server_area"] = args.server_area or (known or {}).get("area")
+            result["server_pin"] = None if known is None else {
+                **known, "revision": args.server_revision,
+                "binary_matches": result["identity"]["server"].get("sha256") == known["binary_sha256"]}
+            if args.variant == "motion" and result["server_area"] is None:
+                raise UsageError("the motion variant needs the server's movement area: pass --server-area or a "
+                                 "--server-revision listed in fixture.SERVER_REVISIONS")
             # Likewise a pinned client whose attack-on receipt is confirmed by a swing.
             result["attack_confirmation"] = ("required" if pin.get("attack_confirmation")
                                              or args.attack_confirmation == "required" else "auto")
@@ -489,7 +497,8 @@ def command_run(args) -> int:
                             "--server", "/inputs/server", "--client", "/inputs/client", "--maps", "/inputs/maps",
                             "--variant", args.variant, "--evidence", args.evidence,
                             "--launcher-contract", result["launcher_contract"],
-                            "--attack-confirmation", result["attack_confirmation"]])
+                            "--attack-confirmation", result["attack_confirmation"],
+                            "--server-area", result.get("server_area") or "none"])
                         result["environment"] = {"daemon": daemon.record, "container_argv": container.argv}
                         pre["environment"] = {"name": "environment", "status": "pass",
                                               "seconds": round(time.monotonic() - at, 3)}
@@ -548,7 +557,7 @@ def command_run(args) -> int:
             if guest is not None:
                 cleanup_ok = cleanup_ok and bool(guest.get("guest_processes_reaped"))
         result["cleanup"] = cleanup
-        table = milestone_table(guest_rows, pre, cleanup_ok, args.variant)
+        table = milestone_table(guest_rows, pre, cleanup_ok, args.variant, result.get("server_area"))
         result["milestones"] = table
         failed = [m for m in table if not F.passing(m, args.evidence, result.get("attack_confirmation", "auto"))]
         first = next((m for m in failed if m["status"] == "fail"), failed[0] if failed else None)
@@ -710,6 +719,9 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto",
                      help="in kill-respawn, require the re-arm's receipt to be confirmed by an attributed swing "
                           "(bump-eqoxide a297c1a+) even for an unpinned candidate; pinned such clients always do")
+    run.add_argument("--server-area", choices=sorted(F.SERVER_AREAS),
+                     help="the server's accepted movement area for the motion variant (default: from "
+                          "--server-revision in fixture.SERVER_REVISIONS)")
     run.add_argument("--census", action="store_true",
                      help="also record a passive datagram census (output/evidence/transport-census.json)")
     run.add_argument("--variant", choices=sorted(F.VARIANTS), default="routine",
