@@ -440,6 +440,17 @@ class RunVerdict(unittest.TestCase):
         self.assertNotIn("guest_verdict", [m["name"] for m in result["milestones"]])
         self.assertEqual(result["status"], "PASS")
 
+    def test_no_wait_route_flag_for_an_old_pin_only(self):
+        client = host.sha256(self.root / "client")
+        for pin, flagged in ((None, False), ({"revision": "a" * 40, "role": "historical"}, True),
+                             ({"revision": "b" * 40, "role": "routine", "wait_route": True}, False)):
+            with self.subTest(pin=pin and pin["revision"][:1]):
+                with mock.patch.dict(F.VALIDATION_CLIENTS, {client: pin} if pin else {}):
+                    self.run_with(guest=guest_result())
+                self.assertEqual("--no-wait-route" in FakeContainer.last_argv, flagged)
+                for f in (self.root / "runs").glob("*/result.json"):
+                    f.unlink()
+
     def test_no_parked_waits_by_default(self):
         code, result = self.run_with(guest=guest_result())
         self.assertNotIn("--parked-waits", FakeContainer.last_argv)
