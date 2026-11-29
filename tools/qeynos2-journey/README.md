@@ -47,7 +47,7 @@ is on sends nothing and needs no target. Also run the older client
 `6271c614d1668d2966f68867e2cdab50df6b94f4c8339a37c1750c564c460505`) with the
 routine journey when a server change touches wire or transport.
 `fixture.VALIDATION_CLIENTS` lists both. It also lists the previous routine
-client and the historical 1097f46 (binary
+client and the historical ab56712, 1097f46 (binary
 `ae3b5fbb3abadee6b87f174c05636713ec2641ca3b40a4c1df26aab06554e5fd`, a
 launcher-contract client), 74394d3, 64492b6, 9623e8a and fea4596, so that older results still name their role. `identity.client.validation_pin` in `result.json` names the
 matching role, or is null for any other client. Any client still runs. The
@@ -67,13 +67,16 @@ Census record at the ca15a39 pin (2026-11-29), against Rust b395aee, with
 pin. The differences found, all listed:
 
 * **Reliable packets identical** to a297c1a in both journeys (20 and 24).
-* **Routine:** the client wire is identical, 26 unreliable in both. Both
+* **Routine:** the census's client packet metadata (order, opcode, first
+  payload byte and length) is identical, 26 unreliable in both, and every
+  datagram count matches. Both
   clients sent the move's update as `[rest]` alone. The server's stop
   position still differs: X −931.875 for ca15a39 against −931.25 for
   a297c1a (both one sample, sequence 0). With identical send reasons, the
   move-to-rest reasons alone do not explain this one.
-* **Kill-and-respawn:** 42 unreliable against 43. The server got 25
-  reliable packets against 26, and the client sent 33 ACKs against 34. The
+* **Kill-and-respawn:** 42 unreliable against 43. The server sent 25
+  `packet` datagrams against 26 (8 fragments in each), and the client sent
+  33 ACKs against 34. The
   reasons were `[rest]` alone against `[moving, rest]`, the known one-sample
   variation.
 * There are no server retransmissions.
@@ -81,8 +84,11 @@ pin. The differences found, all listed:
   clients. That covers the move, stop, targets, attacks, renewals, the
   dead-ID probe and the camp. No command's admission changed. The journey
   never relied on a 409: the lease keeper's lock only serializes commands.
-* `transactions_blocked_until_relog` was false at both session ends.
-  `transactions_blocked_by` was present and null with ca15a39.
+* The census runs predate the session-end transaction check, so they do
+  not record it. The branch runs below, all with ca15a39, do. In each,
+  `transactions_blocked_until_relog` was false and `transactions_blocked_by`
+  present and null at both session ends. a297c1a, which has no
+  `transactions_blocked_by`, was not run with the check.
 
 Runs:
 
@@ -314,7 +320,7 @@ checkpointed in `progress.json` fails instead.
 | `stop` | After `stop`, the server reports exactly one `stopped`, within 8 s. All samples move strictly west on unchanged Y/Z, with sequences moving forward, and the stop equals the **final** accepted sample. Each sample has one ACKed `0x7dfc` reply with the same position. A rest sample at a new position (server PR 14) logs `moved` then `stopped` with one sequence and one reply, and counts as one sample.  As an observation only, `stop.evidence.move_to_rest_reasons` records `{sequence, reason}` for each outbound update tagged with the move command (bump-eqoxide PR 8). The reasons are `[moving, rest]` or `[rest]` alone. An update the client leaves untagged is not listed. |
 | `target` | The rat is selected from the roster by name. The server's `targeted` line matches its entity, incarnation, spawn and NPC type. The `0x58e2` reply is ACKed, and the client log shows the target applied. |
 | `hit` | Exactly one attributed `melee_hit` occurs with 1–3 damage from 11 HP, followed by `attack_off`. The `0x6f15` and `0x37b1` replies match the trace and are ACKed. The client logs the hit. |
-| (session end) | At the start of `camp` and before `relog`'s SIGTERM, the state must report `transactions_blocked_until_relog: false`. When the state has `transactions_blocked_by` (ca15a39 and later), it must be `null`; its absence is recorded (`by_present`), so older clients still run. Nothing in the journey sends an inventory-changing request. The check is recorded as `transactions_at_session_end` in both milestones' evidence. |
+| (session end) | In `camp` just before the camp command and once more after it (a read error there is recorded, since the client may already be logging out), and in `relog` before its SIGTERM, the state must report `transactions_blocked_until_relog: false`. When the state has `transactions_blocked_by` (ca15a39 and later), it must be `null`; its absence is recorded (`by_present`), so older clients still run. Nothing in the journey sends an inventory-changing request. The check is recorded as `transactions_at_session_end` (and `transactions_during_camp`) in the evidence. Not checked in login-failure: its client never reaches Ready and has no session state. |
 | `camp` | The client exits 0 on its own within 60 s. The server logs `camp_started`, `camp_completed` and one `save outcome=ok`. The save line, the pose file and the stop pose agree. With a launcher-contract client, `EQOXIDE_EXIT` must be the last stdout line, with status `camped`, `command_id` `journey-camp-1`, and exit code 0. |
 | `restart` | `server1` stops on TERM. A new process on the same state directory reports `load outcome=ok` with the saved pose. |
 | `relog` | A fresh client reaches Ready. All entry stages pass again. The ACKed self spawn has the saved pose and heading. The client reports its feet at Z − 3.125. The pose file is unchanged. The journey then sends SIGTERM. With a launcher-contract client this must exit 0 with `EQOXIDE_EXIT` status `signal_logout`. |

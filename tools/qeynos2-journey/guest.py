@@ -156,8 +156,9 @@ class LeaseKeeper(threading.Thread):
     Each renewal is settled before the next command: the keeper polls the
     receipt until it is terminal and requires `applied_local` with
     `lease_extended` evidence extending the re-arm. Commands from the main
-    thread take `lock` too, so two commands are never pending at once (the
-    client journal answers 409 busy otherwise). Any failure is kept in
+    thread take `lock` too, so the variant's commands stay sequential with
+    every supported client: older clients refused an overlap with 409
+    `busy`; from ca15a39 renewals and unrelated commands may overlap. Any failure is kept in
     `error` and ends the keeper.
     """
 
@@ -1221,7 +1222,6 @@ class Journey:
         checks.combat_replies_match(self.wire_source.rows, self.trace(self.server).gameplay("melee_hit"))
         if getattr(self, "confirming_damage", None):  # a conflicting late copy of the confirming swing fails
             checks.one_damage_body(self.wire_source.rows, *self.confirming_damage)
-        ev["transactions_at_session_end"] = checks.transactions_unblocked(self.api.state())
         attack_on = getattr(self, "attack_held_into_camp", False)
         if attack_on:
             # A settled renewal so the lease cannot lapse before the camp, then
@@ -1233,8 +1233,17 @@ class Journey:
         if attack_on:  # older clients (d034b7e) have no packet trace endpoint
             self.client_trace.refresh()
             trace_cursor = self.client_trace.after
+        # End of session 1: no inventory transaction is blocked, read just before
+        # the camp and again once the camp has started.
+        ev["transactions_at_session_end"] = checks.transactions_unblocked(self.api.state())
         camp_at = time.monotonic()
         self.api.command("journey-camp-1", {"kind": "camp"})
+        try:
+            during = self.api.state()
+        except (OSError, ValueError) as error:  # the client may already be logging out
+            ev["transactions_during_camp"] = {"read_error": repr(error)[:200]}
+        else:
+            ev["transactions_during_camp"] = checks.transactions_unblocked(during)
         trace_rows = None
         trace_last_read = None
         code = None
@@ -1359,6 +1368,8 @@ class Journey:
 
     def m_login_failure(self, ev):
         """A wrong password ends the client with exit 4, `login_failed` (launcher contract)."""
+        # The client never reaches Ready, so there is no session-end transaction state to check.
+        ev["transactions_at_session_end"] = "not_applicable: the client never reaches Ready"
         require(self.contract_required(), "the login-failure variant needs a launcher-contract client (1097f46+)")
         good = self.profile["login"]["password"]
         self.profile["login"]["password"] = "wrong" + secrets.token_hex(12)
