@@ -94,7 +94,15 @@ listed:
   end `unknown` / `no_server_receipt_in_protocol`. After the respawn the
   re-arm's receipt is unchanged, still confirmed against incarnation 1. The
   resumed `OP_Damage` on incarnation 2 is untagged (`command_id` null).
-  Renewals k2–k4 were accepted before the re-arm's confirmation time.
+  Renewals k2–k4 were accepted before the re-arm's confirmation time. On
+  Stack f141624 (runs `20261129T015620Z-1e2f21` observer and
+  `…015720Z-ab030f` client-api) the sampled states were `accepted`, `sent`,
+  `confirmed`, and k2–k4 were sent while the re-arm read `sent`. The
+  observer put the server's ACK of the on 1.1 ms after its send and the
+  swing 3651.7 ms after that ACK, against the client's 3647 ms. The
+  observer measured about 5 ms more than the client in every observer run
+  (3652.3 vs 3647 in `…015442Z-b628bf`). The earlier swing was 151 ms
+  after the ACK.
 
 Census runs: `20261129T013043Z-9e756b` (a297c1a routine),
 `…013121Z-bb4f8d` (ab56712 routine), `…013200Z-2f46d9` (a297c1a
