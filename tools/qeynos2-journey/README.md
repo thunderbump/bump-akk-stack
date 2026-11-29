@@ -48,16 +48,19 @@ from the move-to-rest timing variation (census record below).
 
 ### Clients
 
-Routine runs use headless EQOxide `fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9`,
-binary SHA-256 `e95528a790a680b976443b4b5be5af3411c48b9606b77df67d5118d00403c7a4`.
-It is the first client with `goto`, `face` and `jump` (the `motion` variant).
+Routine runs use headless EQOxide `4e01bd7345576ef511e86f928a5015eeed828653`,
+binary SHA-256 `453b541394cbbf8f0eefcbe19e426926cc5bbe9e73ceb829e71419745a579665`,
+with `eqoxide-headless-ctl` SHA-256
+`cd76a5efadf14f3dcda841f1cbef3d64e2473e474e3ab8f67951c5d96e43d757` (the
+`ctl` variants). fb883ca (binary `e95528a7…`) was the first client with
+`goto`, `face` and `jump` (the `motion` variant).
 This client implements the launcher contract below
 (`launcher_contract: true`) and confirms an attack-on by its first
 attributed swing (`attack_confirmation: true`, asserted by the
 kill-and-respawn `attack_receipt` milestone). The previous routine client is
-`ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38` (binary
-`d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc`, also
-both). a297c1a (binary
+`fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9` (also both); ca15a39 (binary
+`d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc`, both) is
+historical. a297c1a (binary
 `a946b53487819d8f84c87dbec09d642850fb7e162b492f6c713ce948fc7e159c`, both) and ab56712 (binary
 `a58dcdcdec6130e36b19192b745b337fd753ae02fb98eebc5f36e57b9ef9cb6b`, a
 launcher-contract client) is now historical. From Stack 6d04423, the kill-and-respawn
@@ -109,6 +112,28 @@ routine), `…170934Z-b3d806`, `…171249Z-980772` (observer kill-respawn),
 `…165743Z-54bd63`, `…171606Z-8a99b8`, `…165821Z-cc7ec5`, `…171706Z-d35ac3`,
 `…165921Z-7dedff`, `…171744Z-fb5855`, `…165959Z-217105` and
 `…170058Z-eecd32`.
+
+Census record at the 4e01bd7 pin (2026-11-29), against Rust 98fc209, with
+`run --census` from Stack 0d705ee:
+
+* **Kill-and-respawn:** identical to fb883ca in every client packet field,
+  datagram count and server line (24 reliable, 42 unreliable).
+* **Routine:** reliable packets identical (20). Unreliable 26 against 27, and
+  server packets 12 against 13: one stop sample fewer. The move's send
+  reasons were `[rest]` alone against `[moving, rest]`, the known variation.
+* No server retransmissions. All five journeys and the corrected motion
+  variant (both modes) passed on 0d705ee.
+
+Runs:
+
+| Run | 4e01bd7 | fb883ca |
+| --- | --- | --- |
+| Census, routine | `20261129T191454Z-c54261` | `…191532Z-87dbdc` |
+| Census, kill-respawn | `…191611Z-842fe1` | `…191711Z-14ba47` |
+
+Qualification runs (4e01bd7): `…190812Z-4ec048`, `…190851Z-a4eee2`,
+`…190951Z-3db76c`, `…191029Z-6e77cf`, `…191127Z-ffe3f9`, and motion
+`…191130Z-eaabbd`, `…191313Z-61e683`.
 
 Census record at the fb883ca pin (2026-11-29), against Rust b395aee, with
 `run --census` from Stack d09feeb. The candidate was run with
@@ -799,6 +824,69 @@ deep drops (flat ground), water, server corrections during a goto (the
 server never corrects), and death during a goto (nothing attacks the
 player). Not covered: a camp started mid-air (f44aee1 rejects samples as
 `camp_in_progress` until it ends); it was optional and is left out.
+
+## Control CLI variants
+
+`run --variant ctl --ctl /abs/eqoxide-headless-ctl` drives one session entirely
+through `eqoxide-headless-ctl` (bump-eqoxide 4e01bd7, docs/headless-player.md
+"Local control CLI") instead of the harness's own HTTP calls. The host stages
+the CLI beside a copy of the verified staged client, named `eqoxide-headless`,
+which the CLI starts. `identity.ctl` records the CLI's hash, and `matches_client_pin`
+compares it with the pin's `ctl_sha256`; a pinned client with a different CLI
+is refused (exit 2). Cleanup stops every session with `ctl stop`, then sweeps
+`/proc` for anything whose command line names a run directory (the CLI's
+`__supervise` and its client) and kills survivors. `guest_processes_reaped`
+is false if any survived. The run
+directories stay in the container's private `/tmp`, because they hold
+`profile.json` with the credentials by design. The evidence keeps only
+listings, modes, scan results and scrubbed outputs.
+
+| Milestone | Passes when |
+| --- | --- |
+| `ctl_launch` | `launch` exits 0. Its `dir` is the requested directory, and its `api_port`, `session` and `zone_epoch` equal `ready.json` (`EQOXIDE_READY`) and `ctl state`'s. State is Ready in Qeynos2, and the server logs every entry stage. |
+| `ctl_goto` | `ctl command goto` to (−940, 1194). `ctl events` from the receipt's cursor yields `command_completed` `arrived`. The first `ctl state` snapshot that shows the body at rest holds the completion's final position exactly; state publication is not an event and can trail it. `ctl packets --command` holds the named rest, the server stops once on that sequence, and the observer saw it. |
+| `ctl_resume` | Observer mode. `ctl command move_for` starts. When `pending/ID.json` appears (the CLI has read state and saved the body), the client is frozen. When the CLI's connection to the API port exists, the CLI is killed 100 ms later, before any reply, and the client resumes. The attempt counts only if the client then holds that command's receipt: the interrupted PUT reached it. `command --resume ID` must then return the same ID and the receipt the client already held (same `accepted_at_ms`): a replay. The events are read again after a 1 s drain. From a cursor taken before the command, exactly one accepted and one completed (`expired`) event exist for it. The server logs one stop, on the one rest the command owns, and travels at most one 200 ms move (35 u/s, +1). The observer saw each owned update sequence exactly once. The killed CLI must have exited by SIGKILL with no output. |
+| `ctl_wait` | `ctl wait` exits 8 with `wait_not_available`. |
+| `ctl_camp` | `ctl command camp`, then `ctl wait-exit` exits 0 with status `camped` and the camp's `command_id`, as `exit.json` also says. The server logs `camp_started` and `camp_completed`. |
+| `ctl_bad_password` | Two wrong passwords: a hex one, and one with `"`, `\`, `/`, a space, `+`, `%` and a non-ASCII letter. Each launch exits 4 with status `login_failed`, as `exit.json` also says. **Dependence test:** the two outputs and the two `exit.json` have the same scalar fields, and no number, boolean or null changes between them apart from declared volatile fields (`clock_ms`, `*_at_ms`, `pid`, `start_time`, `api_port`, `zone_epoch`). |
+| `ctl_stop` | A second session: `launch`, then `ctl stop` exits 0 with status `signal_logout`, as `exit.json` also says. |
+| `ctl_files` | Each run directory (and `pending/`) is 0700, every file 0600, and the expected records exist (`ready.json`, `process.json`, `profile.json`, `client.stderr.log`, `exit.json`). The harness's account files are 0600. |
+| `ctl_redaction` | Neither password nor any API token (registered from every attempted launch's `profile.json` before anything is reported) appears in any CLI stdout or stderr (including a timed-out call's partial output), file or file name, except `profile.json` and `client.stderr.log` at the top of a run directory. JSON is checked in its string values and object keys only, each decoded (JSON, percent, form). Other text is checked decoded and for every encoded form: raw, JSON-escaped, percent (either case, and every byte), form-encoded, `\u`-escaped. Strings are decoded, including mixed or partial escapes in text. Duplicate JSON keys and JSON lines are kept. A hit names the place and form, never the value, and any file name the scanner flags is withheld from the listings. The scan runs again after cleanup, covering cleanup's own calls and any launch that failed earlier; a hit there fails the run. Not covered: a launch the CLI refuses locally (`password_too_short`) generates a token without writing `profile.json`, so that token cannot be checked. |
+
+**Redaction rule (coordination's ruling, 2026-11-29).** A first scan searched
+all output text, and with `--allow-short-password` and the password `true` it
+found the password raw in `ctl launch` and `ctl state`. Those were the JSON
+booleans `"allow_short_password": true` and state flags. The CLI redacts string
+values and object keys only (`ctl/redact.rs` `fields`). Coordination ruled
+that this is not a leak, because a scalar such as `true` or a number is printed
+whatever the password is, and tells a reader nothing about it. Redacting it
+would be worse: the marker would appear only when the password equals that
+value. The scan therefore checks strings, keys and plain text, and the
+dependence test checks that no scalar changes with the password. The client's
+docs say the same.
+
+Acceptance on Stack 82b9df5 with client 4e01bd7 and Rust 98fc209: `ctl`
+`20261129T194349Z-2fb6ee` (14/14) and `ctl-short` `…194428Z-9611c2` (6/6).
+The resume held the interrupted PUT on the first try. The client held its
+receipt before `--resume`, and the resume returned it. The ID had one accepted
+and one completed event, the server one stop, and travel within one move's
+bound. The dependence test found no password-dependent scalar. The leak scan
+found no hit before or after cleanup, and every CLI-supervised process was
+gone. The five journeys and the motion variant (both modes) passed on the same
+head: `…194433Z-4d298e`, `…194512Z-e1f04b`, `…194613Z-d329f1`,
+`…194652Z-da7fe6`, `…194752Z-bc4185`, `…194755Z-15e9cb` and
+`…194939Z-25527e`.
+
+`run --variant ctl-short` starts the server with a per-run 7-letter lowercase
+password (never a JSON literal, never committed). `launch` without
+`--allow-short-password` must exit 2 with `password_too_short`. With the
+flag, the launch reports `"allow_short_password": true`, and a `face`
+command, its events, its packets and `stop` work, with the modes checked and
+the same leak scan. Every `[redacted]` and `[hidden]` marker in the outputs and
+files is recorded (the over-redaction), as are any `api-port.json` and
+`exit-code.json` sidecars. In an earlier probe the password was part of the
+run directory's name, and `launch` printed `"dir": "[redacted]"`: the CLI
+replaces the whole string, not just the matching part.
 
 ## Result
 
