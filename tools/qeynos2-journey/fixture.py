@@ -136,14 +136,14 @@ VARIANTS = {
 
 
 def variant_milestones(variant: str, area: str | None = None) -> tuple:
-    if variant == "motion" and area == "box":
+    if variant == "motion" and area in BOX_AREAS:
         return MOTION_BOX
     return VARIANTS[variant]["milestones"]
 
 
 def variant_server_mode(variant: str, area: str | None = None) -> str:
     """The box motion run kills the rat and waits for its respawn: the fast-respawn mode."""
-    if variant == "motion" and area == "box":
+    if variant == "motion" and area in BOX_AREAS:
         return "qeynos2-hunting-fast"
     return VARIANTS[variant]["server_mode"]
 
@@ -158,11 +158,14 @@ def milestones(variant: str, area: str | None = None) -> tuple:
 # Stack's `build-server` produced for that revision; a different binary is
 # recorded, not refused.
 SERVER_REVISIONS = {
+    "98fc209e1e8e07bddf2d1a5d575319aa097b132b": {
+        "role": "routine", "area": "box-corrected",
+        "binary_sha256": "05e6144d393f956f24fe799d94dccabf679c0e9a07375ace52d5d4db2119f137"},
     "f44aee173cc9dde6c730018aac724f270507d17f": {
-        "role": "routine", "area": "box",
+        "role": "previous", "area": "box",
         "binary_sha256": "ca977b73636a43374b853a33db8e720ba4601a1b1f1ab87744ac3e0e867d58fa"},
     "b395aee6ac435a8c4e166b7add2557264125c4b1": {
-        "role": "previous", "area": "strip",
+        "role": "historical", "area": "strip",
         "binary_sha256": "c680d05228336ac290b5f017ab61bd59acd5b7827d8a9969a5789530eac6e915"},
 }
 # The server's position rule (bump-eqemu-rust src/rof2/play.rs ``update``).
@@ -176,7 +179,15 @@ SERVER_AREAS = {
               "rejection": "outside_hunting_approach"},
     "box": {"x": (-985.0, -865.0), "y": (1134.0, 1254.0), "floor_z": 3.125, "snap": 1.0, "max_rise": 8.0,
             "rejection": "outside_walkable_area"},
+    # 98fc209: the box, and a rejected position for these reasons is answered with a reliable self
+    # OP_ClientUpdate at the server's pose and a `position_corrected` line, at most once a second
+    # until a sample is accepted (play.rs take_correction, front/zone.rs CORRECTED_REJECTIONS).
+    "box-corrected": {"x": (-985.0, -865.0), "y": (1134.0, 1254.0), "floor_z": 3.125, "snap": 1.0, "max_rise": 8.0,
+                      "rejection": "outside_walkable_area",
+                      "corrected": ("outside_walkable_area", "movement_too_fast", "camp_in_progress"),
+                      "correction_interval": 1.0},
 }
+BOX_AREAS = ("box", "box-corrected")
 
 
 # Kill-and-respawn timing. Swings repeat every 3.5 s (src/rof2/melee.rs:10);
@@ -298,3 +309,12 @@ MODEL_SYNC = 1.0  # wait this long for the server's lines to catch up with its r
 JUMP_AIR_MS = 450  # under the documented 0.52 s in the air (docs "No rest update in mid-air")
 JUMP_STOP_BOX_WEST = 20.0  # box profile: jump_stop's goto lasts about 0.57 s, past the jump and the stop
 FEET_TO_ORIGIN = 3.125  # RoF2 model origin above the feet (the state reports feet, the wire the origin)
+# box-corrected: leaving the box (bump-eqemu-rust 98fc209, central-87y2.14)
+OUTSIDE_NEAR = 30.0  # goal this far past the west edge: corrections bring the pair together at rest
+OUTSIDE_FAR = 80.0  # well beyond 45: the goto keeps being corrected and ends on its timeout
+OUTSIDE_FAR_TIMEOUT_MS = 4000
+OUTSIDE_FAR_REPEATS = 5
+CONVERGE_TIMEOUT = 6.0  # wait this long after the goto for the client to rest and match the server
+CORRECTION_SLACK = 0.05  # capture-time jitter allowed against the server's 1 s correction interval
+CLIENT_ADOPT_UNITS = 12.0  # the client adopts a self update more than this far away (docs "server_correction")
+RETURN_MIN_STEP = 5.0

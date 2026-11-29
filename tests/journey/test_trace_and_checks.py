@@ -692,6 +692,44 @@ class ServerModel(unittest.TestCase):
                 checks.arc_on_server(bad, floor_z=3.125, max_rise=8.0, landing_sequence=seq)
 
 
+class Corrections(unittest.TestCase):
+    """98fc209: a rejection answered with the server's pose, at most once a second until a sample is accepted."""
+
+    def u(self, s, x, t, dx=-3.0, anim=14):
+        return {"update_sequence": s, "position": [x, 1194.0, 3.125], "delta": [dx, 0.0, 0.0], "animation": anim,
+                "heading_delta": 0, "t": t}
+
+    def test_model_and_schedule(self):
+        ups = [self.u(1, -980.0, 0.0), self.u(2, -990.0, 0.3), self.u(3, -1000.0, 0.6), self.u(4, -1010.0, 1.4),
+               self.u(5, -983.0, 1.6), self.u(6, -990.0, 1.7)]
+        expected = checks.simulate_server(ups, "box-corrected", F.SEED_XYZ, areas=F.SERVER_AREAS)
+        self.assertEqual(expected[1], [("rejected", "outside_walkable_area"),
+                                       ("corrected?", "outside_walkable_area", -980.0, 1194.0, 3.125)])
+        rej, cor = ("rejected", "outside_walkable_area"), ("corrected", "outside_walkable_area", -980.0, 1194.0, 3.125)
+        cor5 = ("corrected", "outside_walkable_area", -983.0, 1194.0, 3.125)
+        actual = [("moved", 1, -980.0, 1194.0, 3.125), rej, cor, rej, rej, cor, ("moved", 5, -983.0, 1194.0, 3.125),
+                  rej, cor5]
+        produced = checks.align_model(expected, actual)
+        out = checks.correction_schedule(ups, produced, interval=1.0, slack=0.05)
+        self.assertEqual(out, {"correction_gaps_s": [1.1], "rejections_held_by_rate_limit": 1})
+        # The accepted sample 5 resets the limit, so sample 6 is corrected at once.
+        with self.assertRaises(checks.CheckFailed):  # corrections 0.3 s apart with nothing accepted between
+            checks.correction_schedule(ups, checks.align_model(expected, actual[:3] + [rej, cor] + actual[4:]),
+                                       interval=1.0, slack=0.05)
+        with self.assertRaises(checks.CheckFailed):  # a correction at the wrong pose
+            checks.align_model(expected, actual[:2] + [("corrected", "outside_walkable_area", -990.0, 1194.0, 3.125)]
+                               + actual[3:])
+        with self.assertRaises(checks.CheckFailed):  # a rejection left uncorrected 1.1 s after the last correction
+            checks.correction_schedule(ups, checks.align_model(expected, actual[:5] + actual[6:]), interval=1.0,
+                                       slack=0.05)
+        # On f44aee1 the same updates produce no corrections at all.
+        plain = checks.simulate_server(ups, "box", F.SEED_XYZ, areas=F.SERVER_AREAS)
+        self.assertFalse(any(l[0] == "corrected?" for ls in plain for l in ls))
+        line = parse_line("gameplay attempt=1 outcome=position_corrected reason=outside_walkable_area x=-983.75 "
+                          "y=1194 z=3.125")
+        self.assertEqual(checks.server_lines([line]), [("corrected", "outside_walkable_area", -983.75, 1194.0, 3.125)])
+
+
 class RejectionTolerance(unittest.TestCase):
     """guest.Journey.trace: a rejection is tolerated only if first read while its reason was allowed."""
 

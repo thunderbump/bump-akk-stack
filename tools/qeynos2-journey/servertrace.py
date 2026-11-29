@@ -59,6 +59,8 @@ GAMEPLAY_FIELDS = {
         "hp_after",
     ),
     "melee_refused": ("source_entity", "target_entity", "incarnation", "reason"),
+    # bump-eqemu-rust 98fc209 trace.rs PositionCorrected: right after the rejection it answers.
+    "position_corrected": ("reason", "x", "y", "z"),
     "camp_started": (),
     "camp_canceled": (),
     "camp_incomplete": (),

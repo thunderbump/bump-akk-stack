@@ -31,12 +31,15 @@ Maps must match the pinned fixture hashes in `fixture.py` unless
 ### Servers
 
 The routine Rust server is bump-eqemu-rust
-`f44aee173cc9dde6c730018aac724f270507d17f` (binary
-`ca977b73636a43374b853a33db8e720ba4601a1b1f1ab87744ac3e0e867d58fa` from
+`98fc209e1e8e07bddf2d1a5d575319aa097b132b` (binary
+`05e6144d393f956f24fe799d94dccabf679c0e9a07375ace52d5d4db2119f137` from
 `build-server`, matching the release build). It accepts movement across a
-box over Qeynos2's flat field (`box`). The previous server
-`b395aee6ac435a8c4e166b7add2557264125c4b1` (binary `c680d052…`) accepts it
-only on a 10-unit strip (`strip`). `fixture.SERVER_REVISIONS` maps each
+box over Qeynos2's flat field and answers a rejected position with its own
+pose (`box-corrected`). The previous server
+`f44aee173cc9dde6c730018aac724f270507d17f` (binary `ca977b73…`) has the
+same box without corrections (`box`). The historical
+`b395aee6ac435a8c4e166b7add2557264125c4b1` (binary `c680d052…`) accepts
+movement only on a 10-unit strip (`strip`). `fixture.SERVER_REVISIONS` maps each
 revision to its area; `run --server-area strip|box` overrides it, and the
 motion variant refuses to run without one (exit 2). `result.json` records
 `server_area` and `server_pin` (with `binary_matches`). The other variants do
@@ -713,7 +716,7 @@ so it outlasts the stop. The variant then adds:
 | `goto_long` | A goto 50 units north on the field (then `jump_running`, then `goto_outside`, then the rat). The goto checks hold at distance: `arrived` within 1.0, the observed rest within 1.0, and the server stop within 1.125. Recorded: the client's moving updates against the server's `moved` lines. A `movement_too_fast` reject (planar budget 45 u/s against the goto's 35) would fail the model check. |
 | `jump_running` | A goto 40 units west with a `jump` 0.4 s in. It arrives within 1.0 (completion and observed rest), and its airborne updates have vertical and planar delta: the run did not stop for the jump. The server's arc assertions hold with the single stop on the goto's rest. |
 | `approach_rat` | A goto to the rat's north side (the old approach was from the east, along the strip). The server stop is north of the rat and within the 3-D melee reach of 8 (`melee.rs`); the rat's origin is at z 9.125. From there `target`, `hit` and the whole kill-and-respawn tail (`kill`, `attack_receipt`, `death`, `no_swing_after_death`, `respawn`, then a camp with attack on) run their usual checks, in the fast-respawn mode (`fixture.variant_server_mode`). |
-| `goto_outside` | A goto to x −995, 10 past the box's west edge, then one back to −975. The server rejects at least one sample as `outside_walkable_area` and logs no stop outside the box, all per the model. An observed grounded update west of the edge, with y in range, proves the crossing. Any server stop must be inside the box. The client's completion and the server's last accepted sample are recorded as a finding (`finding`): with no server correction, the client reports `arrived` outside while the server holds the player at its last accepted sample, up to one 280 ms send inside the edge. The return goto passes the goto checks. |
+| `goto_outside` (`box`, f44aee1) | A goto to x −995, 10 past the box's west edge, then one back to −975. The server rejects at least one sample as `outside_walkable_area` and logs no stop outside the box, all per the model. An observed grounded update west of the edge, with y in range, proves the crossing. Any server stop must be inside the box. The client's completion and the server's last accepted sample are recorded as a finding (`finding`): with no server correction, the client reports `arrived` outside while the server holds the player at its last accepted sample, up to one 280 ms send inside the edge. The return goto passes the goto checks. |
 
 Acceptance on f44aee1 with client fb883ca, Stack acfd357, in the
 fast-respawn mode. The runs were `20261129T174439Z-1ac4e3` (observer) and
@@ -734,6 +737,22 @@ and `…174738Z-9ccbfb` (client-api), 17/17. The five journeys pass on
 f44aee1 with this Stack: `…174818Z-d38817` (routine), `…174857Z-dd55fd`
 (kill-respawn), `…174956Z-8f712c` (client-api routine), `…175035Z-ddf783`
 (client-api kill-respawn) and `…175134Z-483ed0` (login-failure).
+
+**`box-corrected` profile (98fc209).** A rejected position
+(`outside_walkable_area`, `movement_too_fast`, or `camp_in_progress` for a
+move) is answered with a reliable self `OP_ClientUpdate` at the server's
+pose and a `position_corrected reason=… x= y= z=` line right after the
+rejection, at most once a second until a sample is accepted. The model
+(`checks.align_model`) expects an optional correction after each such
+rejection, at the server's stored pose. `checks.correction_schedule` then
+times them by the observed capture of the rejected samples (±50 ms):
+corrections at least 1 s apart with no accepted sample between, and a
+rejection left uncorrected only within 1 s of the last correction. This runs
+over the whole session at camp and after `goto_outside`.
+
+| Milestone | Passes when |
+| --- | --- |
+| `goto_outside` (`box-corrected`) | **Near:** a goto 30 units past the west edge. Its completion is recorded; the client reports `arrived` with 0 corrections. Within 6 s the pair settles: the client is at rest, its x/y equal `server_position` and the server's last trace pose exactly, and its feet z is within 0.01 of the server's z − 3.125. Then `corrections.count` ≥ 1, the server logged `position_corrected reason=outside_walkable_area`, and a reliable self `0x7dfc` at the corrected pose after the first rejection was seen and ACKed (observer, or client-reported in client-api mode). The wire match also counts the server's ordinary self echoes at that pose. Recorded: the server's corrections, the client's adoptions and so the ignored ones, and the time from the first rejected sample to convergence (an upper bound: the poll's end). **Far, five times:** a goto 80 units past the edge with a 4 s timeout. Recorded, not asserted: the completion (`timeout`), the corrections, and whether the pair ended converged. Each near and far goto is followed by a return goto at least 5 units east, which must arrive with the goto checks. |
 
 A rest's wire z may differ from 3.125 by float noise of the client's
 collision floor (live 3.1249924); `GROUND_Z_NOISE` (0.01) bounds that.
