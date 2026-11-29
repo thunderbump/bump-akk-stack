@@ -97,6 +97,20 @@ Runs:
 | Census, routine | `20261129T045056Z-cdd147` | `…045134Z-087faa` |
 | Census, kill-respawn | `…045213Z-78ce14` | `…045312Z-b5c46f` |
 
+With the session-end check, on Stack de8eca7 (client pinned, so both
+contracts are required), all five journeys passed:
+
+| Journey | Run |
+| --- | --- |
+| Observer, routine | `20261129T050154Z-969333` |
+| Observer, kill-respawn | `…050232Z-ae33d3` |
+| Client-api, routine | `…050332Z-6d6550` |
+| Client-api, kill-respawn | `…050410Z-08bada` |
+| Login-failure | `…050509Z-74f295` |
+
+The four gameplay runs record the flag false and `transactions_blocked_by`
+null before camp, during camp and before the relog's logout.
+
 Qualification on merged ba3f8c3:
 
 | Journey | Run |
