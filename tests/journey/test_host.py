@@ -390,7 +390,7 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual((FakeContainer.last_argv[i + 1], result["parked_waits"]), ("16", 16))
 
     def test_parked_waits_bounds_and_variants(self):
-        for extra in (["--parked-waits", "17"], ["--parked-waits", "-1"],
+        for extra in (["--parked-waits", "17"], ["--parked-waits", "-1"], ["--parked-waits", "8"],
                       ["--parked-waits", "4", "--variant", "login-failure"]):
             with self.subTest(extra=extra):
                 saved = list(self.argv)
@@ -403,9 +403,9 @@ class RunVerdict(unittest.TestCase):
 
     def test_wait_features_refused_for_a_pinned_client_without_the_route(self):
         client = host.sha256(self.root / "client")
-        for pin, extra, expected in (({"revision": "a" * 40, "role": "historical"}, ["--parked-waits", "2"], False),
+        for pin, extra, expected in (({"revision": "a" * 40, "role": "historical"}, ["--parked-waits", "16"], False),
                                      ({"revision": "b" * 40, "role": "routine", "wait_route": True},
-                                      ["--parked-waits", "2"], True)):
+                                      ["--parked-waits", "16"], True)):
             with self.subTest(pin=pin["revision"][:1]):
                 saved = list(self.argv)
                 self.argv += extra
@@ -413,12 +413,32 @@ class RunVerdict(unittest.TestCase):
                     code, result = self.run_with(guest=guest_result())
                 self.argv[:] = saved
                 if expected:
-                    self.assertEqual(result["parked_waits"], 2)
+                    self.assertEqual(result["parked_waits"], 16)
                 else:
                     self.assertEqual(code, host.EXIT_USAGE)
                     self.assertIn("POST /v2/player/wait", result["failure"]["message"])
                 for f in (self.root / "runs").glob("*/result.json"):
                     f.unlink()
+
+    def test_guest_verdict_failure_fails_the_host(self):
+        """A run-level guest failure (parked waits, final leak scan) with every milestone row passing."""
+        for failures in (["not every wait was parked after ['move']"], ["credential leak in the final scan after cleanup"],
+                         []):
+            with self.subTest(failures=failures):
+                guest = {**guest_result(status="FAIL"), "verdict_failures": failures,
+                         "parked_waits": {"problems": failures}}
+                code, result = self.run_with(guest=guest, run={"exit": 1, "oom_killed": False, "timed_out": False})
+                self.assertEqual((code, result["status"], result["first_failed_milestone"]),
+                                 (host.EXIT_FAIL, "FAIL", "guest_verdict"))
+                if failures:
+                    self.assertIn(failures[0], result["failure"]["message"])
+                for f in (self.root / "runs").glob("*/result.json"):
+                    f.unlink()
+
+    def test_passing_guest_has_no_verdict_row(self):
+        code, result = self.run_with(guest={**guest_result(), "verdict_failures": []})
+        self.assertNotIn("guest_verdict", [m["name"] for m in result["milestones"]])
+        self.assertEqual(result["status"], "PASS")
 
     def test_no_parked_waits_by_default(self):
         code, result = self.run_with(guest=guest_result())

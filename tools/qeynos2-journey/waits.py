@@ -29,7 +29,11 @@ import time
 from collections import Counter
 from pathlib import Path
 
+import urllib.request
+
+import checks
 import fixture as F
+import wire as W
 from checks import CheckFailed, require
 
 NEVER = "parked-never"
@@ -97,9 +101,10 @@ def probe_full(port: int, token: str, timeout: float = 2.0) -> dict:
 
 
 class WaitParker:
-    """N threads, each holding one wait on the client at API_PORT until halted."""
+    """F.WAIT_LIMIT threads, each holding one wait on the client at API_PORT until halted."""
 
     def __init__(self, port: int, token: str, count: int):
+        require(count == F.WAIT_LIMIT, f"parked waits are {F.WAIT_LIMIT}: only a full set is verifiable (429)")
         self.port, self.token, self.count = port, token, count
         self.halt = threading.Event()
         self.lock = threading.Lock()
@@ -108,6 +113,7 @@ class WaitParker:
         self.statuses = Counter()
         self.connect_failures = 0
         self.unexpected = []  # bounded descriptions of any reply but a 200 timeout
+        self.worker_errors = []
         self.threads = [threading.Thread(target=self.hold, args=(i,), daemon=True) for i in range(count)]
         self.probes = []
 
@@ -116,6 +122,13 @@ class WaitParker:
             t.start()
 
     def hold(self, i: int):
+        try:
+            self.hold_loop(i)
+        except BaseException as error:  # recorded: a dead worker is a verdict failure, never silent
+            with self.lock:
+                self.worker_errors.append(f"worker {i}: {type(error).__name__}")
+
+    def hold_loop(self, i: int):
         request = wait_request(self.port, self.token, {"timeout_ms": F.PARKED_WAIT_TIMEOUT_MS,
                                                        "until": parked_predicate(i)})
         while not self.halt.is_set():
@@ -126,7 +139,7 @@ class WaitParker:
                     self.connect_failures += 1
                 self.halt.wait(F.PARKED_RETRY)
                 continue
-            raw = b""
+            raw, overflow = b"", False
             try:
                 sock.sendall(request)
                 with self.lock:
@@ -140,42 +153,46 @@ class WaitParker:
                     if not data:
                         break
                     raw += data
+                    if len(raw) > F.PARKED_REPLY_LIMIT:
+                        overflow = True
+                        break
             except OSError:
                 pass
             finally:
                 sock.close()
             if self.halt.is_set():
                 break
-            status, body = parse_reply(raw) if raw else (None, None)
+            status, body = parse_reply(raw) if raw and not overflow else (None, None)
+            body = body if isinstance(body, dict) else None
             result = (body or {}).get("result")
             with self.lock:
                 self.statuses[str(status)] += 1
                 self.results[str(result)] += 1
-                if not (status == 200 and result == "timeout") and raw and len(self.unexpected) < 20:
-                    self.unexpected.append({"status": status, "result": result, "error": (body or {}).get("error")})
+                if raw and not (status == 200 and result == "timeout") and len(self.unexpected) < 20:
+                    self.unexpected.append({"status": status, "result": result if isinstance(result, str) else None,
+                                            "error": str((body or {}).get("error"))[:80] if body else None,
+                                            "overflow": overflow})
             if not raw:
                 self.halt.wait(F.PARKED_RETRY)  # the client went away: wait for the next one
 
-    def probe(self, where: str) -> dict:
-        """After a milestone: are all N parked? Retried briefly, since a timed-out wait re-registers."""
-        for attempt in range(F.PARKED_PROBE_TRIES):
+    def probe(self, where: str, client_up: bool, *, until_full: float = 0.0) -> dict:
+        """Are all waits parked? A 17th wait must get 429 wait_limit_reached while the client is up.
+
+        Retried briefly (a timed-out wait re-registers at once), or until ``until_full`` seconds pass
+        at a client's Ready while its waits reconnect. With the client down the probe only records.
+        """
+        at = time.monotonic()
+        deadline = at + max(until_full, F.PARKED_PROBE_TRIES * 0.05)
+        tries = 0
+        while True:
+            tries += 1
             found = probe_full(self.port, self.token)
-            if found["status"] in (429, None):
+            if not client_up or (found["status"] == 429 and found["error"] == "wait_limit_reached") \
+                    or time.monotonic() > deadline:
                 break
             time.sleep(0.05)
-        found.update({"after": where, "tries": attempt + 1})
-        self.probes.append(found)
-        return found
-
-    def probe_until_full(self, where: str, timeout: float) -> dict:
-        """At a client's Ready: probe until all N have re-parked on it, or ``timeout`` passes."""
-        deadline = time.monotonic() + timeout
-        while True:
-            found = probe_full(self.port, self.token)
-            if found["status"] == 429 or time.monotonic() > deadline:
-                break
-            time.sleep(F.PARKED_RETRY)
-        found.update({"after": where, "tries": None})
+        found.update({"after": where, "client_up": client_up, "tries": tries,
+                      "ms": round((time.monotonic() - at) * 1000, 1)})
         self.probes.append(found)
         return found
 
@@ -187,7 +204,8 @@ class WaitParker:
             return {"count": self.count, "timeout_ms": F.PARKED_WAIT_TIMEOUT_MS,
                     "registrations": self.registrations, "replies": dict(self.statuses),
                     "results": dict(self.results), "connect_failures": self.connect_failures,
-                    "unexpected": self.unexpected, "probes": self.probes,
+                    "unexpected": self.unexpected, "worker_errors": self.worker_errors, "probes": self.probes,
+                    "probe_ms_total": round(sum(p["ms"] for p in self.probes), 1),
                     "threads_stopped": not any(t.is_alive() for t in self.threads)}
 
     @staticmethod
@@ -195,14 +213,30 @@ class WaitParker:
         out = []
         if summary["unexpected"]:
             out.append(f"parked waits got replies other than a timeout: {summary['unexpected'][:3]}")
-        partial = [p for p in summary["probes"] if p["status"] not in (429, None)]
+        if summary.get("worker_errors"):
+            out.append(f"parker workers died: {summary['worker_errors'][:3]}")
+        partial = [p["after"] for p in summary["probes"] if p["client_up"]
+                   and not (p["status"] == 429 and p["error"] == "wait_limit_reached")]
         if partial:
-            out.append(f"not every wait was parked after {[p['after'] for p in partial]}")
-        if not any(p["status"] == 429 and p["error"] == "wait_limit_reached" for p in summary["probes"]):
-            out.append("no probe found all waits parked")
+            out.append(f"not every wait was parked (client up) after {partial}")
+        if not any(p["client_up"] for p in summary["probes"]):
+            out.append("no probe ran while the client was up")
         if not summary["threads_stopped"]:
             out.append("parker threads did not stop")
         return out
+
+
+class CtlApi:
+    """The guest's read of the CLI client's API (packet trace), for wire.ApiSource. No fence: one session."""
+
+    def __init__(self, port: int, token: str):
+        self.port, self.token, self.fence = port, token, None
+
+    def call(self, path: str, body=None, timeout=2.0):
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}/v2/player/{path}",
+                                         headers={"Authorization": "Bearer " + self.token})
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.load(response)
 
 
 class CtlWaitMilestones:
@@ -264,6 +298,12 @@ class CtlWaitMilestones:
                 return None
             time.sleep(0.02)
 
+    def needed_row(self, step: str, select, after: float, what: str) -> dict:
+        """first_row, required: a missing packet fails the step rather than giving a null timing."""
+        row = self.first_row(select, after)
+        require(row is not None, f"{step}: the observer saw no {what}")
+        return row
+
     def caused(self, record: dict, cause: float | None, source: str, *, consequence: bool = False) -> None:
         """Time a satisfied wait against the wire packet for its condition.
 
@@ -314,8 +354,8 @@ class CtlWaitMilestones:
             seq, source = rests[0]["fields"]["sequence"], "observer: the owned rest (from the client trace) on the wire"
         else:
             seq, source = self.named_rest(completion), "observer: the named update on the wire"
-        row = self.first_row(self.wire_update(seq), sent)
-        self.caused(rec, row and row["monotonic"], source, consequence=True)
+        row = self.needed_row(step, self.wire_update(seq), sent, f"client update {seq}")
+        self.caused(rec, row["monotonic"], source, consequence=True)
         return rec
 
     def client_rows(self, command_id: str) -> list[dict]:
@@ -349,8 +389,8 @@ class CtlWaitMilestones:
         completion = self.completion(receipt)
         rec["completion"] = {k: completion.get(k) for k in ("result", "final_position", "rest_update")}
         require(completion.get("result") == "timeout", f"the short goto completed {completion.get('result')}")
-        row = self.first_row(self.wire_update(self.named_rest(completion)), sent)
-        self.caused(rec, row and row["monotonic"], "observer: the timeout's rest on the wire", consequence=True)
+        row = self.needed_row("goto timeout", self.wire_update(self.named_rest(completion)), sent, "timeout rest")
+        self.caused(rec, row["monotonic"], "observer: the timeout's rest on the wire", consequence=True)
         rec["after_goto_deadline_ms"] = round((rec["end"] - sent) * 1000 - F.WAIT_FAR_TIMEOUT_MS, 1)
         require(rec["wall_ms"] < F.WAIT_PROMPT_MS, f"the impossible wait took {rec['wall_ms']} ms")
         legs.append(rec)
@@ -373,26 +413,19 @@ class CtlWaitMilestones:
         receipt, sent = self.submit("target", {"entity_id": rat}, label="command target")
         rec = self.ctl_wait("target", {"all": [{"command": receipt["id"], "terminal": True},
                                                {"state": {"pointer": "/self/target_id", "eq": rat}}]})
-        row = self.first_row(lambda r: r.get("opcode") == "0x58e2" and r["direction"] == "server_to_client"
-                             and r.get("entity") == rat, sent)
-        self.caused(rec, row and row["monotonic"], "observer: the server's target reply")
+        row = self.needed_row("target", lambda r: r.get("opcode") == "0x58e2" and r["direction"] == "server_to_client"
+                              and r.get("entity") == rat, sent, "server target reply")
+        self.caused(rec, row["monotonic"], "observer: the server's target reply")
         waits.append(rec)
 
         attack, sent = self.submit("attack", {"lease_ms": F.KILL_LEASE_MS}, label="command attack")
         rec = self.ctl_wait("attack on", {"state": {"pointer": "/self/attack_on", "eq": True}})
-        on = self.first_row(lambda r: r.get("opcode") == "0x109d" and r.get("on") == 1, sent)
-        self.caused(rec, on and on["monotonic"], "observer: OP_AutoAttack 1 from the client", consequence=True)
+        on = self.needed_row("attack on", lambda r: r.get("opcode") == "0x109d" and r.get("on") == 1, sent,
+                             "OP_AutoAttack 1")
+        self.caused(rec, on["monotonic"], "observer: OP_AutoAttack 1 from the client", consequence=True)
         waits.append(rec)
         rec = self.ctl_wait("attack confirmed", {"command": attack["id"], "status": ["confirmed"]})
-        hits = sorted(r["monotonic"] for r in self.wire_source.rows if r.get("opcode") == "0x6f15"
-                      and r["direction"] == "server_to_client" and sent <= r["monotonic"])
-        before = [h for h in hits if h <= rec["end"]]
-        rec["damage_packets_before_return"] = len(before)
-        rec["after_first_damage_ms"] = round((rec["end"] - hits[0]) * 1000, 1) if hits else None
-        self.caused(rec, before[-1] if before else (hits[0] if hits else None),
-                    "observer: the server's last damage packet before the return (the qualifying swing is held "
-                    f"{F.RIPOSTE_HOLD_MS} ms before it confirms)")
-        rec["hold_ms"] = F.RIPOSTE_HOLD_MS
+        self.confirmation(rec, attack, receipt["id"], rat, sent)
         waits.append(rec)
 
         cursor = self.ctl_data(self.ctl_run).get("event_cursor")  # before the renewal's PUT
@@ -403,15 +436,14 @@ class CtlWaitMilestones:
         self.caused(rec, None, "local: a renewal sends nothing")
         waits.append(rec)
         rec = self.ctl_wait("lease expiry", {"event": {"kind": "attack_lease_expired"}, "after": cursor})
-        off = self.first_row(lambda r: r.get("opcode") == "0x109d" and r.get("on") == 0, sent)
-        self.caused(rec, off and off["monotonic"], "observer: OP_AutoAttack 0 from the client at expiry",
-                    consequence=True)
+        off = self.needed_row("lease expiry", lambda r: r.get("opcode") == "0x109d" and r.get("on") == 0, sent,
+                              "OP_AutoAttack 0")
+        self.caused(rec, off["monotonic"], "observer: OP_AutoAttack 0 from the client at expiry", consequence=True)
         rec["event"] = (rec["out"].get("matches") or [{}])[0].get("event")
         rec["after_renewal_ms"] = round((rec["end"] - sent) * 1000, 1)
         waits.append(rec)
         rec = self.ctl_wait("attack off state", {"state": {"pointer": "/self/attack_on", "eq": False}})
-        self.caused(rec, off and off["monotonic"], "observer: OP_AutoAttack 0 from the client at expiry",
-                    consequence=True)
+        self.caused(rec, off["monotonic"], "observer: OP_AutoAttack 0 from the client at expiry", consequence=True)
         waits.append(rec)
         stop, sent = self.submit("attack_off", None, label="command attack_off")
         rec = self.ctl_wait("attack_off", {"command": stop["id"], "terminal": True})
@@ -427,9 +459,10 @@ class CtlWaitMilestones:
             rec = self.ctl_wait(step, {"all": [{"command": posture["id"], "terminal": True},
                                                {"state": {"pointer": "/self/sitting", "eq": sitting}}]})
             rows = self.client_rows(posture["id"])
+            require(rows, f"{step}: the client trace has no packet for the command")
             offset = self.client_offset()
-            first = min(rows, key=lambda r: r["at_ms"]) if rows else None
-            cause = None if first is None else (first["at_ms"] - offset["offset_ms"]) / 1000
+            first = min(rows, key=lambda r: r["at_ms"])
+            cause = (first["at_ms"] - offset["offset_ms"]) / 1000
             self.caused(rec, cause, consequence=True, source=f"client-reported: its own {first and first.get('opcode_name')} send record "
                                     f"(clock offset ±{offset['uncertainty_ms']} ms); the observer does not decode it")
             rec["status"] = (rec["out"].get("matches") or [{}])[0].get("status")
@@ -437,7 +470,45 @@ class CtlWaitMilestones:
         ev["waits"] = [self.public(r) for r in waits]
         ev["trace_since_target"] = [l.raw for l in self.trace(self.server).gameplay(
             "targeted", "attack_armed", "melee_hit", "melee_refused", "attack_off")]
-        require(self.trace(self.server).gameplay("melee_hit"), "no server melee_hit behind the confirmation")
+
+    def confirmation(self, rec: dict, attack: dict, target_id: str, rat: int, sent: float) -> None:
+        """Time `confirmed` against the swing the receipt names, as the observer and the server saw it.
+
+        The receipt's evidence names [on, swing] in the client trace (checks.attack_confirmed and
+        confirming_rows, as kill-respawn's attack_receipt). The swing's reliable sequence must be one
+        server OP_Damage the observer captured, its damage one server melee_hit, and the wait must
+        return after that packet by at least the client's hold (less F.WAIT_HOLD_SLACK_MS).
+        """
+        port = self.api_port()
+        receipt = self.receipt(attack["id"])
+        packets = checks.attack_confirmed(receipt, rat=rat, target_command=target_id,
+                                          min_ack_to_swing_ms=F.MIN_ACK_TO_SWING_MS)
+        source = W.ApiSource(CtlApi(port, self.ctl_tokens[0]), F.CHARACTER)
+        source.refresh()
+        outbound = source.outbound("OP_AUTO_ATTACK")
+        rows = outbound + [r for r in source.raw if r.get("opcode_name") != "OP_AUTO_ATTACK"]
+        on, swing = checks.confirming_rows(packets, rows, on_command=attack["id"], player=self.player, rat=rat,
+                                           melee_types=F.MELEE_DAMAGE_TYPES, no_spell=F.NO_SPELL)
+        damage = self.needed_row("attack confirmed", lambda r: r.get("opcode") == "0x6f15"
+                                 and r["direction"] == "server_to_client" and r.get("sequence") == swing["wire_seq"],
+                                 sent, f"server OP_Damage with sequence {swing['wire_seq']}")
+        require(damage.get("damage") == swing["fields"]["damage"] and damage.get("source") == self.player
+                and damage.get("target") == rat, f"observer damage {damage.get('damage')} != the named swing's")
+        hits = [l for l in self.trace(self.server).gameplay("melee_hit")
+                if int(l.fields["damage"]) == swing["fields"]["damage"] and int(l.fields["target_entity"]) == rat]
+        require(hits, f"no server melee_hit with the named swing's damage {swing['fields']['damage']}")
+        earlier = [r for r in self.wire_source.rows if r.get("opcode") == "0x6f15" and r["direction"] ==
+                   "server_to_client" and sent <= r["monotonic"] < damage["monotonic"]]
+        rec["named_swing"] = {"trace_n": swing["n"], "wire_seq": swing["wire_seq"], "damage": swing["fields"]["damage"],
+                              "earlier_damage_packets": len(earlier),
+                              "client_hold_ms": receipt.get("updated_at_ms") - swing["at_ms"]
+                              if isinstance(receipt.get("updated_at_ms"), int) and isinstance(swing.get("at_ms"), int)
+                              else None}
+        rec["hold_ms"] = F.RIPOSTE_HOLD_MS
+        self.caused(rec, damage["monotonic"], "observer: the server OP_Damage the receipt names (held "
+                                              f"{F.RIPOSTE_HOLD_MS} ms before it confirms)")
+        if rec["after_cause_ms"] < F.RIPOSTE_HOLD_MS - F.WAIT_HOLD_SLACK_MS:
+            rec["flags"].append("before_hold")
 
     def m_wait_timeout(self, ev):
         """A plain timeout on a state leaf: on time, with the level-triggered note."""
@@ -446,22 +517,65 @@ class CtlWaitMilestones:
         out = rec["out"]
         rec["notes"] = out.get("notes")
         rec["unknown_commands"] = out.get("unknown_commands")
-        early = rec["wall_ms"] < F.WAIT_PLAIN_TIMEOUT_MS
+        # The route's own decision time (client clock) against the CLI's start mapped to that clock: the
+        # route answered no earlier than its deadline after the latest moment the wait could have begun.
+        offset = self.client_offset()
+        at = out.get("at_ms")
+        require(isinstance(at, int), f"timeout reply has no at_ms: {sorted(out)}")
+        rec["route_elapsed_ms"] = round(at - (rec["start"] * 1000 + offset["offset_ms"]), 1)
+        rec["route_elapsed_uncertainty_ms"] = offset["uncertainty_ms"]
+        rec["cli_after_route_ms"] = round(rec["end"] * 1000 + offset["offset_ms"] - at, 1)
+        early = rec["route_elapsed_ms"] + offset["uncertainty_ms"] < F.WAIT_PLAIN_TIMEOUT_MS \
+            or rec["wall_ms"] < F.WAIT_PLAIN_TIMEOUT_MS
         if early:
             rec["flags"].append("before_deadline")
         self.caused(rec, rec["start"] + F.WAIT_PLAIN_TIMEOUT_MS / 1000, "the wait's own deadline")
         notes = " ".join(n if isinstance(n, str) else json.dumps(n) for n in (out.get("notes") or []))
         ev["wait"] = self.public(rec)
-        require(not early, f"timeout returned after {rec['wall_ms']} ms, before its {F.WAIT_PLAIN_TIMEOUT_MS} ms")
+        require(not early, f"timeout decided {rec['route_elapsed_ms']} ms after the CLI started "
+                           f"(wall {rec['wall_ms']} ms), before its {F.WAIT_PLAIN_TIMEOUT_MS} ms")
         require("level" in notes.lower() or "state" in notes.lower(), f"timeout notes {out.get('notes')}")
 
+    def park_ctl(self, count: int, timeout_ms: int, label: str) -> list:
+        """Start ``count`` `ctl wait`s; on any failure the ones started are killed and kept for the scan."""
+        procs = []
+        try:
+            for i in range(count):
+                procs.append(subprocess.Popen([self.ctl_bin, "wait", "--dir", str(self.ctl_run),
+                                               json.dumps(parked_predicate(i)), "--timeout-ms", str(timeout_ms)],
+                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+        except BaseException:
+            self.reap_ctl(procs, label, kill=True)
+            raise
+        return procs
+
+    def reap_ctl(self, procs: list, label: str, *, kill: bool) -> list[tuple[int | None, dict | None]]:
+        out = []
+        for i, p in enumerate(procs):
+            if kill:
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+            try:
+                o, e = p.communicate(timeout=F.WAIT_REAP_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                o, e = p.communicate(timeout=5)
+            self.ctl_outputs.append({"call": f"{label} {i}", "rc": p.returncode, "stdout": o, "stderr": e})
+            try:
+                body = json.loads(o) if o.strip() else None
+            except ValueError:
+                body = None
+            out.append((p.returncode, body if isinstance(body, dict) else None))
+        return out
+
     def m_wait_limit(self, ev):
-        """16 concurrent `ctl wait`s parked; the 17th gets 429 `wait_limit_reached`; killing them frees slots."""
+        """16 concurrent `ctl wait`s parked; the 17th exits 4 with `wait_limit_reached`; killing the 16
+        frees all 16 slots (16 more waits then run together without a 429)."""
         port = self.api_port()
         before = self.api_connections(port)
-        procs = [subprocess.Popen([self.ctl_bin, "wait", "--dir", str(self.ctl_run),
-                                   json.dumps(parked_predicate(i)), "--timeout-ms", "60000"],
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(F.WAIT_LIMIT)]
+        procs = self.park_ctl(F.WAIT_LIMIT, 60000, "wait parked")
         try:
             parked = self.wait_quietly(lambda: True if self.api_connections(port) - before >= F.WAIT_LIMIT else None,
                                        F.WAIT_PARK_TIMEOUT)
@@ -472,28 +586,18 @@ class CtlWaitMilestones:
             rc, out = self.ctl("wait", "--dir", str(self.ctl_run), json.dumps({"state": {"pointer": "/phase",
                                                                                            "eq": "ready"}}),
                                "--timeout-ms", "1000", label="wait 17th")
-            ev["seventeenth"] = {"exit": rc, "error": out.get("error"), "status": out.get("status"),
-                                 "keys": sorted(out)}
-            require(out.get("error") == "wait_limit_reached", f"the 17th wait: {ev['seventeenth']}")
+            ev["seventeenth"] = {"exit": rc, "error": out.get("error"), "keys": sorted(out)}
+            require(rc == 4 and out.get("error") == "wait_limit_reached", f"the 17th wait: {ev['seventeenth']}")
         finally:
-            for p in procs:
-                p.kill()
-            for i, p in enumerate(procs):
-                o, e = p.communicate(timeout=5)
-                self.ctl_outputs.append({"call": f"wait parked {i} (killed)", "rc": p.returncode, "stdout": o, "stderr": e})
+            self.reap_ctl(procs, "wait parked (killed)", kill=True)
+        # All 16 slots come free: 16 more waits held together must each time out, none refused.
         killed = time.monotonic()
-        freed, tries = None, 0
-        while time.monotonic() - killed < F.WAIT_FREE_TIMEOUT:
-            tries += 1
-            rc, out = self.ctl("wait", "--dir", str(self.ctl_run), json.dumps({"state": {"pointer": "/phase",
-                                                                                           "eq": "ready"}}),
-                               "--timeout-ms", "1000", label="wait after kill", check_json=False)
-            if rc == 0 and (out or {}).get("result") == "satisfied":
-                freed = round((time.monotonic() - killed) * 1000, 1)
-                break
-            time.sleep(0.01)
-        ev["freed_after_kill_ms"], ev["tries"] = freed, tries
-        require(freed is not None, "no wait slot came free after the parked CLIs were killed")
+        again = self.park_ctl(F.WAIT_LIMIT, F.WAIT_REUSE_TIMEOUT_MS, "wait reuse")
+        results = self.reap_ctl(again, "wait reuse", kill=False)
+        ev["reuse"] = Counter(f"{rc}:{(b or {}).get('result') or (b or {}).get('error')}" for rc, b in results)
+        ev["reuse_ms"] = round((time.monotonic() - killed) * 1000, 1)
+        require(ev["reuse"] == Counter({"0:timeout": F.WAIT_LIMIT}), f"after the kill, 16 waits gave {dict(ev['reuse'])}")
+        ev["reuse"] = dict(ev["reuse"])
 
     def m_wait_cli(self, ev):
         """`ctl wait` exit codes: 0 for each route result, 2 for local usage errors, 4 for a refused predicate."""

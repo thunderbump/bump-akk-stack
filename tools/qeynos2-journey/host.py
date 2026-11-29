@@ -450,7 +450,7 @@ def command_run(args) -> int:
         "harness": harness_identity(), "fixture": fixture_identity(), "image": args.image,
         "variant": args.variant, "server_mode": F.VARIANTS[args.variant]["server_mode"],
         "census": args.census,
-        "parked_waits": parked,
+        "parked_waits": parked,  # replaced by the guest's summary when it reports one
         "evidence_mode": args.evidence, "known_traffic_control": args.evidence == "observer",
     }
     pre: dict = {}
@@ -489,8 +489,8 @@ def command_run(args) -> int:
                 **known, "revision": args.server_revision,
                 "binary_matches": result["identity"]["server"].get("sha256") == known["binary_sha256"]}
             result["server_mode"] = F.variant_server_mode(args.variant, result["server_area"])
-            if not 0 <= parked <= F.WAIT_LIMIT:
-                raise UsageError(f"--parked-waits takes 0-{F.WAIT_LIMIT}")
+            if parked not in (0, F.WAIT_LIMIT):
+                raise UsageError(f"--parked-waits takes {F.WAIT_LIMIT} (the route's limit, verified by a 429 probe)")
             pinned = result["identity"]["client"].get("validation_pin")
             if (parked or args.variant == "ctl-wait") and pinned is not None and not pinned.get("wait_route"):
                 raise UsageError(f"client {pinned['revision'][:7]} has no POST /v2/player/wait "
@@ -533,7 +533,9 @@ def command_run(args) -> int:
                             "--attack-confirmation", result["attack_confirmation"],
                             "--server-area", result.get("server_area") or "none"]
                             + (["--ctl", "/inputs/ctl/eqoxide-headless-ctl"] if getattr(args, "ctl", None) else [])
-                            + (["--parked-waits", str(args.parked_waits)] if getattr(args, "parked_waits", 0) else []))
+                            + (["--parked-waits", str(args.parked_waits)] if getattr(args, "parked_waits", 0) else [])
+                            + (["--no-wait-route"] if (result["identity"]["client"].get("validation_pin") or {"wait_route": True})
+                               .get("wait_route") is not True else []))
                         result["environment"] = {"daemon": daemon.record, "container_argv": container.argv}
                         pre["environment"] = {"name": "environment", "status": "pass",
                                               "seconds": round(time.monotonic() - at, 3)}
@@ -593,6 +595,16 @@ def command_run(args) -> int:
                 cleanup_ok = cleanup_ok and bool(guest.get("guest_processes_reaped"))
         result["cleanup"] = cleanup
         table = milestone_table(guest_rows, pre, cleanup_ok, args.variant, result.get("server_area"))
+        if guest is not None:
+            # Run-level guest checks (final leak scan, parked waits) and any guest FAIL the rows do not show.
+            reasons = [str(r)[:300] for r in (guest.get("verdict_failures") or [])][:10]
+            if guest.get("status") != "PASS" and not reasons and all(
+                    F.passing(m, args.evidence, result.get("attack_confirmation", "auto")) for m in table):
+                reasons = [f"guest status {guest.get('status')!r} with every milestone passing"]
+            if reasons:
+                table.insert(len(table) - 1, {"name": "guest_verdict", "status": "fail", "note": "; ".join(reasons)})
+            if guest.get("parked_waits"):
+                result["parked_waits"] = {"requested": parked, **guest["parked_waits"]}
         result["milestones"] = table
         failed = [m for m in table if not F.passing(m, args.evidence, result.get("attack_confirmation", "auto"))]
         first = next((m for m in failed if m["status"] == "fail"), failed[0] if failed else None)
@@ -607,6 +619,8 @@ def command_run(args) -> int:
                 result["guest_traceback"] = guest_failure.get("traceback")
             elif host_error:
                 result["failure"] = {"milestone": first["name"], "type": host_error[1], "message": host_error[2]}
+            elif first["name"] == "guest_verdict":
+                result["failure"] = {"milestone": "guest_verdict", "type": "GuestVerdict", "message": first["note"]}
             elif first["name"] == "cleanup":
                 result["failure"] = {"milestone": "cleanup", "type": "CleanupIncomplete",
                                      "message": json.dumps(cleanup, default=str)}
@@ -762,7 +776,7 @@ def parser() -> argparse.ArgumentParser:
                           "--server-revision in fixture.SERVER_REVISIONS)")
     run.add_argument("--ctl", help="eqoxide-headless-ctl for the ctl variants (staged beside the client)")
     run.add_argument("--parked-waits", type=int, default=0, metavar="N",
-                     help=f"hold N (1-{F.WAIT_LIMIT}) predicate waits on the journey's client throughout "
+                     help=f"hold N (only {F.WAIT_LIMIT}) predicate waits on the journey's client throughout "
                           "(clients with POST /v2/player/wait; not with the ctl variants)")
     run.add_argument("--census", action="store_true",
                      help="also record a passive datagram census (output/evidence/transport-census.json)")

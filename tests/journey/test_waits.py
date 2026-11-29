@@ -99,43 +99,65 @@ class FakeRoute:
 
 
 class Parker(unittest.TestCase):
-    def test_parks_probes_and_stops(self):
-        route = FakeRoute(slots=3)
-        parker = WT.WaitParker(route.port, "tok", 3)
+    def full_parker(self, route):
+        parker = WT.WaitParker(route.port, "tok", F.WAIT_LIMIT)
         parker.start()
         deadline = time.monotonic() + 5
-        while route.held < 3 and time.monotonic() < deadline:
+        while route.held < F.WAIT_LIMIT and time.monotonic() < deadline:
             time.sleep(0.01)
-        found = parker.probe("m1")
+        return parker
+
+    def test_parks_probes_and_stops(self):
+        route = FakeRoute(slots=F.WAIT_LIMIT)
+        parker = self.full_parker(route)
+        found = parker.probe("m1", True)
         self.assertEqual((found["status"], found["error"]), (429, "wait_limit_reached"))
         summary = parker.stop()
         self.assertEqual(WT.WaitParker.problems(summary), [])
-        self.assertGreaterEqual(summary["registrations"], 3)
+        self.assertGreaterEqual(summary["registrations"], F.WAIT_LIMIT)
         time.sleep(0.2)
         self.assertEqual(route.held, 0)  # closing frees every slot
+
+    def test_only_a_full_set(self):
+        with self.assertRaises(WT.CheckFailed):
+            WT.WaitParker(1, "tok", 8)
+
+    def test_a_free_slot_with_the_client_up_is_a_problem(self):
+        route = FakeRoute(slots=F.WAIT_LIMIT + 1)  # one slot the parker cannot fill
+        parker = self.full_parker(route)
+        found = parker.probe("m1", True)
+        self.assertEqual(found["status"], 200)
+        summary = parker.stop()
+        self.assertTrue(any("not every wait was parked" in p for p in WT.WaitParker.problems(summary)))
 
     def test_short_timeouts_reregister(self):
         old = F.PARKED_WAIT_TIMEOUT_MS
         F.PARKED_WAIT_TIMEOUT_MS = 50
         try:
-            route = FakeRoute(slots=2)
-            parker = WT.WaitParker(route.port, "tok", 2)
+            route = FakeRoute(slots=F.WAIT_LIMIT)
+            parker = WT.WaitParker(route.port, "tok", F.WAIT_LIMIT)
             parker.start()
             time.sleep(0.4)
+            found = parker.probe("m1", True)
             summary = parker.stop()
         finally:
             F.PARKED_WAIT_TIMEOUT_MS = old
-        self.assertGreater(summary["registrations"], 2)
+        self.assertGreater(summary["registrations"], F.WAIT_LIMIT)
         self.assertGreater(summary["results"].get("timeout", 0), 0)
         self.assertEqual(summary["unexpected"], [])
+        self.assertEqual(found["status"], 429)  # retried past a re-registration
 
     def test_problems(self):
-        base = {"unexpected": [], "probes": [{"after": "a", "status": 429, "error": "wait_limit_reached"}],
-                "threads_stopped": True}
+        up = {"after": "a", "client_up": True, "status": 429, "error": "wait_limit_reached", "ms": 1}
+        base = {"unexpected": [], "worker_errors": [], "probes": [up], "threads_stopped": True}
         self.assertEqual(WT.WaitParker.problems(base), [])
-        self.assertTrue(WT.WaitParker.problems({**base, "probes": base["probes"] + [{"after": "b", "status": 200}]}))
-        self.assertTrue(WT.WaitParker.problems({**base, "probes": [{"after": "a", "status": None}]}))
+        down = {"after": "camp", "client_up": False, "status": None, "error": "ConnectionRefusedError", "ms": 1}
+        self.assertEqual(WT.WaitParker.problems({**base, "probes": [up, down]}), [])
+        for bad in ({**up, "status": 200, "error": None}, {**up, "status": None}, {**up, "error": "other"}):
+            self.assertTrue(WT.WaitParker.problems({**base, "probes": [up, bad]}), bad)
+        self.assertTrue(WT.WaitParker.problems({**base, "probes": [down]}))
         self.assertTrue(WT.WaitParker.problems({**base, "unexpected": [{"status": 200, "result": "satisfied"}]}))
+        self.assertTrue(WT.WaitParker.problems({**base, "worker_errors": ["worker 0: ValueError"]}))
         self.assertTrue(WT.WaitParker.problems({**base, "threads_stopped": False}))
 
     def test_no_client_counts_as_down_not_partial(self):
