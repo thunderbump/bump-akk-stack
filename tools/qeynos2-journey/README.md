@@ -614,6 +614,30 @@ positive past the goal) and the time from the last moving update to the rest.
 | `jump` | A jump in place. The receipt is `applied_local` with `controller_jump` and owes no completion. Until 1 s after the landing rest (the next keepalive is 1.3 s after it), the window has at least one update above the ground z, each with vertical delta and none with zero delta, every update at the start x/y, and exactly one rest, on landing, at ground z with heading delta 0; its trace reason is `rest`. A server `stopped` on any sequence but the landing rest's is a finding. The landing rest is at the same x/y, so the server accepts it without logging (`landing_rest_logged`). |
 | `jump_stop` | A goto toward whichever end of the strip is further, a `jump`, and a `stop` as soon as the jump's receipt settles. The completion is `stopped` and names the landing rest: this command's window has an airborne update (with vertical delta) before it and no rest-shaped update. On the client clock the jump was accepted before the stop, the stop before the first airborne update was sent, and the rest more than 280 ms after the stop. The rest and server stop pass the goto checks. |
 
+Motion runs on the reviewed Stack 8107374 with client fb883ca: observer
+`20261129T165623Z-7e1fe6` and client-api `…165703Z-8b9b09`, 17/17 each.
+Observer figures:
+
+| Case | Figures |
+| --- | --- |
+| goto stopped | The server stop was first seen 48 ms after the stop. The rest went out 42 ms after it on the observer clock, 41 ms on the client clock. |
+| goto arrived | Rest 0.50 from the goal. Overshoot −0.5: the client stops on entering the tolerance. Last moving update to rest: 60 ms. |
+| goto timeout | `elapsed_ms` 100. |
+| goto z mismatch | `dz` −10. |
+| face | 180° is wire 1024, and the rat (due west) is 90°, wire 1536. |
+| jump | Updates 9 and 10 (z up to 6.32) are rejected by the rule, against 2 `outside_hunting_approach` lines. The landing rest (11) is accepted and not logged, since it is at the same x/y. Airborne 0.53 s. |
+| jump + stop | Update 12 (takeoff) was logged `moved`. Update 13 (airborne) was rejected. The landing rest 14 was logged `moved` plus one `stopped` on sequence 14. Client clock: jump at 4721 ms, stop at 4745 ms, first airborne update at 5046 ms, rest at 5272 ms. |
+
+The other five journeys also passed on 8107374:
+
+| Journey | Run |
+| --- | --- |
+| Observer, routine | `…165743Z-54bd63` |
+| Observer, kill-respawn | `…165821Z-cc7ec5` |
+| Client-api, routine | `…165921Z-7dedff` |
+| Client-api, kill-respawn | `…165959Z-217105` |
+| Login-failure | `…170058Z-eecd32` |
+
 Not reachable on this server and fixture: a 30–60 unit goto (the strip),
 `blocked` (no obstacle on the strip), `fell` and deep drops (flat ground),
 water, server corrections during a goto (the server never corrects), and death
