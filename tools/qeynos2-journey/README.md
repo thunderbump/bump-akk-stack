@@ -715,6 +715,26 @@ so it outlasts the stop. The variant then adds:
 | `approach_rat` | A goto to the rat's north side (the old approach was from the east, along the strip). The server stop is north of the rat and within the 3-D melee reach of 8 (`melee.rs`); the rat's origin is at z 9.125. From there `target`, `hit` and the whole kill-and-respawn tail (`kill`, `attack_receipt`, `death`, `no_swing_after_death`, `respawn`, then a camp with attack on) run their usual checks, in the fast-respawn mode (`fixture.variant_server_mode`). |
 | `goto_outside` | A goto to x −995, 10 past the box's west edge, then one back to −975. The server rejects at least one sample as `outside_walkable_area` and logs no stop outside the box, all per the model. An observed grounded update west of the edge, with y in range, proves the crossing. Any server stop must be inside the box. The client's completion and the server's last accepted sample are recorded as a finding (`finding`): with no server correction, the client reports `arrived` outside while the server holds the player at its last accepted sample, up to one 280 ms send inside the edge. The return goto passes the goto checks. |
 
+Acceptance on f44aee1 with client fb883ca, Stack acfd357, in the
+fast-respawn mode. The runs were `20261129T174439Z-1ac4e3` (observer) and
+`…174549Z-704ec0` (client-api), 28/28 each. Observer figures:
+
+| Case | Figures |
+| --- | --- |
+| goto 50 units | Arrived 0.996 from the goal in 1.4 s, overshoot −1.0. Last moving update to rest: 0.24 s. Client moving updates 5, server `moved` lines 6 (counting the rest's). No rejection. |
+| jump in place | `moved` z 4.125 and 6.5, then `moved` and one `stopped` on the landing rest, sequence 11. |
+| running jump | One airborne `moved` (z 6.625) between grounded ones, then the only stop, on the goto's rest. |
+| stop while airborne | The client reported off-ground at 4664 ms. The stop was accepted at 4665 (62 ms after the jump), with completion feet z 1.57. The rest went out at 5149. The server's arc z was 6.625, with one stop on the rest. |
+| goto outside | The client completed `arrived` at x −994.32 with 0 corrections. The server rejected 2 samples as `outside_walkable_area` and holds the player at x −983.75, its last accepted sample. That is a finding about the pair. |
+| rat from the north | Server stop 4.13 planar / 7.28 in 3-D from the rat. Hit for 2; killed in 5 hits (2, 2, 2, 3, 2); the attack receipt `confirmed`; the resumed hit came on the respawn. |
+| whole session | 58 updates and 47 server lines, including 3 rejections, match the rule model. |
+
+On b395aee the strip profile still passes: `…174658Z-e61484` (observer)
+and `…174738Z-9ccbfb` (client-api), 17/17. The five journeys pass on
+f44aee1 with this Stack: `…174818Z-d38817` (routine), `…174857Z-dd55fd`
+(kill-respawn), `…174956Z-8f712c` (client-api routine), `…175035Z-ddf783`
+(client-api kill-respawn) and `…175134Z-483ed0` (login-failure).
+
 A rest's wire z may differ from 3.125 by float noise of the client's
 collision floor (live 3.1249924); `GROUND_Z_NOISE` (0.01) bounds that.
 
