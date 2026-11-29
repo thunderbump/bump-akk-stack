@@ -465,6 +465,7 @@ def command_run(args) -> int:
             result["server_pin"] = None if known is None else {
                 **known, "revision": args.server_revision,
                 "binary_matches": result["identity"]["server"].get("sha256") == known["binary_sha256"]}
+            result["server_mode"] = F.variant_server_mode(args.variant, result["server_area"])
             if args.variant == "motion" and result["server_area"] is None:
                 raise UsageError("the motion variant needs the server's movement area: pass --server-area or a "
                                  "--server-revision listed in fixture.SERVER_REVISIONS")
@@ -704,7 +705,10 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--server", required=True, help="Rust server executable")
     run.add_argument("--client", required=True, help="eqoxide-headless executable")
     run.add_argument("--maps", required=True, help="directory with qeynos2.map and qeynos2.wtr")
-    run.add_argument("--server-revision", help="source revision the server was built from (recorded only)")
+    run.add_argument("--server-revision", help="source revision the server was built from: recorded, and a revision "
+                                                "in fixture.SERVER_REVISIONS selects the default --server-area and is "
+                                                "compared with the binary's hash (a mismatch is recorded; the run "
+                                                "proceeds)")
     run.add_argument("--client-revision", help="source revision the client was built from (recorded only)")
     run.add_argument("--label", help="free-form label recorded in the result")
     run.add_argument("--output-root", help="parent directory for the run directory")

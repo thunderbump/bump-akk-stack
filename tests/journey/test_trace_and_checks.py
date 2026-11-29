@@ -661,6 +661,15 @@ class ServerModel(unittest.TestCase):
         self.assertEqual(out[2], [("moved", 3, -930.0, 1194.0, 3.125)])
         self.assertEqual(out[3], [("moved", 4, -930.0, 1194.0, 5.0)])  # an airborne rest-shaped sample only moves
 
+    def test_stop_rule_differs(self):
+        moving = self.u(1, -928.0, dx=-3, anim=14)
+        creep = dict(self.u(2, -928.0, dz=0.5, anim=4))  # zero planar delta, with vertical delta and animation
+        self.assertEqual(self.sim([moving, creep], "strip")[1], [("stopped", 2, -928.0, 1194.0, 3.125)])
+        self.assertEqual(self.sim([moving, creep], "box")[1], [])  # f44aee1: still needs vd 0 and animation 0
+        turning = dict(self.u(2, -929.0), heading_delta=3)  # rest-shaped at a new position, turning
+        for area in ("strip", "box"):
+            self.assertEqual(self.sim([moving, turning], area)[1], [("moved", 2, -929.0, 1194.0, 3.125)])
+
     def test_matches_and_arc(self):
         lines = [("moved", 2, -925.0, 1194.0, 4.25), ("moved", 3, -925.0, 1194.0, 6.25),
                  ("moved", 4, -925.0, 1194.0, 4.5), ("moved", 5, -925.0, 1194.0, 3.125),
@@ -670,9 +679,15 @@ class ServerModel(unittest.TestCase):
             checks.server_matches_model([[l] for l in lines[:-1]], lines)
         out = checks.arc_on_server(lines, floor_z=3.125, max_rise=8.0, landing_sequence=5)
         self.assertEqual(out["airborne_z"], [4.25, 6.25, 4.5])
+        checks.arc_on_server([("moved", 3, -925.0, 1194.0, 6.625)] + lines[3:], floor_z=3.125, max_rise=8.0,
+                             landing_sequence=5)  # one airborne sample: the floor ends show the rise and fall
+        floor = ("moved", 3, -925.0, 1194.0, 3.125)
         for bad, seq in ((lines[:2] + [("stopped", 3, -925.0, 1194.0, 6.25)] + lines[2:], 5),
                          ([lines[1], lines[0]] + lines[2:], 5), (lines, 4), (lines[:4], 5),
-                         ([("moved", 2, -925.0, 1194.0, 4.3)] + lines[1:], 5)):
+                         ([("moved", 2, -925.0, 1194.0, 4.3)] + lines[1:], 5),
+                         ([lines[0], floor, lines[2]] + lines[3:], 5),  # air, floor, air: not one run
+                         ([lines[0], lines[1], lines[2], ("stopped", 5, -925.0, 1194.0, 3.125)], 5),  # no grounded moved
+                         ([("stopped", 5, -925.0, 1194.0, 3.125)] + lines[:4], 5)):  # the stop first
             with self.assertRaises(checks.CheckFailed, msg=bad):
                 checks.arc_on_server(bad, floor_z=3.125, max_rise=8.0, landing_sequence=seq)
 

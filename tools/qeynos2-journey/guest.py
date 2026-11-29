@@ -211,7 +211,8 @@ class Journey(motion.MotionMilestones):
         self.client_bin = args.client
         self.maps = Path(args.maps)
         self.variant = getattr(args, "variant", "routine")
-        self.server_mode = F.VARIANTS[self.variant]["server_mode"]
+        area = getattr(args, "server_area", "none")
+        self.server_mode = F.variant_server_mode(self.variant, None if area in (None, "none") else area)
         area = getattr(args, "server_area", "none")
         self.server_area = None if area in (None, "none") else area
         self.milestones = F.variant_milestones(self.variant, self.server_area)
@@ -1429,6 +1430,8 @@ def main(argv=None) -> int:
     parser.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto")
     parser.add_argument("--server-area", choices=sorted(F.SERVER_AREAS) + ["none"], default="none")
     args = parser.parse_args(argv)
+    if args.variant == "motion" and args.server_area == "none":
+        parser.error("the motion variant needs --server-area")
     os.umask(0o077)
 
     def terminate(signum, frame):

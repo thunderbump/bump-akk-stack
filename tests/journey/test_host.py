@@ -140,7 +140,10 @@ class Table(unittest.TestCase):
         self.assertIn("motion.py", host.HARNESS_FILES)
         box = [m["name"] for m in host.milestone_table(None, {}, None, "motion", "box")]
         self.assertEqual(box[box.index("jump_stop") + 1:box.index("camp")],
-                         ["goto_long", "jump_running", "approach_rat", "target", "hit", "goto_outside"])
+                         ["goto_long", "jump_running", "goto_outside", "approach_rat", "target", "hit", "kill",
+                          "attack_receipt", "death", "no_swing_after_death", "respawn"])
+        self.assertEqual(F.variant_server_mode("motion", "box"), "qeynos2-hunting-fast")
+        self.assertEqual(F.variant_server_mode("motion", "strip"), "qeynos2-hunting")
         self.assertEqual(F.SERVER_REVISIONS["b395aee6ac435a8c4e166b7add2557264125c4b1"]["area"], "strip")
 
 
@@ -333,6 +336,11 @@ class RunVerdict(unittest.TestCase):
         self.argv += ["--server-area", "strip"]
         code, result = self.run_with(guest=guest_result())
         self.assertEqual(result["server_area"], "strip")
+
+    def test_routine_passes_no_server_area(self):
+        code, result = self.run_with(guest=guest_result())
+        i = FakeContainer.last_argv.index("--server-area")
+        self.assertEqual((FakeContainer.last_argv[i + 1], result["server_area"]), ("none", None))
 
     def test_motion_needs_a_server_area(self):
         self.argv += ["--variant", "motion"]

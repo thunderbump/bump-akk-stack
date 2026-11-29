@@ -123,7 +123,8 @@ MOTION = ("observer_self_check", "server_start", "entry", "goto_stopped", "goto_
 # 30-60 units, jumps while running, approaches the rat from the north and
 # leaves the accepted area.
 MOTION_BOX = MOTION[:MOTION.index("jump_stop") + 1] + (
-    "goto_long", "jump_running", "approach_rat", "target", "hit", "goto_outside") + MOTION[MOTION.index("camp"):]
+    "goto_long", "jump_running", "goto_outside", "approach_rat", "target", "hit", "kill", "attack_receipt",
+    "death", "no_swing_after_death", "respawn") + MOTION[MOTION.index("camp"):]
 VARIANTS = {
     "routine": {"server_mode": SERVER_MODE, "milestones": GUEST},
     # A wrong password ends a launcher-contract client with exit 4 (login_failed).
@@ -138,6 +139,13 @@ def variant_milestones(variant: str, area: str | None = None) -> tuple:
     if variant == "motion" and area == "box":
         return MOTION_BOX
     return VARIANTS[variant]["milestones"]
+
+
+def variant_server_mode(variant: str, area: str | None = None) -> str:
+    """The box motion run kills the rat and waits for its respawn: the fast-respawn mode."""
+    if variant == "motion" and area == "box":
+        return "qeynos2-hunting-fast"
+    return VARIANTS[variant]["server_mode"]
 
 
 def milestones(variant: str, area: str | None = None) -> tuple:
@@ -286,3 +294,5 @@ APPROACH_RAT_GOAL = (-935.0, 1198.0)  # north of the rat: planar <= 5.29 keeps i
 OUTSIDE_GOAL_X = -995.0  # 10 units past the box's west edge
 RETURN_GOAL_X = -975.0
 MELEE_REACH = 8.0  # bump-eqemu-rust f44aee1 src/rof2/melee.rs REACH, 3-D
+MODEL_SYNC = 1.0  # wait this long for the server's lines to catch up with its rule
+JUMP_AIR_MS = 450  # under the documented 0.52 s in the air (docs "No rest update in mid-air")

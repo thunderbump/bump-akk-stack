@@ -717,31 +717,41 @@ def server_matches_model(expected: list[list[tuple]], actual: list[tuple]) -> No
                           f"({len(flat)} expected, {len(actual)} logged)")
 
 
-def arc_on_server(lines: list[tuple], *, floor_z: float, max_rise: float, landing_sequence: int | None) -> dict:
-    """A jump as the box server logs it: moved lines through the arc, z rising then falling, one landing stop.
+def arc_on_server(lines: list[tuple], *, floor_z: float, max_rise: float, landing_sequence: int) -> dict:
+    """A jump as the box server logs it: one unbroken airborne run, then grounded, then one stop.
 
-    ``lines`` are the server's lines (simulator shape) from the jump until the
-    landing rest. Airborne z is above the floor, on the 1/8 grid and at most
-    ``floor_z + max_rise``; the airborne z values rise to one peak and fall;
-    no ``stopped`` precedes the landing; exactly one ``stopped`` follows, on
-    ``landing_sequence`` (None: no stop expected in the window).
+    ``lines`` are the server's lines (simulator shape) from the command until
+    its rest. The airborne ``moved`` lines (z above the floor) form one
+    unbroken run (a jump in place logs nothing grounded before it: the pose
+    has not changed), all before the only
+    ``stopped``, which is on ``landing_sequence`` right after the grounded
+    ``moved`` on that sequence. Airborne z is on the 1/8 grid, at most
+    ``floor_z + max_rise``, and the run from the floor through the airborne
+    samples back to the floor rises to one peak and falls (the floor ends make
+    one airborne sample enough: the client sends at most every 280 ms, so a
+    0.53 s jump shows one or two).
     """
-    moved = [l for l in lines if l[0] == "moved"]
-    air = [l[4] for l in moved if l[4] > floor_z]
+    moved = [(i, l) for i, l in enumerate(lines) if l[0] == "moved"]
+    air = [i for i, l in moved if l[4] > floor_z]
     require(air, f"no airborne moved line: {lines}")
-    require(all((z * 8) == int(z * 8) and z <= floor_z + max_rise for z in air),
-            f"airborne z off the 1/8 grid or above floor + {max_rise}: {air}")
-    peak = air.index(max(air))
-    require(all(a <= b for a, b in zip(air[:peak + 1], air[1:peak + 1])) and
-            all(a >= b for a, b in zip(air[peak:], air[peak + 1:])), f"airborne z does not rise then fall: {air}")
-    stops = [l for l in lines if l[0] == "stopped"]
-    if landing_sequence is None:
-        require(not stops, f"server stopped during a running jump: {stops}")
-    else:
-        require([l[1] for l in stops] == [landing_sequence], f"server stops {stops}, expected one on {landing_sequence}")
-        first_stop = lines.index(stops[0])
-        require(all(l[4] == floor_z for l in lines[first_stop - 1:first_stop + 1]), f"landing not grounded: {lines}")
-    return {"airborne_z": air, "moved_lines": len(moved), "stops": [l[1] for l in stops]}
+    require(air == list(range(air[0], air[-1] + 1)), f"airborne lines are not one unbroken run: {lines}")
+    stops = [i for i, l in enumerate(lines) if l[0] == "stopped"]
+    require([lines[i][1] for i in stops] == [landing_sequence],
+            f"server stops {[lines[i] for i in stops]}, expected exactly one on {landing_sequence}")
+    stop = stops[0]
+    require(air[-1] < stop, f"an airborne line after the stop: {lines}")
+    before = lines[stop - 1] if stop > 0 else None
+    require(before is not None and before[0] == "moved" and before[1] == landing_sequence and before[4] == floor_z,
+            f"the stop does not follow a grounded moved line on {landing_sequence}: {lines}")
+    zs = [lines[i][4] for i in air]
+    require(all(z * 8 == int(z * 8) and z <= floor_z + max_rise for z in zs),
+            f"airborne z off the 1/8 grid or above floor + {max_rise}: {zs}")
+    path = [floor_z] + zs + [floor_z]
+    peak = path.index(max(path))
+    require(all(a <= b for a, b in zip(path[:peak], path[1:peak + 1]))
+            and all(a >= b for a, b in zip(path[peak:], path[peak + 1:])),
+            f"z from the floor through the arc does not rise to one peak and fall: {path}")
+    return {"airborne_z": zs, "airborne_samples": len(zs), "moved_lines": len(moved), "stop": landing_sequence}
 
 
 def hp_percent(hp: int, max_hp: int) -> int:
