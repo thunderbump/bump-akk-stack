@@ -160,6 +160,36 @@ class Parker(unittest.TestCase):
         self.assertTrue(WT.WaitParker.problems({**base, "worker_errors": ["worker 0: ValueError"]}))
         self.assertTrue(WT.WaitParker.problems({**base, "threads_stopped": False}))
 
+    def test_refused_with_the_process_up_is_recorded_not_failed(self):
+        up = {"after": "a", "client_up": True, "status": 429, "error": "wait_limit_reached", "ms": 1}
+        base = {"unexpected": [], "worker_errors": [], "threads_stopped": True}
+        closed = {**up, "after": "camp", "status": None, "error": "ConnectionRefusedError"}
+        wedged = {**up, "after": "camp", "status": None, "error": "timeout"}
+        self.assertEqual(WT.WaitParker.problems({**base, "probes": [up, closed]}), [])
+        self.assertTrue(WT.WaitParker.problems({**base, "probes": [up, wedged]}))
+
+    def test_a_parker_meeting_a_probe_retries(self):
+        """A 429 to a parker is contention with the probe, not a reply: it is retried, not recorded."""
+        route = FakeRoute(slots=F.WAIT_LIMIT)
+        parker = WT.WaitParker(route.port, "tok", F.WAIT_LIMIT)
+        blockers = [socket.create_connection(("127.0.0.1", route.port)) for _ in range(2)]
+        for b in blockers:  # two slots held elsewhere: two parkers get 429 until they are released
+            b.sendall(WT.wait_request(route.port, "tok", {"timeout_ms": 300, "until": {}}))
+        time.sleep(0.1)
+        parker.start()
+        deadline = time.monotonic() + 5
+        while route.held < F.WAIT_LIMIT + 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.5)  # the blockers' 300 ms waits end; the parkers take the slots back
+        found = parker.probe("m1", True)
+        summary = parker.stop()
+        for b in blockers:
+            b.close()
+        self.assertGreater(summary["contended"], 0)
+        self.assertEqual(summary["unexpected"], [])
+        self.assertEqual(found["status"], 429)
+        self.assertEqual(WT.WaitParker.problems(summary), [])
+
     def test_no_client_counts_as_down_not_partial(self):
         s = socket.socket()
         s.bind(("127.0.0.1", 0))

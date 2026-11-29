@@ -489,6 +489,8 @@ def command_run(args) -> int:
                 **known, "revision": args.server_revision,
                 "binary_matches": result["identity"]["server"].get("sha256") == known["binary_sha256"]}
             result["server_mode"] = F.variant_server_mode(args.variant, result["server_area"])
+            if args.variant == "ctl-wait" and args.evidence != "observer":
+                raise UsageError("the ctl-wait variant times its waits against the observer: observer mode only")
             if parked not in (0, F.WAIT_LIMIT):
                 raise UsageError(f"--parked-waits takes {F.WAIT_LIMIT} (the route's limit, verified by a 429 probe)")
             pinned = result["identity"]["client"].get("validation_pin")

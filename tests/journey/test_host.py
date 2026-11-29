@@ -383,6 +383,13 @@ class RunVerdict(unittest.TestCase):
         code, result = self.run_with(guest=guest_result())
         self.assertEqual(code, host.EXIT_USAGE)
 
+    def test_ctl_wait_is_observer_only(self):
+        (self.root / "ctl").write_bytes(b"ctl-bytes")
+        self.argv += ["--variant", "ctl-wait", "--ctl", str(self.root / "ctl"), "--evidence", "client-api"]
+        code, result = self.run_with(guest=guest_result())
+        self.assertEqual(code, host.EXIT_USAGE)
+        self.assertIn("observer mode only", result["failure"]["message"])
+
     def test_parked_waits_passed_to_the_guest(self):
         self.argv += ["--variant", "kill-respawn", "--parked-waits", "16"]
         code, result = self.run_with(guest=guest_result(names=F.VARIANTS["kill-respawn"]["milestones"]))

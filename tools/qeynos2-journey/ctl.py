@@ -331,6 +331,12 @@ class CtlMilestones:
     @staticmethod
     def api_connected(port: int) -> bool:
         """Whether an established connection to the client's API port exists (the CLI has connected)."""
+        return CtlMilestones.api_connections(port) > 0
+
+    @staticmethod
+    def api_connections(port: int) -> int:
+        """Established connections whose local port is the client's API port (server side)."""
+        n = 0
         for table in ("/proc/net/tcp", "/proc/net/tcp6"):
             try:
                 rows = Path(table).read_text().splitlines()[1:]
@@ -339,8 +345,8 @@ class CtlMilestones:
             for row in rows:
                 cols = row.split()
                 if int(cols[1].rsplit(":", 1)[1], 16) == port and cols[3] == "01":
-                    return True
-        return False
+                    n += 1
+        return n
 
     def wait_quietly(self, probe, timeout: float):
         deadline = time.monotonic() + timeout

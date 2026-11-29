@@ -94,9 +94,10 @@ def probe_full(port: int, token: str, timeout: float = 2.0) -> dict:
                 if not data:
                     break
                 raw += data
-    except OSError as error:
+    except OSError as error:  # refused: the API port is closed; a timeout: it is open and not answering
         return {"status": None, "error": type(error).__name__}
     status, body = parse_reply(raw)
+    body = body if isinstance(body, dict) else {}
     return {"status": status, "error": (body or {}).get("error"), "result": (body or {}).get("result")}
 
 
@@ -114,6 +115,7 @@ class WaitParker:
         self.connect_failures = 0
         self.unexpected = []  # bounded descriptions of any reply but a 200 timeout
         self.worker_errors = []
+        self.contended = 0  # a parker's re-registration refused 429 while a probe held the 17th slot
         self.threads = [threading.Thread(target=self.hold, args=(i,), daemon=True) for i in range(count)]
         self.probes = []
 
@@ -165,6 +167,13 @@ class WaitParker:
             status, body = parse_reply(raw) if raw and not overflow else (None, None)
             body = body if isinstance(body, dict) else None
             result = (body or {}).get("result")
+            if status == 429 and (body or {}).get("error") == "wait_limit_reached":
+                # A probe's 1 ms wait held the slot this parker was taking back; retry. A slot left free
+                # with the client up shows in the next probe, which fails the run.
+                with self.lock:
+                    self.contended += 1
+                self.halt.wait(F.PARKED_RETRY)
+                continue
             with self.lock:
                 self.statuses[str(status)] += 1
                 self.results[str(result)] += 1
@@ -204,7 +213,8 @@ class WaitParker:
             return {"count": self.count, "timeout_ms": F.PARKED_WAIT_TIMEOUT_MS,
                     "registrations": self.registrations, "replies": dict(self.statuses),
                     "results": dict(self.results), "connect_failures": self.connect_failures,
-                    "unexpected": self.unexpected, "worker_errors": self.worker_errors, "probes": self.probes,
+                    "unexpected": self.unexpected, "worker_errors": self.worker_errors, "contended": self.contended,
+                    "probes": self.probes,
                     "probe_ms_total": round(sum(p["ms"] for p in self.probes), 1),
                     "threads_stopped": not any(t.is_alive() for t in self.threads)}
 
@@ -215,11 +225,14 @@ class WaitParker:
             out.append(f"parked waits got replies other than a timeout: {summary['unexpected'][:3]}")
         if summary.get("worker_errors"):
             out.append(f"parker workers died: {summary['worker_errors'][:3]}")
+        # With the process up, a refused connection means its API is closed (logout): recorded, not a
+        # failure. Anything else but the 429 (a free slot, a timeout, another error) is.
         partial = [p["after"] for p in summary["probes"] if p["client_up"]
-                   and not (p["status"] == 429 and p["error"] == "wait_limit_reached")]
+                   and not (p["status"] == 429 and p["error"] == "wait_limit_reached")
+                   and not (p["status"] is None and p["error"] == "ConnectionRefusedError")]
         if partial:
             out.append(f"not every wait was parked (client up) after {partial}")
-        if not any(p["client_up"] for p in summary["probes"]):
+        if not any(p["client_up"] and p["status"] == 429 for p in summary["probes"]):
             out.append("no probe ran while the client was up")
         if not summary["threads_stopped"]:
             out.append("parker threads did not stop")
@@ -285,6 +298,14 @@ class CtlWaitMilestones:
         require(out.get("result") == want, f"wait {step}: {out.get('result')} (wanted {want}); "
                                            f"notes {out.get('notes')}, detail {out.get('detail')}")
         record["out"] = out
+        # The route's decision time (reply at_ms, client clock) mapped to the guest clock: unlike `end`,
+        # it excludes the CLI's start and exit, so a decision made before its cause can be seen.
+        if isinstance(out.get("at_ms"), int):
+            offset = self.client_offset()
+            record["route_at"] = (out["at_ms"] - offset["offset_ms"]) / 1000
+            record["route_uncertainty_ms"] = round(offset["uncertainty_ms"] + 1, 3)  # + at_ms's 1 ms grain
+            record["route_after_start_ms"] = round((record["route_at"] - start) * 1000, 1)
+            record["cli_after_route_ms"] = round((end - record["route_at"]) * 1000, 1)
         return record
 
     def first_row(self, select, after: float, timeout: float = F.WAIT_CAUSE_TIMEOUT):
@@ -319,7 +340,12 @@ class CtlWaitMilestones:
             return
         record["after_cause_ms"] = round((record["end"] - cause) * 1000, 1)
         record["cause_before_wait_start"] = cause < record["start"]
-        if record["end"] < cause:
+        record["decisive"] = cause >= record["start"]  # the wait was parked when its cause came
+        early = record["end"] < cause
+        if "route_at" in record:
+            record["route_after_cause_ms"] = round((record["route_at"] - cause) * 1000, 1)
+            early = early or record["route_after_cause_ms"] < -record["route_uncertainty_ms"]
+        if early:
             record["flags"].append("before_wire_consequence" if consequence else "before_cause")
 
     def wire_update(self, seq: int):
@@ -534,7 +560,7 @@ class CtlWaitMilestones:
         ev["wait"] = self.public(rec)
         require(not early, f"timeout decided {rec['route_elapsed_ms']} ms after the CLI started "
                            f"(wall {rec['wall_ms']} ms), before its {F.WAIT_PLAIN_TIMEOUT_MS} ms")
-        require("level" in notes.lower() or "state" in notes.lower(), f"timeout notes {out.get('notes')}")
+        require("level-triggered" in notes.lower(), f"timeout notes {out.get('notes')}")
 
     def park_ctl(self, count: int, timeout_ms: int, label: str) -> list:
         """Start ``count`` `ctl wait`s; on any failure the ones started are killed and kept for the scan."""
@@ -635,6 +661,11 @@ class CtlWaitMilestones:
                  and r["result"] == "satisfied"]
         ev["satisfied_after_cause_ms"] = {"n": len(timed), "min": min(timed, default=None),
                                           "max": max(timed, default=None)}
+        routed = [r["route_after_cause_ms"] for r in self.wait_log if r.get("route_after_cause_ms") is not None
+                  and r["result"] == "satisfied"]
+        ev["satisfied_route_after_cause_ms"] = {"n": len(routed), "min": min(routed, default=None),
+                                                "max": max(routed, default=None)}
+        ev["decisive"] = [r["step"] for r in self.wait_log if r.get("decisive")]
         rc, record = self.ctl("stop", "--dir", str(self.ctl_run), timeout=30)
         require(rc == 0 and record.get("status") == "signal_logout", f"ctl stop exited {rc}")
         ev["scan"] = self.leak_scan()
@@ -645,22 +676,8 @@ class CtlWaitMilestones:
     @staticmethod
     def public(rec: dict) -> dict:
         """A wait record for evidence: timings and outcome, not the whole state copy."""
-        out = {k: v for k, v in rec.items() if k not in ("out", "start", "end")}
+        out = {k: v for k, v in rec.items() if k not in ("out", "start", "end", "route_at")}
         reply = rec.get("out") or {}
         out["reply_keys"] = sorted(reply)
         out["matches"] = [{k: m.get(k) for k in ("path", "status", "cursor")} for m in reply.get("matches") or []]
         return out
-
-    @staticmethod
-    def api_connections(port: int) -> int:
-        n = 0
-        for table in ("/proc/net/tcp", "/proc/net/tcp6"):
-            try:
-                rows = Path(table).read_text().splitlines()[1:]
-            except OSError:
-                continue
-            for row in rows:
-                cols = row.split()
-                if int(cols[1].rsplit(":", 1)[1], 16) == port and cols[3] == "01":
-                    n += 1
-        return n

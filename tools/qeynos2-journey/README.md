@@ -61,8 +61,9 @@ This client implements the launcher contract below
 (`launcher_contract: true`) and confirms an attack-on by its first
 attributed swing (`attack_confirmation: true`, asserted by the
 kill-and-respawn `attack_receipt` milestone). The previous routine client is
-`fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9` (also both); ca15a39 (binary
-`d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc`, both) is
+`4e01bd7345576ef511e86f928a5015eeed828653` (also both, with its own pinned
+`eqoxide-headless-ctl`, no `wait_route`); fb883ca and ca15a39 (binary
+`d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc`, both) are
 historical. a297c1a (binary
 `a946b53487819d8f84c87dbec09d642850fb7e162b492f6c713ce948fc7e159c`, both) and ab56712 (binary
 `a58dcdcdec6130e36b19192b745b337fd753ae02fb98eebc5f36e57b9ef9cb6b`, a
@@ -896,16 +897,21 @@ replaces the whole string, not just the matching part.
 Client eb68b87 adds `POST /v2/player/wait` and `ctl wait` (bump-eqoxide
 docs/headless-player.md "Waiting for a predicate"). Two harness uses:
 
-**`run --variant ctl-wait --ctl /abs/eqoxide-headless-ctl`** (observer mode)
+**`run --variant ctl-wait --ctl /abs/eqoxide-headless-ctl`** (observer mode;
+the host refuses `--evidence client-api`)
 drives the journey's hand-polled steps through `ctl wait`, using the
 predicates of bump-eqoxide docs/headless-qeynos2-journey.md, in one CLI
 session. Every wait must exit 0 with the wanted result. Each is timed on the
 guest clock against the wire packet for its condition, from the observer,
 and flagged if it returned before that packet was captured or more than
 0.5 s after its own timeout. A step whose packet the observer did not see
-fails. The return is when the CLI process exited, so each figure includes
-the CLI's own start and exit; the observer dates a packet when it reads it,
-so a late read makes a return look earlier, never later. Packets the server sends are causes: a return
+fails. Two times are kept per wait: `after_cause_ms`, from the packet to the
+CLI's exit (so it includes the CLI's exit), and `route_after_cause_ms`, from
+the packet to the route's own decision (`at_ms`, mapped through `clock_ms`
+within one round trip plus 1 ms). Either one before the packet flags the
+wait. `decisive` lists the waits that were already parked when their packet
+came, the ones that can show an early decision. The observer dates a packet
+when it reads it, so a late read makes a return look earlier, never later. Packets the server sends are causes: a return
 before one fails the run. Packets the client sends because of the
 condition (its rest update, `OP_AutoAttack`) are consequences, because the
 client publishes the condition and then sends. A return before one is
@@ -932,8 +938,11 @@ state, event and unknown-command leaves that never decide. Each re-registers
 when it times out or its client goes away, so it parks again on the relog
 client. After every milestone, and when each client reaches Ready (retrying
 for up to 3 s while the waits reconnect), a 17th wait (1 ms) must get 429
-`wait_limit_reached` while the journey's client process is running. With the
-client down the probe only records. The probes run between milestones, outside
+`wait_limit_reached` while the journey's client process is running. A refused
+connection then means the client's API has closed for its logout, and is
+recorded; a timeout or any other reply fails. With the client down the probe
+only records. A parker whose re-registration meets a probe's 1 ms wait in the
+16th slot gets 429; it is counted (`contended`) and retries. The probes run between milestones, outside
 their recorded durations (`probe_ms_total`). `parked_waits` in the guest and
 host results has the registrations, the replies and the probes. The run fails
 (`guest_verdict` row) if a parked wait gets any reply but a timeout, if a
