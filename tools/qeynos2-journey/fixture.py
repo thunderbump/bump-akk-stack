@@ -153,6 +153,7 @@ MELEE_DAMAGE_TYPES = (0, 1, 4, 36)
 NO_SPELL = 0xFFFF
 MIN_ACK_TO_SWING_MS = 400
 OBSERVER_TIME_SLACK = 0.010  # observer vs client capture-time jitter, against the client's timing claim
+CLIENT_TIME_SLACK = 0.0005  # client-clock times are whole ms; absorbs float rounding only
 REARM_POLL = 0.1  # receipt sampling interval for the re-arm during the kill
 RESUME_TIMEOUT = 4.5  # re-target to resumed swing: the timer is already past due
 READY_LINE_TIMEOUT = 2.0  # EQOXIDE_READY after the state poll reports Ready

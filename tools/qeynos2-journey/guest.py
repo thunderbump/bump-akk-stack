@@ -956,7 +956,7 @@ class Journey:
         ack_ms = swing["arrived_at_ms"] - claimed
         ev["client_clock"] = checks.attack_timing(
             ack_t=ack_ms / 1000, swing_t=swing["arrived_at_ms"] / 1000, claimed_ms=claimed,
-            min_ms=F.MIN_ACK_TO_SWING_MS, slack=0.0,
+            min_ms=F.MIN_ACK_TO_SWING_MS, slack=F.CLIENT_TIME_SLACK,
             earlier_ts=[r["arrived_at_ms"] / 1000 for r in swings if r["n"] < swing["n"]])
         match = checks.swing_matches_wire(swing, self.kill_damage_rows, self.kill_hits, player=self.player,
                                           rat=self.rat, incarnation=F.RAT_INCARNATION, all_rows=self.wire_source.rows)

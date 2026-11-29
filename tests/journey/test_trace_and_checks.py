@@ -441,6 +441,16 @@ class AttackTiming(unittest.TestCase):
             with self.assertRaises(checks.CheckFailed, msg=kw):
                 self.timing(**kw)
 
+    def test_client_clock_whole_ms(self):
+        # Live 20261129T015442Z-b628bf: arrived 8029 ms, claim 3647 ms; ms / 1000 is not exact in floats.
+        ack_ms = 8029 - 3647
+        out = checks.attack_timing(ack_t=ack_ms / 1000, swing_t=8029 / 1000, earlier_ts=[4528 / 1000],
+                                   claimed_ms=3647, min_ms=400, slack=F.CLIENT_TIME_SLACK)
+        self.assertEqual(out["ack_to_swing_s"], 3.647)
+        with self.assertRaises(checks.CheckFailed):
+            checks.attack_timing(ack_t=ack_ms / 1000, swing_t=8029 / 1000, earlier_ts=[], claimed_ms=3646,
+                                 min_ms=400, slack=F.CLIENT_TIME_SLACK)
+
     def test_replayed_later_swing_refused(self):
         # Observer run 20261129T013722Z-8eaf26 rebased: ACK, then swings 0.145, 3.646, 7.149 s later.
         # A receipt naming the third swing (sequence 16) with an honest claim must fail.
