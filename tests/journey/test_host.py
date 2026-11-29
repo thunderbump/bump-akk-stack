@@ -59,15 +59,15 @@ class Inputs(unittest.TestCase):
         roles = {v["role"] for v in F.VALIDATION_CLIENTS.values()}
         self.assertEqual(roles, {"routine", "older_client_check", "previous_routine", "historical"})
         self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v["role"] == "routine"],
-                         ["fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9"])
+                         ["4e01bd7345576ef511e86f928a5015eeed828653"])
         contract = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("launcher_contract")]
-        self.assertEqual(contract, ["fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
+        self.assertEqual(contract, ["4e01bd7345576ef511e86f928a5015eeed828653", "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
                                     "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
                                     "a297c1a2491590dc31f8bfd0fb0a525c45855d4e",
                                     "ab56712f65c455990b4d05d882da733a5347e584",
                                     "1097f4689e4889c59fba7a1244d962c353406b31"])
         confirm = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("attack_confirmation")]
-        self.assertEqual(confirm, ["fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
+        self.assertEqual(confirm, ["4e01bd7345576ef511e86f928a5015eeed828653", "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
                                    "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
                                    "a297c1a2491590dc31f8bfd0fb0a525c45855d4e"])
 
@@ -342,6 +342,22 @@ class RunVerdict(unittest.TestCase):
         code, result = self.run_with(guest=guest_result())
         i = FakeContainer.last_argv.index("--server-area")
         self.assertEqual((FakeContainer.last_argv[i + 1], result["server_area"]), ("none", None))
+
+    def test_ctl_variant_stages_the_cli_beside_the_client(self):
+        (self.root / "ctl").write_bytes(b"ctl-bytes")
+        self.argv += ["--variant", "ctl", "--ctl", str(self.root / "ctl")]
+        code, result = self.run_with(guest=guest_result(names=F.VARIANTS["ctl"]["milestones"]))
+        run = next((self.root / "runs").glob("*/inputs/ctl"))
+        self.assertEqual(sorted(p.name for p in run.iterdir()), ["eqoxide-headless", "eqoxide-headless-ctl"])
+        self.assertEqual((run / "eqoxide-headless").read_bytes(), (self.root / "client").read_bytes())
+        self.assertEqual(result["identity"]["ctl"]["sha256"], host.sha256(self.root / "ctl"))
+        i = FakeContainer.last_argv.index("--ctl")
+        self.assertEqual(FakeContainer.last_argv[i + 1], "/inputs/ctl/eqoxide-headless-ctl")
+
+    def test_ctl_variant_needs_the_cli(self):
+        self.argv += ["--variant", "ctl"]
+        code, result = self.run_with(guest=guest_result())
+        self.assertEqual(code, host.EXIT_USAGE)
 
     def test_motion_needs_a_server_area(self):
         self.argv += ["--variant", "motion"]

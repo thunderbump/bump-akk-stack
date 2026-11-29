@@ -765,6 +765,13 @@ class SelfReplies(unittest.TestCase):
         self.assertEqual(out["correction_gaps_s"], [])  # sample 3 was accepted: the limit reset
 
 
+class SecretForms(unittest.TestCase):
+    def test_forms(self):
+        self.assertEqual(checks.secret_forms("abc123"), [("raw", "abc123")])
+        forms = dict(checks.secret_forms('p"a/s s'))
+        self.assertEqual(forms, {"raw": 'p"a/s s', "json_escaped": 'p\\"a/s s', "percent_encoded": "p%22a%2Fs%20s"})
+
+
 class RejectionTolerance(unittest.TestCase):
     """guest.Journey.trace: a rejection is tolerated only if first read while its reason was allowed."""
 

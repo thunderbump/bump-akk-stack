@@ -28,7 +28,7 @@ sys.path.insert(0, str(HERE))
 import fixture as F  # noqa: E402
 
 REPO = HERE.parent.parent
-HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "census.py", "wire.py", "launcher.py", "motion.py")
+HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "census.py", "wire.py", "launcher.py", "motion.py", "ctl.py")
 DEFAULT_STATE_ROOT = Path.home() / ".local/state/eqemu-rust-journey"
 DEFAULT_IMAGE = "sha256:630e294d6568c1b5f253f2967c5704b52ee3d0e5f73db0ba2ab01de77e71e873"
 RESULT_SCHEMA = "qeynos2-journey-result/v1"
@@ -307,6 +307,20 @@ def stage_inputs(args, run_dir: Path) -> dict:
         if role == "client":
             record["validation_pin"] = F.VALIDATION_CLIENTS.get(record["sha256"])
         identity[role] = record
+    if getattr(args, "ctl", None):
+        # The CLI starts its sibling eqoxide-headless: stage both together.
+        ctl = Path(args.ctl).expanduser().resolve()
+        if not ctl.is_file():
+            raise UsageError(f"--ctl {args.ctl} is not a file")
+        (inputs / "ctl").mkdir(mode=0o700)
+        for source, name in ((ctl, "eqoxide-headless-ctl"), (Path(args.client).expanduser().resolve(), "eqoxide-headless")):
+            shutil.copyfile(source, inputs / "ctl" / name)
+            (inputs / "ctl" / name).chmod(0o500)
+        identity["ctl"] = file_identity(ctl)
+        if sha256(inputs / "ctl" / "eqoxide-headless-ctl") != identity["ctl"]["sha256"]:
+            raise UsageError("--ctl changed while copying")
+    elif getattr(args, "variant", "routine") in ("ctl", "ctl-short"):
+        raise UsageError(f"the {args.variant} variant needs --ctl (eqoxide-headless-ctl)")
     maps = Path(args.maps).expanduser().resolve()
     if not maps.is_dir():
         raise UsageError(f"--maps {args.maps} is not a directory")
@@ -499,7 +513,8 @@ def command_run(args) -> int:
                             "--variant", args.variant, "--evidence", args.evidence,
                             "--launcher-contract", result["launcher_contract"],
                             "--attack-confirmation", result["attack_confirmation"],
-                            "--server-area", result.get("server_area") or "none"])
+                            "--server-area", result.get("server_area") or "none"]
+                            + (["--ctl", "/inputs/ctl/eqoxide-headless-ctl"] if getattr(args, "ctl", None) else []))
                         result["environment"] = {"daemon": daemon.record, "container_argv": container.argv}
                         pre["environment"] = {"name": "environment", "status": "pass",
                                               "seconds": round(time.monotonic() - at, 3)}
@@ -726,6 +741,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--server-area", choices=sorted(F.SERVER_AREAS),
                      help="the server's accepted movement area for the motion variant (default: from "
                           "--server-revision in fixture.SERVER_REVISIONS)")
+    run.add_argument("--ctl", help="eqoxide-headless-ctl for the ctl variants (staged beside the client)")
     run.add_argument("--census", action="store_true",
                      help="also record a passive datagram census (output/evidence/transport-census.json)")
     run.add_argument("--variant", choices=sorted(F.VARIANTS), default="routine",

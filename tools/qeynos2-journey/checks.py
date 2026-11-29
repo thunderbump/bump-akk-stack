@@ -882,5 +882,17 @@ def arc_on_server(lines: list[tuple], *, floor_z: float, max_rise: float, landin
     return {"airborne_z": zs, "airborne_samples": len(zs), "moved_lines": len(moved), "stop": landing_sequence}
 
 
+def secret_forms(value: str):
+    """A secret's raw, JSON-escaped and percent-encoded forms (each once, when it differs)."""
+    import json as _json
+    import urllib.parse as _parse
+    seen = []
+    for form, needle in (("raw", value), ("json_escaped", _json.dumps(value)[1:-1]),
+                         ("percent_encoded", _parse.quote(value, safe=""))):
+        if needle and needle not in [n for _, n in seen]:
+            seen.append((form, needle))
+    return seen
+
+
 def hp_percent(hp: int, max_hp: int) -> int:
     return hp * 100 // max_hp

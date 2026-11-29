@@ -48,16 +48,19 @@ from the move-to-rest timing variation (census record below).
 
 ### Clients
 
-Routine runs use headless EQOxide `fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9`,
-binary SHA-256 `e95528a790a680b976443b4b5be5af3411c48b9606b77df67d5118d00403c7a4`.
-It is the first client with `goto`, `face` and `jump` (the `motion` variant).
+Routine runs use headless EQOxide `4e01bd7345576ef511e86f928a5015eeed828653`,
+binary SHA-256 `453b541394cbbf8f0eefcbe19e426926cc5bbe9e73ceb829e71419745a579665`,
+with `eqoxide-headless-ctl` SHA-256
+`cd76a5efadf14f3dcda841f1cbef3d64e2473e474e3ab8f67951c5d96e43d757` (the
+`ctl` variants). fb883ca (binary `e95528a7…`) was the first client with
+`goto`, `face` and `jump` (the `motion` variant).
 This client implements the launcher contract below
 (`launcher_contract: true`) and confirms an attack-on by its first
 attributed swing (`attack_confirmation: true`, asserted by the
 kill-and-respawn `attack_receipt` milestone). The previous routine client is
-`ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38` (binary
-`d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc`, also
-both). a297c1a (binary
+`fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9` (also both); ca15a39 (binary
+`d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc`, both) is
+historical. a297c1a (binary
 `a946b53487819d8f84c87dbec09d642850fb7e162b492f6c713ce948fc7e159c`, both) and ab56712 (binary
 `a58dcdcdec6130e36b19192b745b337fd753ae02fb98eebc5f36e57b9ef9cb6b`, a
 launcher-contract client) is now historical. From Stack 6d04423, the kill-and-respawn
@@ -109,6 +112,28 @@ routine), `…170934Z-b3d806`, `…171249Z-980772` (observer kill-respawn),
 `…165743Z-54bd63`, `…171606Z-8a99b8`, `…165821Z-cc7ec5`, `…171706Z-d35ac3`,
 `…165921Z-7dedff`, `…171744Z-fb5855`, `…165959Z-217105` and
 `…170058Z-eecd32`.
+
+Census record at the 4e01bd7 pin (2026-11-29), against Rust 98fc209, with
+`run --census` from Stack 0d705ee:
+
+* **Kill-and-respawn:** identical to fb883ca in every client packet field,
+  datagram count and server line (24 reliable, 42 unreliable).
+* **Routine:** reliable packets identical (20). Unreliable 26 against 27, and
+  server packets 12 against 13: one stop sample fewer. The move's send
+  reasons were `[rest]` alone against `[moving, rest]`, the known variation.
+* No server retransmissions. All five journeys and the corrected motion
+  variant (both modes) passed on 0d705ee.
+
+Runs:
+
+| Run | 4e01bd7 | fb883ca |
+| --- | --- | --- |
+| Census, routine | `20261129T191454Z-c54261` | `…191532Z-87dbdc` |
+| Census, kill-respawn | `…191611Z-842fe1` | `…191711Z-14ba47` |
+
+Qualification runs (4e01bd7): `…190812Z-4ec048`, `…190851Z-a4eee2`,
+`…190951Z-3db76c`, `…191029Z-6e77cf`, `…191127Z-ffe3f9`, and motion
+`…191130Z-eaabbd`, `…191313Z-61e683`.
 
 Census record at the fb883ca pin (2026-11-29), against Rust b395aee, with
 `run --census` from Stack d09feeb. The candidate was run with
@@ -799,6 +824,36 @@ deep drops (flat ground), water, server corrections during a goto (the
 server never corrects), and death during a goto (nothing attacks the
 player). Not covered: a camp started mid-air (f44aee1 rejects samples as
 `camp_in_progress` until it ends); it was optional and is left out.
+
+## Control CLI variants
+
+`run --variant ctl --ctl /abs/eqoxide-headless-ctl` drives one session entirely
+through `eqoxide-headless-ctl` (bump-eqoxide 4e01bd7, docs/headless-player.md
+"Local control CLI") instead of the harness's own HTTP calls. The host stages
+the CLI beside a copy of the client named `eqoxide-headless`, which the CLI
+starts. Its run directories stay in the container's private `/tmp`: they hold
+`profile.json` with the credentials by design. The evidence keeps only
+scrubbed outputs and file listings.
+
+| Milestone | Passes when |
+| --- | --- |
+| `ctl_launch` | `launch` exits 0. Its output has `dir`, `api_port`, `session` and `zone_epoch`, equal to `ready.json` (`EQOXIDE_READY`). `ctl state` reports Ready in Qeynos2, and the server logs every entry stage. |
+| `ctl_goto` | `ctl command goto` to (−940, 1194). `ctl events` from the receipt's cursor yields `command_completed` `arrived`. `ctl state` and `ctl packets --command` hold the named rest, and the server stops once, on that sequence. The observer saw that rest. |
+| `ctl_resume` | `ctl command move_for` is started. As soon as `pending/ID.json` appears, the harness freezes the client and kills the CLI, so the PUT is interrupted in flight. Then `command --resume ID` returns the same ID and its completion `expired`. The server logs one movement episode with one stop, and the client owns one rest; the observer saw every owned update. Recorded: whether the interrupted PUT had already reached the client (its receipt accepted before the resume). |
+| `ctl_wait` | `ctl wait` exits 8 with `wait_not_available`. |
+| `ctl_camp` | `ctl command camp`, then `ctl wait-exit` exits 0 with status `camped` and the camp's `command_id`. The server logs `camp_started` and `camp_completed`. |
+| `ctl_bad_password` | `launch` with a wrong password exits 4 with status `login_failed` and the `dir`. |
+| `ctl_stop` | A second session: `launch`, then `ctl stop` exits 0 with status `signal_logout`. |
+| `ctl_files` | Every run directory (and `pending/`) is 0700 and every file 0600. |
+| `ctl_redaction` | Neither the password (main and wrong) nor the API token appears, in raw, JSON-escaped or percent-encoded form, in any CLI stdout or stderr or any file the CLI wrote, except `profile.json` and `client.stderr.log`. A hit fails, naming where and which form, never the value. |
+
+`run --variant ctl-short` starts the server with a 7-character password (an
+offline fixture value), which also forms part of the run directory's name.
+`launch` without `--allow-short-password` must exit 2 with
+`password_too_short`. With the flag it launches, and `ctl state` and
+`ctl stop` work. The milestone records every `[redacted]` and `[hidden]`
+marker in the CLI's output and files (the over-redaction), and runs the same
+leak scan.
 
 ## Result
 

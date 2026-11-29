@@ -49,11 +49,15 @@ POSE_FILE = "clientab.pose"
 # `confirmed` by its first attributed swing (bump-eqoxide PR 13); the
 # kill-respawn variant then asserts that receipt (`attack_receipt`).
 VALIDATION_CLIENTS = {
+    "453b541394cbbf8f0eefcbe19e426926cc5bbe9e73ceb829e71419745a579665": {
+        "revision": "4e01bd7345576ef511e86f928a5015eeed828653", "role": "routine", "launcher_contract": True,
+        "attack_confirmation": True,
+        "ctl_sha256": "cd76a5efadf14f3dcda841f1cbef3d64e2473e474e3ab8f67951c5d96e43d757"},
     "e95528a790a680b976443b4b5be5af3411c48b9606b77df67d5118d00403c7a4": {
-        "revision": "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9", "role": "routine", "launcher_contract": True,
+        "revision": "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9", "role": "previous_routine", "launcher_contract": True,
         "attack_confirmation": True},
     "d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc": {
-        "revision": "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38", "role": "previous_routine", "launcher_contract": True,
+        "revision": "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38", "role": "historical", "launcher_contract": True,
         "attack_confirmation": True},
     "a946b53487819d8f84c87dbec09d642850fb7e162b492f6c713ce948fc7e159c": {
         "revision": "a297c1a2491590dc31f8bfd0fb0a525c45855d4e", "role": "historical", "launcher_contract": True,
@@ -132,6 +136,11 @@ VARIANTS = {
                       "milestones": ("observer_self_check", "server_start", "login_failure")},
     "kill-respawn": {"server_mode": "qeynos2-hunting-fast", "milestones": KILL_RESPAWN},
     "motion": {"server_mode": SERVER_MODE, "milestones": MOTION},
+    # One session driven through eqoxide-headless-ctl (bump-eqoxide 4e01bd7), and a short-password launch.
+    "ctl": {"server_mode": SERVER_MODE,
+            "milestones": ("observer_self_check", "server_start", "ctl_launch", "ctl_goto", "ctl_resume", "ctl_wait",
+                           "ctl_camp", "ctl_bad_password", "ctl_stop", "ctl_files", "ctl_redaction")},
+    "ctl-short": {"server_mode": SERVER_MODE, "milestones": ("observer_self_check", "server_start", "ctl_short")},
 }
 
 
@@ -319,3 +328,14 @@ CORRECTION_SLACK = 0.02  # capture-time jitter allowed against the server's 1 s 
 # smaller than this is not detectable (the trace has no timestamps)
 RETURN_MIN_STEP = 5.0
 CORRECTION_QUIET = 0.1  # a snapshot ending on a correctable rejection must stay unchanged this long
+
+# ctl variants (bump-eqoxide 4e01bd7 eqoxide-headless-ctl)
+CTL_LAUNCH_TIMEOUT_MS = 120000
+CTL_GOTO_GOAL = (-940.0, 1194.0)
+CTL_MOVE = {"east": -1, "north": 0, "duration_ms": 200}
+CTL_EVENT_TIMEOUT = 10.0
+CTL_PENDING_TIMEOUT = 5.0
+CTL_INTERRUPT_AFTER = 0.3  # the PUT is in flight to a stopped client this long before the CLI is killed
+# ctl-short: a 7-character password, also used in the run directory's name, to show what the CLI's
+# --allow-short-password redaction removes. Only for the disposable offline container.
+CTL_SHORT_PASSWORD = "Qx7mPz2"

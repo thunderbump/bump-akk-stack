@@ -28,6 +28,7 @@ from pathlib import Path
 import checks
 import fixture as F
 import launcher as L
+import ctl as C
 import motion
 import observer as obs
 import wire as W
@@ -202,7 +203,7 @@ class LeaseKeeper(threading.Thread):
         require(not self.is_alive(), "lease keeper did not stop")
 
 
-class Journey(motion.MotionMilestones):
+class Journey(motion.MotionMilestones, C.CtlMilestones):
     def __init__(self, args):
         self.out = Path(args.output)
         self.logs = self.out / "logs"
@@ -236,6 +237,8 @@ class Journey(motion.MotionMilestones):
         self.evidence_mode = getattr(args, "evidence", "observer")
         self.launcher_contract = getattr(args, "launcher_contract", "auto")
         self.attack_confirmation = getattr(args, "attack_confirmation", "auto")
+        self.ctl_bin = getattr(args, "ctl", None)
+        self.ctl_wrong_passwords = []
         self.secrets: list[str] = []
         self.api = None
         self.facts = {}
@@ -362,6 +365,10 @@ class Journey(motion.MotionMilestones):
         return self.result
 
     def cleanup(self):
+        try:
+            self.stop_all_ctl()  # sessions the CLI supervises are not this guest's children
+        except Exception as error:
+            self.result["ctl_stop_error"] = repr(error)
         keeper = getattr(self, "lease_keeper", None)
         if keeper:
             try:
@@ -506,7 +513,7 @@ class Journey(motion.MotionMilestones):
 
     def m_server_start(self, ev):
         user = "jrny" + secrets.token_hex(8)
-        password = secrets.token_hex(24)
+        password = F.CTL_SHORT_PASSWORD if self.variant == "ctl-short" else secrets.token_hex(24)
         token = secrets.token_hex(32)
         self.secrets = [user, password, token]
         private = Path("/tmp/journey")
@@ -1435,6 +1442,7 @@ def main(argv=None) -> int:
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
     parser.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto")
     parser.add_argument("--server-area", choices=sorted(F.SERVER_AREAS) + ["none"], default="none")
+    parser.add_argument("--ctl", help="eqoxide-headless-ctl, beside a copy of the client named eqoxide-headless")
     args = parser.parse_args(argv)
     if args.variant == "motion" and args.server_area == "none":
         parser.error("the motion variant needs --server-area")
