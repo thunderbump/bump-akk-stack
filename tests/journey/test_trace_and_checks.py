@@ -507,6 +507,23 @@ class AttackTiming(unittest.TestCase):
                                   all_rows=[d, {**other, "dst_port": 6}])  # another peer's stream
 
 
+class TransactionsUnblocked(unittest.TestCase):
+    def test_clear(self):
+        self.assertEqual(checks.transactions_unblocked(
+            {"transactions_blocked_until_relog": False, "transactions_blocked_by": None})["by_present"], True)
+        self.assertFalse(checks.transactions_unblocked({"transactions_blocked_until_relog": False})["by_present"])
+
+    def test_blocked_or_malformed(self):
+        for state in ({"transactions_blocked_until_relog": True, "transactions_blocked_by": None},
+                      {"transactions_blocked_until_relog": False,
+                       "transactions_blocked_by": {"command": "buy", "reason": "not_ready"}},
+                      {"transactions_blocked_until_relog": 0, "transactions_blocked_by": None},
+                      {"transactions_blocked_until_relog": None},
+                      {"transactions_blocked_by": None}, {}):
+            with self.assertRaises(checks.CheckFailed, msg=state):
+                checks.transactions_unblocked(state)
+
+
 class Pose(unittest.TestCase):
     def test_round_trip(self):
         pose = checks.parse_pose(b"qeynos2-pose-v1 Clientab 2 -931.25 1194 3.125 1536\n")

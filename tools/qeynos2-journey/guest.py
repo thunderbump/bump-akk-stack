@@ -1221,6 +1221,7 @@ class Journey:
         checks.combat_replies_match(self.wire_source.rows, self.trace(self.server).gameplay("melee_hit"))
         if getattr(self, "confirming_damage", None):  # a conflicting late copy of the confirming swing fails
             checks.one_damage_body(self.wire_source.rows, *self.confirming_damage)
+        ev["transactions_at_session_end"] = checks.transactions_unblocked(self.api.state())
         attack_on = getattr(self, "attack_held_into_camp", False)
         if attack_on:
             # A settled renewal so the lease cannot lapse before the camp, then
@@ -1335,6 +1336,7 @@ class Journey:
         require(state["self"]["position"] == [x, y, z - F.CLIENT_FEET_OFFSET],
                 f"client feet {state['self']['position']}")
         require((self.state_dir / F.POSE_FILE).read_bytes() == self.pose_raw, "pose file changed after reload")
+        ev["transactions_at_session_end"] = checks.transactions_unblocked(self.api.state())
         # Fast logout for a disposable fixture: SIGTERM -> exit 0, signal_logout.
         # Read the session-2 trace first: it is gone once the client exits.
         try:

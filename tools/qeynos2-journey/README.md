@@ -30,15 +30,17 @@ Maps must match the pinned fixture hashes in `fixture.py` unless
 
 ### Clients
 
-Routine runs use headless EQOxide `a297c1a2491590dc31f8bfd0fb0a525c45855d4e`,
-binary SHA-256 `a946b53487819d8f84c87dbec09d642850fb7e162b492f6c713ce948fc7e159c`.
+Routine runs use headless EQOxide `ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38`,
+binary SHA-256 `d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc`.
 This client implements the launcher contract below
 (`launcher_contract: true`) and confirms an attack-on by its first
 attributed swing (`attack_confirmation: true`, asserted by the
 kill-and-respawn `attack_receipt` milestone). The previous routine client is
-`ab56712f65c455990b4d05d882da733a5347e584` (binary
+`a297c1a2491590dc31f8bfd0fb0a525c45855d4e` (binary
+`a946b53487819d8f84c87dbec09d642850fb7e162b492f6c713ce948fc7e159c`, also
+both). ab56712 (binary
 `a58dcdcdec6130e36b19192b745b337fd753ae02fb98eebc5f36e57b9ef9cb6b`, a
-launcher-contract client). From Stack 6d04423, the kill-and-respawn
+launcher-contract client) is now historical. From Stack 6d04423, the kill-and-respawn
 variant needs 74394d3 or later, because there a lease renewal while attack
 is on sends nothing and needs no target. Also run the older client
 `d034b7eafae6a0c9cbd4461da6a09a847d61ba4a` (binary
@@ -58,6 +60,46 @@ with `--census` for both the previous and the new routine client, and compare
 the `transport-census.json` files. Do not take a "no wire change" claim on
 trust. The census compares ACK, keepalive and session datagrams by count only;
 it records opcode, first payload byte and length for every client packet.
+
+Census record at the ca15a39 pin (2026-11-29), against Rust b395aee, with
+`run --census` from Stack ba3f8c3. The candidate was run with
+`--launcher-contract required --attack-confirmation required` before its
+pin. The differences found, all listed:
+
+* **Reliable packets identical** to a297c1a in both journeys (20 and 24).
+* **Routine:** the client wire is identical, 26 unreliable in both. Both
+  clients sent the move's update as `[rest]` alone. The server's stop
+  position still differs: X −931.875 for ca15a39 against −931.25 for
+  a297c1a (both one sample, sequence 0). With identical send reasons, the
+  move-to-rest reasons alone do not explain this one.
+* **Kill-and-respawn:** 42 unreliable against 43. The server got 25
+  reliable packets against 26, and the client sent 33 ACKs against 34. The
+  reasons were `[rest]` alone against `[moving, rest]`, the known one-sample
+  variation.
+* There are no server retransmissions.
+* **Admission:** every command in every run was admitted (202) by both
+  clients. That covers the move, stop, targets, attacks, renewals, the
+  dead-ID probe and the camp. No command's admission changed. The journey
+  never relied on a 409: the lease keeper's lock only serializes commands.
+* `transactions_blocked_until_relog` was false at both session ends.
+  `transactions_blocked_by` was present and null with ca15a39.
+
+Runs:
+
+| Run | ca15a39 | a297c1a |
+| --- | --- | --- |
+| Census, routine | `20261129T045056Z-cdd147` | `…045134Z-087faa` |
+| Census, kill-respawn | `…045213Z-78ce14` | `…045312Z-b5c46f` |
+
+Qualification on merged ba3f8c3:
+
+| Journey | Run |
+| --- | --- |
+| Observer, routine | `20261129T044733Z-2e143c` |
+| Observer, kill-respawn | `…044811Z-1f3562` |
+| Client-api, routine | `…044910Z-d1858e` |
+| Client-api, kill-respawn | `…044948Z-db4a47` |
+| Login-failure | `…045048Z-436935` |
 
 Census record at the a297c1a pin (2026-11-29), against Rust b395aee, with
 `run --census` from Stack def99c0. The candidate was run with
@@ -272,6 +314,7 @@ checkpointed in `progress.json` fails instead.
 | `stop` | After `stop`, the server reports exactly one `stopped`, within 8 s. All samples move strictly west on unchanged Y/Z, with sequences moving forward, and the stop equals the **final** accepted sample. Each sample has one ACKed `0x7dfc` reply with the same position. A rest sample at a new position (server PR 14) logs `moved` then `stopped` with one sequence and one reply, and counts as one sample.  As an observation only, `stop.evidence.move_to_rest_reasons` records `{sequence, reason}` for each outbound update tagged with the move command (bump-eqoxide PR 8). The reasons are `[moving, rest]` or `[rest]` alone. An update the client leaves untagged is not listed. |
 | `target` | The rat is selected from the roster by name. The server's `targeted` line matches its entity, incarnation, spawn and NPC type. The `0x58e2` reply is ACKed, and the client log shows the target applied. |
 | `hit` | Exactly one attributed `melee_hit` occurs with 1–3 damage from 11 HP, followed by `attack_off`. The `0x6f15` and `0x37b1` replies match the trace and are ACKed. The client logs the hit. |
+| (session end) | At the start of `camp` and before `relog`'s SIGTERM, the state must report `transactions_blocked_until_relog: false`. When the state has `transactions_blocked_by` (ca15a39 and later), it must be `null`; its absence is recorded (`by_present`), so older clients still run. Nothing in the journey sends an inventory-changing request. The check is recorded as `transactions_at_session_end` in both milestones' evidence. |
 | `camp` | The client exits 0 on its own within 60 s. The server logs `camp_started`, `camp_completed` and one `save outcome=ok`. The save line, the pose file and the stop pose agree. With a launcher-contract client, `EQOXIDE_EXIT` must be the last stdout line, with status `camped`, `command_id` `journey-camp-1`, and exit code 0. |
 | `restart` | `server1` stops on TERM. A new process on the same state directory reports `load outcome=ok` with the saved pose. |
 | `relog` | A fresh client reaches Ready. All entry stages pass again. The ACKed self spawn has the saved pose and heading. The client reports its feet at Z − 3.125. The pose file is unchanged. The journey then sends SIGTERM. With a launcher-contract client this must exit 0 with `EQOXIDE_EXIT` status `signal_logout`. |
