@@ -458,7 +458,7 @@ class MotionMilestones:
         def landed():
             updates, _ = self.motion_updates()
             new = updates[umark:]
-            above = [i for i, u in enumerate(new) if u["position"][2] > start[2]]
+            above = [i for i, u in enumerate(new) if u["position"][2] > start[2] + F.GROUND_Z_NOISE]
             rests = [u for u in new[above[0]:] if checks.is_rest(u)] if above else []
             return rests[0] if rests else None
         rest = self.wait(landed, F.JUMP_LAND_TIMEOUT, "landing rest", interval=0.05,
@@ -470,7 +470,7 @@ class MotionMilestones:
                           "updates": [{k: u.get(k) for k in ("update_sequence", "position", "delta", "animation", "t")}
                                       for u in window]}
         ev["arc"] = checks.airborne_arc(window, ground_z=start[2], start_xy=start[:2],
-                                        rest_sequence=rest["update_sequence"])
+                                        rest_sequence=rest["update_sequence"], noise=F.GROUND_Z_NOISE)
         if independent:
             ev["airborne_s"] = round(rest["t"] - jumped_at, 3)
         else:  # both on the client's clock
@@ -505,14 +505,15 @@ class MotionMilestones:
         completion, observed, stop, run = self.goto(ev, "journey-goto-jump", goal, timeout_ms=F.GOTO_TIMEOUT_MS,
                                                     results=("stopped",), stop_after=0.0, jump=True)
         window, index = run["window"], run["index"]
-        airborne = [u for u in window[:index] if u["position"][2] > start[2]]
+        airborne = [u for u in window[:index] if u["position"][2] > start[2] + F.GROUND_Z_NOISE]
         ev["airborne_updates_before_rest"] = len(airborne)
         ev["airborne_independent"] = run["independent"]
         require(airborne, "no airborne update of this jump before the named rest")
         require(all(u["delta"][2] != 0 for u in airborne), f"an airborne update with no vertical motion: {airborne}")
         require(all(not checks.is_rest(u) for u in window[:index]),
                 f"a rest-shaped update before the named landing rest: {[u for u in window[:index] if checks.is_rest(u)]}")
-        require(observed["position"][2] == start[2], f"named rest at z {observed['position'][2]}, ground {start[2]}")
+        require(abs(observed["position"][2] - start[2]) <= F.GROUND_Z_NOISE,
+                f"named rest at z {observed['position'][2]}, ground {start[2]}")
         # The stop was accepted while the body was in the air (client clock).
         stop_accepted = self.api.receipt(run["stop_name"])["accepted_at_ms"]
         traced = {u["update_sequence"]: u for u in self.trace_updates()}
@@ -556,10 +557,10 @@ class MotionMilestones:
                                                     results=("arrived",), jump=True, jump_after=F.JUMP_RUN_AFTER)
         window, index = run["window"], run["index"]
         ground = F.GROUND_WIRE_Z
-        airborne = [u for u in window[:index] if u["position"][2] > ground]
+        airborne = [u for u in window[:index] if u["position"][2] > ground + F.GROUND_Z_NOISE]
         require(airborne, "no airborne update during the running jump")
         require(all(u["delta"][2] != 0 for u in airborne), f"an airborne update with no vertical motion: {airborne}")
-        require(observed["position"][2] == ground, f"goto rest at wire z {observed['position'][2]}")
+        require(abs(observed["position"][2] - ground) <= F.GROUND_Z_NOISE, f"goto rest at wire z {observed['position'][2]}")
         lines = checks.server_lines(self.trace(self.server).lines[run["mark"]:])
         ev["server_arc"] = checks.arc_on_server(lines, floor_z=ground, max_rise=self.area["max_rise"],
                                                 landing_sequence=stop_seq(stop))

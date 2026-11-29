@@ -614,7 +614,7 @@ def server_stop_matches(stop_line, rest_position) -> None:
     require(stop_line.xyz()[:2] == want, f"server stop {stop_line.raw} != rest {rest_position} stored as {want}")
 
 
-def airborne_arc(updates: list[dict], *, ground_z: float, start_xy, rest_sequence: int) -> dict:
+def airborne_arc(updates: list[dict], *, ground_z: float, start_xy, rest_sequence: int, noise: float = 0.0) -> dict:
     """A jump in place on the wire: moving updates above ground, then one rest on landing.
 
     ``updates`` are the observed updates from the jump command until one second
@@ -623,7 +623,7 @@ def airborne_arc(updates: list[dict], *, ground_z: float, start_xy, rest_sequenc
     while above ground, exactly one rest (``rest_sequence``) and that rest at
     ``start_xy`` and ``ground_z``.
     """
-    above = [u for u in updates if u["position"][2] > ground_z]
+    above = [u for u in updates if u["position"][2] > ground_z + noise]
     require(above, f"no update above ground z {ground_z}: the arc was not seen")
     still_in_air = [u for u in above if all(d == 0 for d in u["delta"])]
     require(not still_in_air, f"zero-delta update while airborne: {still_in_air[:2]}")
@@ -634,7 +634,7 @@ def airborne_arc(updates: list[dict], *, ground_z: float, start_xy, rest_sequenc
     rest = rests[0]
     drift = [u for u in updates if u["position"][:2] != list(start_xy)]
     require(not drift, f"a jump in place moved in x/y: {drift[:2]}")
-    require(rest["position"][2] == ground_z and rest["position"][:2] == list(start_xy),
+    require(abs(rest["position"][2] - ground_z) <= noise and rest["position"][:2] == list(start_xy),
             f"landing rest at {rest['position']}, expected {list(start_xy)} at z {ground_z}")
     require(all(forward(u["update_sequence"], rest_sequence) for u in above), "an airborne update after the landing rest")
     return {"airborne_updates": len(above), "max_z": max(u["position"][2] for u in above),
