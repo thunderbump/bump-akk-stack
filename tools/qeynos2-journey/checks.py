@@ -341,12 +341,7 @@ def swing_matches_wire(swing: dict, damage_rows: list[dict], hits, *, player: in
     f = swing["fields"]
     found = [i for i, d in enumerate(damage_rows) if d["sequence"] == swing["wire_seq"]]
     if found and all_rows is not None:
-        peer = damage_rows[found[0]].get("dst_port")
-        copies = [r for r in all_rows if r.get("direction") == "server_to_client" and r.get("opcode") == "0x6f15"
-                  and r.get("sequence") == swing["wire_seq"] and r.get("dst_port") == peer]
-        bodies = {(tuple(r.get(k) for k in DAMAGE_BODY), r.get("payload_hex")) for r in copies}
-        require(len(bodies) == 1, f"{len(copies)} copies of OP_Damage sequence {swing['wire_seq']} with "
-                                  f"{len(bodies)} different bodies")
+        one_damage_body(all_rows, swing["wire_seq"], damage_rows[found[0]].get("dst_port"))
     require(len(found) == 1, f"{len(found)} wire OP_Damage replies with the evidence swing's sequence "
                              f"{swing['wire_seq']}")
     i = found[0]
@@ -359,6 +354,47 @@ def swing_matches_wire(swing: dict, damage_rows: list[dict], hits, *, player: in
             and int(hit.fields["incarnation"]) == incarnation and int(hit.fields["damage"]) == f["damage"],
             f"server line {hit.raw} does not match the evidence swing {f}")
     return {"index": i, "wire": d, "server": hit.raw}
+
+
+def one_damage_body(rows: list[dict], sequence: int, peer) -> None:
+    """Every captured copy of one OP_Damage sequence to ``peer`` carries the same body."""
+    copies = [r for r in rows if r.get("direction") == "server_to_client" and r.get("opcode") == "0x6f15"
+              and r.get("sequence") == sequence and r.get("dst_port") == peer]
+    bodies = {(tuple(r.get(k) for k in DAMAGE_BODY), r.get("payload_hex")) for r in copies}
+    require(len(bodies) == 1, f"{len(copies)} copies of OP_Damage sequence {sequence} with "
+                              f"{len(bodies)} different bodies")
+
+
+def observer_on_ack(rows: list[dict], sequence: int) -> dict | None:
+    """The observer's first copy of the client's OP_AutoAttack 1 ``sequence`` and the server ACK covering it.
+
+    The ACK is the first server-to-client session ACK to that client port,
+    captured at or after the on's first copy, whose wrap-aware value covers
+    ``sequence``. Returns None when the on was not seen; ``ack`` is None when
+    no covering ACK was seen.
+    """
+    sent = [r for r in rows if r.get("opcode") == "0x109d" and r.get("direction") == "client_to_server"
+            and r.get("on") == 1 and r.get("sequence") == sequence]
+    if not sent:
+        return None
+    first = sent[0]
+    acks = [r for r in rows if r.get("direction") == "server_to_client" and "ACK" in r
+            and r.get("dst_port") == first["src_port"] and r["monotonic"] >= first["monotonic"]
+            and ((r["ACK"] - sequence) & 0xFFFF) < 0x8000]
+    return {"on": first, "copies": len(sent), "ack": acks[0] if acks else None}
+
+
+def implied_ack_ms(*, on_at: int, swing_at: int, claimed_ms: int, max_send_to_ack_ms: int) -> int:
+    """Client clock: the ACK time the claim implies, which must follow the on's send by at most the bound.
+
+    With no independent ACK time (client-api mode), this bound stops a false
+    claim from moving the implied ACK past an earlier qualifying swing.
+    """
+    ack = swing_at - claimed_ms
+    require(0 <= ack - on_at <= max_send_to_ack_ms,
+            f"client trace: on sent {on_at} ms, swing {swing_at} ms, claim {claimed_ms} ms implies the ACK "
+            f"{ack - on_at} ms after the send (allowed 0..{max_send_to_ack_ms})")
+    return ack
 
 
 def rearm_states(states: list[str]) -> None:
@@ -376,27 +412,35 @@ def rearm_states(states: list[str]) -> None:
 
 
 def attack_timing(*, ack_t: float, swing_t: float, earlier_ts: list[float], claimed_ms: int, min_ms: int,
-                  slack: float) -> dict:
+                  slack: float, max_understate: float) -> dict:
     """The confirming swing's timing in one clock, against the client's claim.
 
     ``ack_t`` is when the cumulative ACK of the on arrived, ``swing_t`` when
     the swing arrived, and ``earlier_ts`` when every earlier swing from the
     player on the rat after the on arrived (all in seconds, one clock).
-    Requires the swing at least ``min_ms`` after the ACK and within
-    ``slack`` of ``claimed_ms``, and every earlier swing less than
-    ``min_ms`` after the ACK. In this fixture nothing else disqualifies a
+    Requires the swing at least ``min_ms`` (less ``slack``) after the ACK,
+    a claim no larger than the measured gap (plus ``slack``) and no more than
+    ``max_understate`` below it, and every earlier swing less than
+    ``min_ms`` (plus ``slack``) after the ACK. The bound is one-sided
+    because the client stamps the ACK when it processes it, so its claim
+    can only understate the gap (bump-eqoxide a297c1a transport.rs
+    ``mark_rows_acked``). In this fixture nothing else disqualifies a
     swing (no ripostes, no casts, and no inbound gaps, asserted by
     ``loss_since_on``), so an earlier swing past the bound means the client
     skipped the first qualifying swing.
     """
     gap = swing_t - ack_t
     require(gap >= min_ms / 1000 - slack, f"swing {gap * 1000:.1f} ms after the on's ACK, under {min_ms} ms")
-    require(abs(gap - claimed_ms / 1000) <= slack,
-            f"swing {gap * 1000:.1f} ms after the on's ACK; the client claims {claimed_ms} ms")
+    require(claimed_ms / 1000 <= gap + slack,
+            f"swing {gap * 1000:.1f} ms after the on's ACK; the client claims more, {claimed_ms} ms")
+    require(gap - claimed_ms / 1000 <= max_understate,
+            f"swing {gap * 1000:.1f} ms after the on's ACK; the client claims {claimed_ms} ms, "
+            f"more than {max_understate * 1000:.0f} ms less")
     after = [round(t - ack_t, 4) for t in earlier_ts]
     early = [a for a in after if a >= min_ms / 1000 + slack]
     require(not early, f"earlier swings {early} s after the on's ACK already qualified; the client confirmed a later one")
-    return {"ack_to_swing_s": round(gap, 4), "earlier_swings_after_ack_s": after}
+    return {"ack_to_swing_s": round(gap, 4), "claim_understated_s": round(gap - claimed_ms / 1000, 4),
+            "earlier_swings_after_ack_s": after}
 
 
 def hp_percent(hp: int, max_hp: int) -> int:

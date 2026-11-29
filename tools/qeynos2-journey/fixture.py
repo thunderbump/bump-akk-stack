@@ -154,6 +154,15 @@ NO_SPELL = 0xFFFF
 MIN_ACK_TO_SWING_MS = 400
 OBSERVER_TIME_SLACK = 0.010  # observer vs client capture-time jitter, against the client's timing claim
 CLIENT_TIME_SLACK = 0.0005  # client-clock times are whole ms; absorbs float rounding only
+# The client stamps the ACK when it processes it, so it may understate the
+# ACK-to-swing gap by its processing delay (live: about 5 ms); a bound, not a
+# native figure. In client-api mode there is no independent ACK time: the
+# implied ACK (swing arrival minus the claim) must fall within this of the
+# on's send (live: about 11 ms on loopback), or a false claim could hide a
+# skipped swing. A fixture assumption, recorded in the evidence.
+MAX_CLAIM_UNDERSTATE = 0.250
+MAX_SEND_TO_ACK_MS = 250
+RIPOSTE_HOLD_MS = 250  # a qualifying swing is held this long before it confirms (a297c1a docs)
 REARM_POLL = 0.1  # receipt sampling interval for the re-arm during the kill
 RESUME_TIMEOUT = 4.5  # re-target to resumed swing: the timer is already past due
 READY_LINE_TIMEOUT = 2.0  # EQOXIDE_READY after the state poll reports Ready

@@ -423,7 +423,7 @@ class AttackConfirmation(unittest.TestCase):
 class AttackTiming(unittest.TestCase):
     def timing(self, **kw):
         args = {"ack_t": 10.0, "swing_t": 13.646, "earlier_ts": [10.145], "claimed_ms": 3646, "min_ms": 400,
-                "slack": 0.010}
+                "slack": 0.010, "max_understate": 0.250}
         args.update(kw)
         return checks.attack_timing(**args)
 
@@ -432,11 +432,14 @@ class AttackTiming(unittest.TestCase):
         self.assertEqual(out["ack_to_swing_s"], 3.646)
         self.assertEqual(out["earlier_swings_after_ack_s"], [0.145])
         self.timing(earlier_ts=[], swing_t=10.4, claimed_ms=400)
+        # The client stamps the ACK late, so it may understate (live: about 5 ms); one-sided bound.
+        self.assertEqual(self.timing(claimed_ms=3600)["claim_understated_s"], 0.046)
 
     def test_refused(self):
         for kw in ({"swing_t": 10.389, "claimed_ms": 400},  # under 400 ms after the ACK
                    {"claimed_ms": 400},  # the claim disagrees with the observer by 3.2 s
-                   {"claimed_ms": 3660},  # 14 ms off
+                   {"claimed_ms": 3660},  # claims 14 ms more than observed
+                   {"claimed_ms": 3390},  # understates by 256 ms
                    {"earlier_ts": [10.145, 10.5]}):  # an earlier swing had already qualified
             with self.assertRaises(checks.CheckFailed, msg=kw):
                 self.timing(**kw)
@@ -445,11 +448,36 @@ class AttackTiming(unittest.TestCase):
         # Live 20261129T015442Z-b628bf: arrived 8029 ms, claim 3647 ms; ms / 1000 is not exact in floats.
         ack_ms = 8029 - 3647
         out = checks.attack_timing(ack_t=ack_ms / 1000, swing_t=8029 / 1000, earlier_ts=[4528 / 1000],
-                                   claimed_ms=3647, min_ms=400, slack=F.CLIENT_TIME_SLACK)
+                                   claimed_ms=3647, min_ms=400, slack=F.CLIENT_TIME_SLACK,
+                                   max_understate=F.CLIENT_TIME_SLACK)
         self.assertEqual(out["ack_to_swing_s"], 3.647)
         with self.assertRaises(checks.CheckFailed):
             checks.attack_timing(ack_t=ack_ms / 1000, swing_t=8029 / 1000, earlier_ts=[], claimed_ms=3646,
-                                 min_ms=400, slack=F.CLIENT_TIME_SLACK)
+                                 min_ms=400, slack=F.CLIENT_TIME_SLACK, max_understate=F.CLIENT_TIME_SLACK)
+
+    def test_client_api_false_claim_refused(self):
+        # Client-api run 20261129T015720Z-ab030f: on sent 4382 ms; swings at 4537 (seq 13), 8036 (seq 15,
+        # confirmed with 3644 ms) and 11539 (seq 17). A receipt naming seq 17 with ack_to_swing_ms 400
+        # implies an ACK 6757 ms after the send, which hides the earlier qualifying swing; refused.
+        with self.assertRaises(checks.CheckFailed):
+            checks.implied_ack_ms(on_at=4382, swing_at=11539, claimed_ms=400, max_send_to_ack_ms=F.MAX_SEND_TO_ACK_MS)
+        self.assertEqual(checks.implied_ack_ms(on_at=4382, swing_at=8036, claimed_ms=3644,
+                                               max_send_to_ack_ms=F.MAX_SEND_TO_ACK_MS), 4392)
+        with self.assertRaises(checks.CheckFailed):  # an ACK before the send
+            checks.implied_ack_ms(on_at=4382, swing_at=8036, claimed_ms=3700, max_send_to_ack_ms=250)
+
+    def test_observer_on_ack(self):
+        on = {"direction": "client_to_server", "opcode": "0x109d", "on": 1, "sequence": 0xFFFF, "src_port": 7,
+              "monotonic": 5.0}
+        early = {"direction": "server_to_client", "ACK": 0xFFFF, "dst_port": 7, "monotonic": 4.9}
+        other_port = {"direction": "server_to_client", "ACK": 0xFFFF, "dst_port": 8, "monotonic": 5.001}
+        behind = {"direction": "server_to_client", "ACK": 0xFFFE, "dst_port": 7, "monotonic": 5.001}
+        wrapped = {"direction": "server_to_client", "ACK": 1, "dst_port": 7, "monotonic": 5.002}
+        resend = dict(on, monotonic=5.5)
+        out = checks.observer_on_ack([early, on, other_port, behind, resend, wrapped], 0xFFFF)
+        self.assertEqual((out["ack"], out["copies"], out["on"]), (wrapped, 2, on))
+        self.assertIsNone(checks.observer_on_ack([early, wrapped], 0xFFFF))
+        self.assertIsNone(checks.observer_on_ack([on, early, behind], 0xFFFF)["ack"])
 
     def test_replayed_later_swing_refused(self):
         # Observer run 20261129T013722Z-8eaf26 rebased: ACK, then swings 0.145, 3.646, 7.149 s later.
