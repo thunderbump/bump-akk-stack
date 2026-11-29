@@ -141,7 +141,11 @@ VARIANTS = {
             "milestones": ("observer_self_check", "server_start", "ctl_launch", "ctl_goto", "ctl_resume", "ctl_wait",
                            "ctl_camp", "ctl_bad_password", "ctl_stop", "ctl_files", "ctl_redaction")},
     "ctl-short": {"server_mode": SERVER_MODE, "milestones": ("observer_self_check", "server_start", "ctl_short")},
+    "ctl-wait": {"server_mode": SERVER_MODE,
+                 "milestones": ("observer_self_check", "server_start", "wait_launch", "wait_motion", "wait_combat",
+                                "wait_timeout", "wait_limit", "wait_cli", "wait_report")},
 }
+CTL_VARIANTS = ("ctl", "ctl-short", "ctl-wait")
 
 
 def variant_milestones(variant: str, area: str | None = None) -> tuple:
@@ -343,3 +347,22 @@ CTL_TRAVEL_SLACK = 1.0
 CTL_STATE_SETTLE = 2.0  # wait this long for a state snapshot that shows the goto at rest
 CTL_SUPERVISOR_EXIT = 1.0  # after the stops, let supervisors finish their records before the /proc sweep
 CTL_EVENT_DRAIN = 1.0
+
+# ctl-wait variant and parked waits (bump-eqoxide eb68b87, POST /v2/player/wait)
+WAIT_LIMIT = 16  # concurrent waits; the 17th gets 429 wait_limit_reached
+WAIT_DEADLINE_SLACK = 0.5  # a CLI return later than its timeout by more than this is flagged
+WAIT_CAUSE_TIMEOUT = 1.0  # how long to look for a wait's cause in the observer's rows
+WAIT_FAR_GOAL = (-980.0, 1194.0)  # inside the box, out of reach in WAIT_FAR_TIMEOUT_MS
+WAIT_FAR_TIMEOUT_MS = 300
+WAIT_PROMPT_MS = 2000  # the impossible wait (30 s timeout) must return well inside this
+WAIT_LEG2 = (-940.0, 1198.0)
+WAIT_MOVE = {"east": 1, "north": 0, "duration_ms": 100}  # about 3.5 units east, toward the rat's north side
+WAIT_FACE_HEADING = 90.0
+WAIT_RENEWAL_LEASE_MS = 500
+WAIT_PLAIN_TIMEOUT_MS = 500
+WAIT_PARK_TIMEOUT = 10.0
+WAIT_PARK_SETTLE = 0.3  # after the 16th connection, let its body be read and registered
+WAIT_FREE_TIMEOUT = 2.0
+PARKED_WAIT_TIMEOUT_MS = 120000  # the route's maximum; a parker re-registers at once
+PARKED_RETRY = 0.1
+PARKED_PROBE_TRIES = 5

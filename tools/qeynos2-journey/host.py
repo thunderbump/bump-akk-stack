@@ -28,7 +28,7 @@ sys.path.insert(0, str(HERE))
 import fixture as F  # noqa: E402
 
 REPO = HERE.parent.parent
-HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "census.py", "wire.py", "launcher.py", "motion.py", "ctl.py")
+HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "census.py", "wire.py", "launcher.py", "motion.py", "ctl.py", "waits.py")
 DEFAULT_STATE_ROOT = Path.home() / ".local/state/eqemu-rust-journey"
 DEFAULT_IMAGE = "sha256:630e294d6568c1b5f253f2967c5704b52ee3d0e5f73db0ba2ab01de77e71e873"
 RESULT_SCHEMA = "qeynos2-journey-result/v1"
@@ -326,7 +326,7 @@ def stage_inputs(args, run_dir: Path) -> dict:
         identity["ctl"]["matches_client_pin"] = None if pinned is None else pinned == identity["ctl"]["sha256"]
         if identity["ctl"]["matches_client_pin"] is False:
             raise UsageError("--ctl is not the eqoxide-headless-ctl pinned with this client")
-    elif getattr(args, "variant", "routine") in ("ctl", "ctl-short"):
+    elif getattr(args, "variant", "routine") in F.CTL_VARIANTS:
         raise UsageError(f"the {args.variant} variant needs --ctl (eqoxide-headless-ctl)")
     maps = Path(args.maps).expanduser().resolve()
     if not maps.is_dir():
@@ -438,6 +438,7 @@ def signals_deferred():
 def command_run(args) -> int:
     if args.census and args.evidence == "client-api":
         raise UsageError("--census opens a raw-socket capture; it cannot be combined with --evidence client-api")
+    parked = getattr(args, "parked_waits", 0) or 0
     state_root = Path(args.state_root).expanduser().resolve()
     run_id = stamp() + "-" + secrets.token_hex(3)
     output_root = outside_repo(Path(args.output_root) if args.output_root else state_root / "runs")
@@ -449,6 +450,7 @@ def command_run(args) -> int:
         "harness": harness_identity(), "fixture": fixture_identity(), "image": args.image,
         "variant": args.variant, "server_mode": F.VARIANTS[args.variant]["server_mode"],
         "census": args.census,
+        "parked_waits": parked,
         "evidence_mode": args.evidence, "known_traffic_control": args.evidence == "observer",
     }
     pre: dict = {}
@@ -487,6 +489,11 @@ def command_run(args) -> int:
                 **known, "revision": args.server_revision,
                 "binary_matches": result["identity"]["server"].get("sha256") == known["binary_sha256"]}
             result["server_mode"] = F.variant_server_mode(args.variant, result["server_area"])
+            if not 0 <= parked <= F.WAIT_LIMIT:
+                raise UsageError(f"--parked-waits takes 0-{F.WAIT_LIMIT}")
+            if parked and args.variant in F.CTL_VARIANTS + ("login-failure",):
+                raise UsageError(f"--parked-waits needs the journey's own client; the {args.variant} variant has "
+                                 "none to hold")
             if args.variant == "motion" and result["server_area"] is None:
                 raise UsageError("the motion variant needs the server's movement area: pass --server-area or a "
                                  "--server-revision listed in fixture.SERVER_REVISIONS")
@@ -521,7 +528,8 @@ def command_run(args) -> int:
                             "--launcher-contract", result["launcher_contract"],
                             "--attack-confirmation", result["attack_confirmation"],
                             "--server-area", result.get("server_area") or "none"]
-                            + (["--ctl", "/inputs/ctl/eqoxide-headless-ctl"] if getattr(args, "ctl", None) else []))
+                            + (["--ctl", "/inputs/ctl/eqoxide-headless-ctl"] if getattr(args, "ctl", None) else [])
+                            + (["--parked-waits", str(args.parked_waits)] if getattr(args, "parked_waits", 0) else []))
                         result["environment"] = {"daemon": daemon.record, "container_argv": container.argv}
                         pre["environment"] = {"name": "environment", "status": "pass",
                                               "seconds": round(time.monotonic() - at, 3)}
@@ -749,6 +757,9 @@ def parser() -> argparse.ArgumentParser:
                      help="the server's accepted movement area for the motion variant (default: from "
                           "--server-revision in fixture.SERVER_REVISIONS)")
     run.add_argument("--ctl", help="eqoxide-headless-ctl for the ctl variants (staged beside the client)")
+    run.add_argument("--parked-waits", type=int, default=0, metavar="N",
+                     help=f"hold N (1-{F.WAIT_LIMIT}) predicate waits on the journey's client throughout "
+                          "(clients with POST /v2/player/wait; not with the ctl variants)")
     run.add_argument("--census", action="store_true",
                      help="also record a passive datagram census (output/evidence/transport-census.json)")
     run.add_argument("--variant", choices=sorted(F.VARIANTS), default="routine",

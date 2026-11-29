@@ -29,6 +29,7 @@ import checks
 import fixture as F
 import launcher as L
 import ctl as C
+import waits as WT
 import motion
 import observer as obs
 import wire as W
@@ -203,7 +204,7 @@ class LeaseKeeper(threading.Thread):
         require(not self.is_alive(), "lease keeper did not stop")
 
 
-class Journey(motion.MotionMilestones, C.CtlMilestones):
+class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
     def __init__(self, args):
         self.out = Path(args.output)
         self.logs = self.out / "logs"
@@ -238,6 +239,8 @@ class Journey(motion.MotionMilestones, C.CtlMilestones):
         self.launcher_contract = getattr(args, "launcher_contract", "auto")
         self.attack_confirmation = getattr(args, "attack_confirmation", "auto")
         self.ctl_bin = getattr(args, "ctl", None)
+        self.parked_waits = getattr(args, "parked_waits", 0) or 0
+        self.parker = None
         self.ctl_wrong_passwords = []
         self.secrets: list[str] = []
         self.api = None
@@ -347,6 +350,11 @@ class Journey(motion.MotionMilestones, C.CtlMilestones):
                     break
                 finally:
                     record["seconds"] = round(time.monotonic() - at, 3)
+                    if self.parker is None and self.parked_waits and self.api is not None:
+                        self.parker = WT.WaitParker(API_PORT, self.api.token, self.parked_waits)
+                        self.parker.start()  # after server_start: it parks on each client as it comes up
+                    elif self.parker is not None:
+                        record["parked_probe"] = self.parker.probe(name)
         finally:
             try:
                 self.cleanup()
@@ -360,13 +368,21 @@ class Journey(motion.MotionMilestones, C.CtlMilestones):
             self.result["finished_utc"] = utc()
             self.result["status"] = (
                 "PASS" if all(F.passing(m, self.evidence_mode, self.attack_confirmation)
-                              for m in self.result["milestones"]) and not self.result.get("ctl_leak") else "FAIL"
+                              for m in self.result["milestones"]) and not self.result.get("ctl_leak")
+                and not (self.result.get("parked_waits") or {}).get("problems") else "FAIL"
             )
             self.result["command_receipts"] = self.api.receipts if self.api else []
             self.write_json(self.out / "guest-result.json", self.result)
         return self.result
 
     def cleanup(self):
+        if self.parker is not None:
+            try:
+                summary = self.parker.stop()
+                summary["problems"] = WT.WaitParker.problems(summary)
+            except Exception as error:
+                summary = {"problems": [f"parker stop: {error!r}"]}
+            self.result["parked_waits"] = summary
         self.ctl_reaped = True
         try:
             self.ctl_reaped = self.stop_all_ctl()  # sessions the CLI supervises are not this guest's children
@@ -1447,6 +1463,7 @@ def main(argv=None) -> int:
     parser.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto")
     parser.add_argument("--server-area", choices=sorted(F.SERVER_AREAS) + ["none"], default="none")
     parser.add_argument("--ctl", help="eqoxide-headless-ctl, beside a copy of the client named eqoxide-headless")
+    parser.add_argument("--parked-waits", type=int, default=0, help="hold this many predicate waits for the journey")
     args = parser.parse_args(argv)
     if args.variant == "motion" and args.server_area == "none":
         parser.error("the motion variant needs --server-area")

@@ -374,6 +374,34 @@ class RunVerdict(unittest.TestCase):
         code, result = self.run_with(guest=guest_result())
         self.assertEqual(code, host.EXIT_USAGE)
 
+    def test_ctl_wait_variant_needs_the_cli(self):
+        self.argv += ["--variant", "ctl-wait"]
+        code, result = self.run_with(guest=guest_result())
+        self.assertEqual(code, host.EXIT_USAGE)
+
+    def test_parked_waits_passed_to_the_guest(self):
+        self.argv += ["--variant", "kill-respawn", "--parked-waits", "16"]
+        code, result = self.run_with(guest=guest_result(names=F.VARIANTS["kill-respawn"]["milestones"]))
+        i = FakeContainer.last_argv.index("--parked-waits")
+        self.assertEqual((FakeContainer.last_argv[i + 1], result["parked_waits"]), ("16", 16))
+
+    def test_parked_waits_bounds_and_variants(self):
+        for extra in (["--parked-waits", "17"], ["--parked-waits", "-1"],
+                      ["--parked-waits", "4", "--variant", "login-failure"]):
+            with self.subTest(extra=extra):
+                saved = list(self.argv)
+                self.argv += extra
+                code, result = self.run_with(guest=guest_result())
+                self.argv[:] = saved
+                self.assertEqual(code, host.EXIT_USAGE)
+                for f in (self.root / "runs").glob("*/result.json"):
+                    f.unlink()
+
+    def test_no_parked_waits_by_default(self):
+        code, result = self.run_with(guest=guest_result())
+        self.assertNotIn("--parked-waits", FakeContainer.last_argv)
+        self.assertEqual(result["parked_waits"], 0)
+
     def test_motion_needs_a_server_area(self):
         self.argv += ["--variant", "motion"]
         code, result = self.run_with(guest=guest_result())
