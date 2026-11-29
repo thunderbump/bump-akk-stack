@@ -1001,6 +1001,44 @@ flush (move lease end to rest, client clock, from `wire-session1.json` in
 client-api mode) and renewal settle times (receipt `updated_at_ms` −
 `accepted_at_ms`).
 
+Acceptance on Stack b29ca45 with client eb68b87 and Rust 98fc209
+(`box-corrected`), all PASS: `ctl-wait` `20261129T222544Z-c8259f`, `ctl`
+`…222605Z-ef08b1`, `ctl-short` `…222644Z-a948e5`.
+
+* **Satisfied waits (13):** the route decided 9–259 ms after the wire packet
+  for the condition, and the CLI exited 2–3 ms after the route. Two waits came
+  before a client-sent consequence, a finding: `move_for`'s `expired`
+  completion 10.5 ms before its rest, and `attack_lease_expired` 3.6 ms before
+  `OP_AutoAttack 0`. Earlier runs gave 1.3 and 11.3 ms. The client publishes
+  first and sends after.
+* **No wait** was decided before a server-sent cause or returned after its
+  deadline.
+* **Confirmation:** the confirmed attack named the second damage packet (the
+  first swing did not qualify). The route decided 259 ms after it, and the
+  receipt confirmed 254 ms after the swing's arrival.
+* **The impossible goto** returned 13 ms after its timeout rest.
+* **The plain timeout** took 502 ms on the direct POST and 504 ms by the
+  route.
+* **Limits:** the 17th wait exited 4 `wait_limit_reached` both times, and 16
+  waits after the kill all timed out.
+* **Redaction:** the scan covered 205 sources with no hit.
+* **Explicit `attack_off`** after the lease had expired sent a second
+  `OP_AutoAttack 0`, and the server logged `attack_off` twice: a finding.
+
+With `--parked-waits 16` on kill-respawn (4 client-api, 2 observer:
+`…223338Z-c36d87`, `…223438Z-74f35d`, `…223538Z-db637b`, `…223638Z-69546e`,
+`…223738Z-b54b98`, `…223838Z-a4b161`), all six passed:
+
+* All 12 probes with the client up, Ready included, found the 16 parked.
+* Each run made 32 registrations, 16 per client. Every parked connection
+  closed without a reply when its client exited.
+* Renewals settled in 0–21 ms (97 renewals). Without parked waits (`…222907Z-691f72`,
+  `…223939Z-465552`, `…224039Z-7c9c15`, `…224139Z-faa278`, `…222727Z-701ed4`)
+  they settled in 0–20 ms (81 renewals).
+* The stop flush was 12–45 ms with parked waits and 4–35 ms without, all
+  within 280 ms.
+* Camp took 30.2–30.8 s either way.
+
 The host's `guest_verdict` row also fails a run whose guest reports a run-level
 failure outside any milestone: the parked-wait checks, or a credential found by
 the final leak scan after cleanup (before this, only the guest's own status
