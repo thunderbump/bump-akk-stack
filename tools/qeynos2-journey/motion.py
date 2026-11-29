@@ -72,9 +72,11 @@ class MotionMilestones:
         def complete():
             got, _ = self.motion_updates()
             traced = [u["update_sequence"] for u in self.trace_updates()]
-            return got if [u["update_sequence"] for u in got] == traced else None
+            # A tuple, so an empty but complete capture (no update sent yet) still counts as drained.
+            return (got,) if [u["update_sequence"] for u in got] == traced else None
         try:
-            return self.wait(complete, F.CAPTURE_DRAIN, "observer capture drains to the client trace", interval=0.02)
+            return self.wait(complete, F.CAPTURE_DRAIN, "observer capture drains to the client trace",
+                             interval=0.02)[0]
         except CheckFailed:
             got, _ = self.motion_updates()
             checks.capture_complete([u["update_sequence"] for u in got],
@@ -184,7 +186,8 @@ class MotionMilestones:
         try:
             self.wait(synced, F.MODEL_SYNC, "server caught up with its rule", interval=0.02)
         except CheckFailed:
-            checks.server_matches_model(*last)
+            if last is not None:
+                checks.server_matches_model(*last)
             raise
 
     def model_window(self, ev, mark: int, umark: int, key: str = "server_model") -> list[tuple]:
@@ -200,7 +203,8 @@ class MotionMilestones:
         try:
             self.wait(matches, F.MODEL_SYNC, "server lines match its rule", interval=0.02)
         except CheckFailed:
-            checks.server_matches_model(*last)
+            if last is not None:
+                checks.server_matches_model(*last)
             raise
         ev[key] = {"rule": self.server_area, "lines": len(last[1]), "independent": self.evidence_mode == "observer"}
         return last[1]
@@ -250,10 +254,15 @@ class MotionMilestones:
                     and (jump_receipt.get("evidence") or {}).get("kind") == "controller_jump",
                     f"{name}'s jump receipt {ev['jump_receipt']}")
         if stop_after == "airborne":
-            # The stop goes only once an airborne update of this command is seen: the body is in the air.
-            ground = self.motion_updates()[0][umark - 1]["position"][2]
-            self.wait(lambda: any(u["position"][2] > ground + F.GROUND_Z_NOISE for u in self.motion_updates()[0][umark:]),
-                      F.JUMP_LAND_TIMEOUT, "an airborne update before the stop", interval=0.005)
+            # The stop goes as soon as the client reports the body off the ground (client-reported;
+            # the wire's first airborne update can come up to 280 ms later, near the landing).
+            def off_ground():
+                state = self.api.call("state")
+                return state if state.get("state", state)["self"].get("on_ground") is False else None
+            state = self.wait(off_ground, F.JUMP_LAND_TIMEOUT, "the client reports the body off the ground",
+                              interval=0.005)
+            ev["stop_when_off_ground"] = {"clock_ms": state.get("clock_ms"), "independent": False,
+                                          "position": state.get("state", state)["self"].get("position")}
         if stop_after is not None:
             if stop_after != "airborne":  # anchored to the observed claim, not the PUT
                 time.sleep(max(0.0, claimed_at + stop_after - time.monotonic()))
@@ -543,7 +552,10 @@ class MotionMilestones:
     def jump_with_stop(self, ev, mark: int, umark: int):
         """A goto, a jump and a stop at once: the rest waits for the landing and the completion names it."""
         start = self.motion_updates()[0][umark - 1]["position"]
-        goal = F.JUMP_STOP_WEST if start[0] > F.STRIP_MIDDLE_X else F.JUMP_STOP_EAST
+        if self.server_area == "box":  # room for a walk that outlasts the jump and the stop
+            goal = (start[0] - F.JUMP_STOP_BOX_WEST, start[1])
+        else:  # the strip's further end: a walk of 5-10 units
+            goal = F.JUMP_STOP_WEST if start[0] > F.STRIP_MIDDLE_X else F.JUMP_STOP_EAST
         completion, observed, stop, run = self.goto(ev, "journey-goto-jump", goal, timeout_ms=F.GOTO_TIMEOUT_MS,
                                                     results=("stopped",), stop_after="airborne", jump=True)
         window, index = run["window"], run["index"]
@@ -565,11 +577,13 @@ class MotionMilestones:
         ev["rest_sent_ms"] = ev["rest_trace_row"]["at_ms"]
         jump_accepted = run["jump_receipt"]["accepted_at_ms"]
         ev["jump_accepted_ms"] = jump_accepted
-        # Client clock: the stop was accepted after an airborne update was sent and before the
-        # documented landing (a jump is in the air 0.52 s), and the rest went out at the landing.
-        require(jump_accepted <= first_air["at_ms"] <= stop_accepted < ev["rest_sent_ms"],
-                f"jump {jump_accepted} / first airborne {first_air['at_ms']} / stop {stop_accepted} / "
-                f"rest {ev['rest_sent_ms']} (client ms)")
+        # Client clock: the client reported the body off the ground, then the stop was accepted
+        # before the documented landing (a jump is in the air 0.52 s); the airborne update and the
+        # rest were sent after the jump, the rest at the landing.
+        off = ev["stop_when_off_ground"]["clock_ms"]
+        require(jump_accepted <= off <= stop_accepted < ev["rest_sent_ms"] and first_air["at_ms"] < ev["rest_sent_ms"],
+                f"jump {jump_accepted} / off ground {off} / stop {stop_accepted} / first airborne "
+                f"{first_air['at_ms']} / rest {ev['rest_sent_ms']} (client ms)")
         require(stop_accepted - jump_accepted < F.JUMP_AIR_MS <= ev["rest_sent_ms"] - jump_accepted,
                 f"stop {stop_accepted - jump_accepted} ms and rest {ev['rest_sent_ms'] - jump_accepted} ms after the "
                 f"jump: the stop must come before the {F.JUMP_AIR_MS} ms landing and the rest at it")

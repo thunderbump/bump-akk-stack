@@ -693,17 +693,27 @@ The other five journeys also passed on 8107374:
 **Box profile (f44aee1).** The jump milestones' arcs are accepted. Each
 airborne sample logs `moved` at its z truncated to 1/8 (a raw z just above the
 1-unit grounded band, such as 4.2158, logs 4.125). The milestones then also
-require (`checks.arc_on_server`) airborne z on the 1/8 grid within floor + 8,
-rising to one peak and falling, no `stopped` before the landing rest, and
-exactly one `stopped` on the landing rest's sequence, after grounded lines.
-The variant then adds:
+require (`checks.arc_on_server`) the airborne `moved` lines in one unbroken
+run before the only `stopped`, which is on the landing rest's sequence right
+after the grounded `moved` on it, with airborne z on the 1/8 grid within
+floor + 8. The path from the floor through the airborne z back to the floor
+must rise to one peak and fall. The client sends at most every 280 ms, so a
+0.53 s jump shows one or two airborne samples, and the floor ends are what
+make the rise and the fall visible. Each window first waits (up to 1 s) for
+the server to log what its rule predicts so far, so an update and its line
+cannot fall on opposite sides of the marks; rejection lines name no packet
+and are placed by order. In `jump_stop` the stop goes as soon as the client
+reports `on_ground: false` (client-reported). It must then be accepted
+before the documented landing (450 ms after the jump; the arc lasts 0.52 s),
+and the rest sent at or after it; on the box profile the goto walks 20 units,
+so it outlasts the stop. The variant then adds:
 
 | Milestone | Passes when |
 | --- | --- |
-| `goto_long` | A goto 50 units north on the field. The goto checks hold at distance: `arrived` within 1.0, the observed rest within 1.0, and the server stop within 1.125. Recorded: the client's moving updates against the server's `moved` lines. A `movement_too_fast` reject (planar budget 45 u/s against the goto's 35) would fail the model check. |
-| `jump_running` | A goto 40 units west with a `jump` 0.4 s in. It arrives, and its window has airborne updates with vertical delta. The server's arc assertions hold with the single stop on the goto's rest. |
-| `approach_rat` | A goto to the rat's north side (the old approach was from the east, along the strip). The server stop is north of the rat and within the 3-D melee reach of 8 (`melee.rs`); the rat's origin is at z 9.125. `target` and `hit` then run their routine checks from there. |
-| `goto_outside` | A goto to x −995, 10 past the box's west edge, then one back to −975. The server rejects at least one sample as `outside_walkable_area` and logs no stop outside the box, all per the model. The client's completion and the server's last accepted position are recorded as a finding (`finding`): with no server correction, the client reports `arrived` outside while the server holds the player at the edge. The return goto passes the goto checks. |
+| `goto_long` | A goto 50 units north on the field (then `jump_running`, then `goto_outside`, then the rat). The goto checks hold at distance: `arrived` within 1.0, the observed rest within 1.0, and the server stop within 1.125. Recorded: the client's moving updates against the server's `moved` lines. A `movement_too_fast` reject (planar budget 45 u/s against the goto's 35) would fail the model check. |
+| `jump_running` | A goto 40 units west with a `jump` 0.4 s in. It arrives within 1.0 (completion and observed rest), and its airborne updates have vertical and planar delta: the run did not stop for the jump. The server's arc assertions hold with the single stop on the goto's rest. |
+| `approach_rat` | A goto to the rat's north side (the old approach was from the east, along the strip). The server stop is north of the rat and within the 3-D melee reach of 8 (`melee.rs`); the rat's origin is at z 9.125. From there `target`, `hit` and the whole kill-and-respawn tail (`kill`, `attack_receipt`, `death`, `no_swing_after_death`, `respawn`, then a camp with attack on) run their usual checks, in the fast-respawn mode (`fixture.variant_server_mode`). |
+| `goto_outside` | A goto to x −995, 10 past the box's west edge, then one back to −975. The server rejects at least one sample as `outside_walkable_area` and logs no stop outside the box, all per the model. An observed grounded update west of the edge, with y in range, proves the crossing. Any server stop must be inside the box. The client's completion and the server's last accepted sample are recorded as a finding (`finding`): with no server correction, the client reports `arrived` outside while the server holds the player at its last accepted sample, up to one 280 ms send inside the edge. The return goto passes the goto checks. |
 
 A rest's wire z may differ from 3.125 by float noise of the client's
 collision floor (live 3.1249924); `GROUND_Z_NOISE` (0.01) bounds that.
