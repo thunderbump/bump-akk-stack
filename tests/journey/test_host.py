@@ -329,7 +329,7 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual((code, result["first_failed_milestone"]), (host.EXIT_FAIL, "attack_receipt"))
 
     def test_server_area_from_revision_or_flag(self):
-        self.argv += ["--server-revision", "98fc209e1e8e07bddf2d1a5d575319aa097b132b"]
+        self.argv += ["--server-revision", "a869a55018cf84916a5e2cbf6d22b441f9b4d58f"]
         code, result = self.run_with(guest=guest_result())
         self.assertEqual((result["server_area"], result["server_pin"]["role"], result["server_pin"]["binary_matches"]),
                          ("box-corrected", "routine", False))
