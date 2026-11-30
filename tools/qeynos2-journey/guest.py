@@ -526,7 +526,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
 
     def self_spawn(self, message: str) -> dict:
         def spawn(rows):
-            return checks.unique_replies(rows, "0x5089")
+            return [r for r in checks.unique_replies(rows, "0x5089") if not r.get("npc")]  # not an NPC spawn
         proof = self.wire(spawn, message)
         require(len(proof) == 1, f"{len(proof)} self spawns")
         return proof[0]
@@ -691,6 +691,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         self.stop_line = stop
         self.stop_samples = [l.raw for l in lines]
         # Accepted samples draw no reply (native, and bump-eqemu-rust from PR 22): none may be on the wire.
+        require(self.wire_source.error is None, f"observer: {self.wire_source.error}")
         echoes = checks.no_self_updates(self.wire_source.rows, self.player)
         ev["self_updates"] = echoes
         require(not echoes, f"server sent the player {len(echoes)} reliable OP_ClientUpdate for accepted samples")
@@ -719,6 +720,12 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         self.wait(lambda: self.api.state()["self"]["target_id"] == rat_id, F.TARGET_TIMEOUT, "client target set",
                   watch=[self.server, self.client])
         self.require_no_target_command(ev)
+
+    def npc_spawns_after(self, sequence: int, rows=None) -> list[dict]:
+        """NPC spawn rows (0x5089, as native sends a respawn, or 0x6097) after a reliable sequence."""
+        rows = self.wire_source.rows if rows is None else rows
+        return [r for op in ("0x5089", "0x6097") for r in checks.unique_replies(rows, op)
+                if r.get("npc") and checks.forward(sequence, r["sequence"])]
 
     def require_no_target_command(self, ev) -> None:
         """The server sent no OP_TargetCommand (0x58e2) this session."""
@@ -1060,7 +1067,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         require(len(proof) == 1 and proof[0]["reply"]["entity"] == rat, f"delete spawn replies {proof}")
         ev["wire_delete"] = proof
         self.delete_row = proof[0]["reply"]
-        require(not checks.unique_replies(self.wire_source.rows, "0x6097"), "new spawn before respawn")
+        require(not self.npc_spawns_after(self.delete_row["sequence"]), "new spawn before respawn")
         def roster_without_rat():
             st = self.api.state()
             nearby = st["nearby"]
@@ -1161,8 +1168,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                 and int(line.fields["npc_type"]) == F.RAT_NPC_TYPE, f"respawn identity {line.raw}")
         ev["incarnation"] = incarnation
         rat = self.rat
-        proof = self.wire(lambda rows: checks.unique_replies(rows, "0x6097"), "new spawn ACKed")
-        require(len(proof) == 1, f"{len(proof)} new spawn replies")
+        after = self.delete_row["sequence"]
+        proof = self.wire(lambda rows: self.npc_spawns_after(after, rows), "respawn spawn ACKed")
+        require(len(proof) == 1, f"{len(proof)} NPC spawns after the delete")
         spawn = proof[0]["reply"]
         require(spawn["entity"] == rat and spawn["npc"] and spawn["hp_percent"] == 100
                 and spawn["name"].startswith(F.RAT_NAME_PREFIX), f"new spawn {spawn}")

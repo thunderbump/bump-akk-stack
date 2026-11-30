@@ -74,18 +74,6 @@ def unique_replies(rows, opcode: str) -> list[dict]:
     return out
 
 
-def distinct_samples(moves: list) -> list:
-    """moved/stopped lines with a same-sample stop folded into its moved line."""
-    out = []
-    for line in moves:
-        if (out and line.outcome == "stopped" and out[-1].outcome == "moved"
-                and int(line.fields["sequence"]) == int(out[-1].fields["sequence"])
-                and line.xyz() == out[-1].xyz()):
-            continue
-        out.append(line)
-    return out
-
-
 def no_self_updates(rows: list[dict], player: int) -> list[dict]:
     """The server sends the player no reliable OP_ClientUpdate (0x7dfc) for accepted samples.
 

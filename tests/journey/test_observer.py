@@ -133,6 +133,12 @@ class DatagramTests(unittest.TestCase):
                 row = self.decode(reliable(0x6097, npc_spawn(name)))
                 self.assertEqual(row["name"], name.decode("ascii"))
 
+    def test_npc_spawn_on_zone_entry_opcode(self):
+        # bump-eqemu-rust PR 24 sends a respawn on 0x5089 with the OP_NewSpawn body, as native does.
+        row = self.decode(reliable(0x5089, npc_spawn()))
+        self.assertEqual((row["opcode"], row["npc"], row["name"]), ("0x5089", True, "a_large_rat"))
+        self.assertIsNone(self.decode(reliable(0x5089, npc_spawn(npc=0))))
+
     def test_spawn_changes_require_zone_source_port(self):
         for opcode, payload, _ in self.cases[-2:]:
             with self.subTest(opcode=hex(opcode)):

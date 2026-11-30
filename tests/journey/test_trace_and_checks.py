@@ -201,8 +201,6 @@ def reply(seq, entity, xyz, port=50000):
 
 
 class Wire(unittest.TestCase):
-    lines = samples(("moved", 8, -931.25, 1194, 3.125), ("stopped", 9, -931.25, 1194, 3.125))
-
     def test_no_self_update_for_accepted_samples(self):
         self.assertEqual(checks.no_self_updates([reply(8, 2, (0, 0, 0))], 1), [])  # another entity's update
         self.assertEqual(checks.no_self_updates([reply(8, 1, (-931.25, 1194, 3.125))], 1),
