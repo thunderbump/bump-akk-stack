@@ -693,20 +693,29 @@ def command_build_server(args) -> int:
         return EXIT_USAGE
     output_root = outside_repo(Path(args.output_root) if args.output_root else state_root / "builds")
     output_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    build_dir = output_root / f"{stamp()}-{commit[:8]}"
+    build_dir = output_root / f"{stamp()}-{commit[:8]}{'-patched' if args.patch else ''}"
     build_dir.mkdir(mode=0o700)
     source = build_dir / "source"
     source.mkdir(mode=0o700)
     archive = build_dir / "source.tar"
     subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", "-o", str(archive), commit], check=True)
     subprocess.run(["tar", "-xf", str(archive), "-C", str(source)], check=True)
+    patch = None
+    if args.patch:
+        # A mutant: the patch is applied to the exported source, never committed.
+        patch_file = Path(args.patch).expanduser().resolve()
+        subprocess.run(["git", "apply", str(patch_file)], cwd=source, check=True)
+        patch = {"path": str(patch_file), "sha256": sha256(patch_file)}
     out = build_dir / "output"
     out.mkdir(mode=0o700)
     record = {"schema": "qeynos2-journey-build/v1", "repo": str(repo), "commit": commit, "tree": tree,
-              "archive_sha256": sha256(archive), "image": args.image, "started_utc": utc()}
+              "archive_sha256": sha256(archive), "patch": patch, "image": args.image, "started_utc": utc()}
+    # A patched build is expected to break tests, so its test exit is recorded instead of gating the binary.
+    test = "cargo test --release --locked --offline > /output/tests.log 2>&1"
+    if patch:
+        test = f"rc=0; {test} || rc=$?; echo $rc > /output/tests.exit"
     script = ("set -eu; export CARGO_TARGET_DIR=/output/target; rustc -Vv > /output/toolchain.log; "
-              "cargo build --release --locked --offline > /output/build.log 2>&1; "
-              "cargo test --release --locked --offline > /output/tests.log 2>&1")
+              "cargo build --release --locked --offline > /output/build.log 2>&1; " + test)
     code = EXIT_ENVIRONMENT
     install_signal_handlers()
     with harness_lock(state_root):
@@ -726,6 +735,8 @@ def command_build_server(args) -> int:
                 record["binary"] = file_identity(final)
                 tests = (out / "tests.log").read_text(errors="replace")
                 record["test_results"] = [l for l in tests.splitlines() if l.startswith("test result:")]
+                if patch:
+                    record["test_exit"] = int((out / "tests.exit").read_text())
                 code = EXIT_PASS
             else:
                 code = EXIT_FAIL
@@ -793,6 +804,8 @@ def parser() -> argparse.ArgumentParser:
     build.add_argument("--repo", required=True)
     build.add_argument("--commit", required=True)
     build.add_argument("--output-root")
+    build.add_argument("--patch", help="apply this diff to the exported source first (a mutant build); "
+                       "recorded with its hash, and tests no longer gate the binary")
     build.add_argument("--image", default=DEFAULT_IMAGE)
     build.set_defaults(func=command_build_server)
     return top
