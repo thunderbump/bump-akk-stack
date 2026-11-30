@@ -1,0 +1,403 @@
+"""The Qeynos2 journeys against the pinned native EQEmu server (central-92xq).
+
+Runs inside the same disposable container as the Rust journey. A pinned,
+reviewed, non-candidate native bundle (``prepare-native``) is mounted at
+``/inputs/native``. The guest starts a fresh MariaDB from the bundle's
+database dump, then loginserver, world and one static Qeynos2 zone, all on
+loopback. The client creates the fixture character on first login.
+
+Content-only fixture changes, mirroring the Rust fixture: Qeynos2 keeps only
+spawns 10863 (the journey's rat) and 10865, a human monk created for zone 2 starts at the Rust
+seed pose, and the kill-respawn variant sets that spawn's respawn time to
+10 s with no variance (the Rust ``qeynos2-hunting-fast`` mode). The rat is immune
+to aggro, so it never fights back (native NPCs do; the Rust server's never do).
+
+Native has no typed trace, so milestones check outcomes only: the client's
+state and the application-layer transcript (``transcript.py``), which is the
+evidence. Client receipts are never evidence.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import gzip
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import fixture as F
+import guest
+import transcript as T
+from checks import CheckFailed, require
+
+ROOT = Path("/output/native")
+Endpoints = collections.namedtuple("Endpoints", "login world zone")
+ENDPOINTS = Endpoints(login=5999, world=9000, zone=7001)
+WORLD_LOGIN_PORT = 5998  # world's TCP link to loginserver
+WORLD_LONG_NAME = "Native Qeynos2"
+DB_VERSION = "9328\t9055\t0"  # bump-EQEmu bf50825 common/version.h:41-43
+# A human monk of the Rust fixture's deity, created for zone 2 (world/worlddb.cpp GetStartZone, SoF+ query).
+CREATE = {"race": 1, "class": 7, "gender": 0, "deity": 396, "start_zone": F.ZONE_ID,
+          "str": 80, "sta": 80, "agi": 105, "dex": 85, "wis": 75, "int": 75, "cha": 75}
+OP_DAMAGE, OP_DEATH, OP_NEW_SPAWN, OP_ZONE_ENTRY = "0x6f15", "0x6517", "0x6097", "0x5089"  # patch_RoF2.conf
+STARTUP_TIMEOUT = 180.0
+KILL_TIMEOUT = 120.0
+RESPAWN_WINDOW = (5.0, 30.0)
+RELOG_TOLERANCE = 0.5
+SECOND_RAT_SPAWN_ID = 10865  # the Rust hunting modes' second rat (bump-eqemu-rust PR 21)
+POLL = 0.5  # each transcript read decodes the whole capture so far: keep it off the one CPU
+
+
+def content_sql(variant: str) -> str:
+    sql = [
+        f"DELETE FROM spawn2 WHERE zone='{F.ZONE_NAME}' AND id NOT IN ({F.RAT_SPAWN_ID},{SECOND_RAT_SPAWN_ID})",
+        f"UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber={F.ZONE_ID} AND version=0",
+        "UPDATE rule_values SET rule_value='false' WHERE rule_name IN ('Zone:UseZoneController','Bots:Enabled',"
+        "'Analytics:CrashReporting','Zone:StateSavingOnShutdown')",
+        f"DELETE FROM start_zones WHERE zone_id={F.ZONE_ID} AND player_class={CREATE['class']} "
+        f"AND player_race={CREATE['race']} AND player_deity={CREATE['deity']}",
+        "INSERT INTO start_zones (x,y,z,heading,zone_id,bind_id,player_choice,player_class,player_deity,player_race,"
+        "start_zone,bind_x,bind_y,bind_z) VALUES ({0},{1},{2},{3},{4},{4},0,{5},{6},{7},{4},{0},{1},{2})".format(
+            *F.SEED_XYZ, F.SEED_HEADING, F.ZONE_ID, CREATE["class"], CREATE["deity"], CREATE["race"]),
+    ]
+    # Native NPCs fight back, and the rat kills a level 1 monk within about 21 s of the routine hit
+    # (2026-11-30 run 044525Z-c96b1a: seven 7-damage hits, then OP_Death for the player during camp).
+    # The Rust server's NPCs never attack. Ability 24 (AggroImmunity) keeps the rat off any hate list
+    # (bump-EQEmu bf50825 zone/attack.cpp:3136), so it never swings. This is a fixture rule.
+    sql.append(f"UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
+               f"'24,1', CONCAT(special_abilities, '^24,1')) WHERE id={F.RAT_NPC_TYPE}")
+    if variant == "kill-respawn":
+        sql.append(f"UPDATE spawn2 SET respawntime=10, variance=0 WHERE id={F.RAT_SPAWN_ID}")
+    return ";\n".join(sql) + ";\n"
+
+
+def tcp_link(pid_a: int, pid_b: int, port: int) -> bool:
+    """An established loopback TCP connection to ``port`` between processes a and b (either way round)."""
+    def inodes(pid):
+        out = set()
+        for fd in Path("/proc", str(pid), "fd").iterdir():
+            try:
+                target = os.readlink(fd)
+            except OSError:
+                continue
+            if target.startswith("socket:["):
+                out.add(target[8:-1])
+        return out
+
+    try:
+        a, b = inodes(pid_a), inodes(pid_b)
+    except OSError:
+        return False
+    rows = [line.split() for line in Path("/proc/net/tcp").read_text().splitlines()[1:]]
+    hexport = f"{port:04X}"
+    for row in rows:
+        if row[3] != "01" or not (row[1].endswith(":" + hexport) or row[2].endswith(":" + hexport)):
+            continue
+        for peer in rows:
+            if peer[3] == "01" and peer[1] == row[2] and peer[2] == row[1]:
+                if (row[9] in a and peer[9] in b) or (row[9] in b and peer[9] in a):
+                    return True
+    return False
+
+
+class NativeJourney(guest.Journey):
+    def __init__(self, args):
+        super().__init__(args)
+        self.native = Path(args.native)
+        self.milestones = F.NATIVE_VARIANTS[self.variant]
+        self.db = None
+
+    # ---- native processes -------------------------------------------------
+    def sql(self, text: str, capture=False) -> str:
+        out = subprocess.run(["mariadb", "--no-defaults", f"--socket={ROOT / 'mysql.sock'}", "-uroot",
+                              "--batch", "--skip-column-names", "peq"],
+                             input=text.encode(), capture_output=True, timeout=300)
+        require(out.returncode == 0, f"sql failed: {out.stderr.decode(errors='replace')[:400]}")
+        return out.stdout.decode().strip() if capture else ""
+
+    def start_database(self, ev) -> None:
+        at = time.monotonic()
+        subprocess.run(["mariadb-install-db", "--no-defaults", "--user=root", f"--datadir={ROOT / 'db'}",
+                        "--skip-test-db"], check=True, capture_output=True, timeout=300)
+        self.db = guest.Child("database", [
+            "mariadbd", "--no-defaults", "--user=root", f"--datadir={ROOT / 'db'}",
+            f"--socket={ROOT / 'mysql.sock'}", f"--pid-file={ROOT / 'mysql.pid'}", "--bind-address=127.0.0.1",
+            "--innodb-buffer-pool-size=256M", "--innodb-flush-log-at-trx-commit=0", "--skip-log-bin"],
+            self.logs / "database.log")
+        self.children.append(self.db)
+        self.wait(lambda: (ROOT / "mysql.sock").exists(), 60, "mariadb socket", watch=[self.db])
+        subprocess.run(["mariadb", "--no-defaults", f"--socket={ROOT / 'mysql.sock'}", "-uroot"], check=True,
+                       timeout=60, input=b"CREATE DATABASE peq; CREATE USER peq@127.0.0.1; "
+                                         b"GRANT ALL ON peq.* TO peq@127.0.0.1;")
+        importer = subprocess.Popen(["mariadb", "--no-defaults", f"--socket={ROOT / 'mysql.sock'}", "-uroot", "peq"],
+                                    stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        with gzip.open(self.native / "db.sql.gz", "rb") as dump:
+            shutil.copyfileobj(dump, importer.stdin, 1 << 20)
+        importer.stdin.close()
+        err = importer.stderr.read()
+        require(importer.wait(timeout=1800) == 0, f"database import failed: {err.decode(errors='replace')[:400]}")
+        ev["import_seconds"] = round(time.monotonic() - at, 1)
+        version = self.sql("SELECT version,bots_version,custom_version FROM db_version;", capture=True)
+        ev["db_version"] = version
+        require(version == DB_VERSION, f"db_version {version!r}, want {DB_VERSION!r}")
+        content = content_sql(self.variant)
+        ev["content_sql"] = content
+        self.sql(content)
+
+    def configure(self) -> None:
+        for name in ("shared", "logs", "maps/base", "maps/water"):
+            (ROOT / name).mkdir(parents=True)
+        shutil.copytree(self.native / "opcodes", ROOT / "opcodes")
+        shutil.copytree(self.native / "quests", ROOT / "quests")
+        shutil.copyfile(self.maps / "qeynos2.map", ROOT / "maps/base/qeynos2.map")
+        shutil.copyfile(self.maps / "qeynos2.wtr", ROOT / "maps/water/qeynos2.wtr")
+        for name in ("login_opcodes.conf", "login_opcodes_sod.conf"):
+            shutil.copyfile(self.native / "login" / name, ROOT / name)
+        config = {"server": {
+            "auto_database_updates": "false",
+            "world": {"shortname": "nativeq2", "longname": WORLD_LONG_NAME, "address": "127.0.0.1",
+                      "localaddress": "127.0.0.1", "key": secrets.token_hex(16),
+                      "tcp": {"ip": "127.0.0.1", "port": str(ENDPOINTS.world)},
+                      "telnet": {"ip": "127.0.0.1", "port": "9001", "enabled": "false"},
+                      "loginserver": {"host": "127.0.0.1", "port": str(WORLD_LOGIN_PORT)}},
+            "database": {"host": "127.0.0.1", "port": "3306", "username": "peq", "password": "", "db": "peq"},
+            "directories": {"quests": "quests", "plugins": "quests/plugins", "lua_modules": "quests/lua_modules",
+                            "maps": "maps", "patches": "opcodes/", "opcodes": "opcodes/",
+                            "shared_memory": "shared/", "logs": "logs/"}}}
+        (ROOT / "eqemu_config.json").write_text(json.dumps(config))
+        self.sql((self.native / "login" / "login_schema.sql").read_text())
+        self.sql(f"INSERT INTO login_world_servers (id,long_name,short_name,login_server_list_type_id,"
+                 f"login_server_admin_id,is_server_trusted) VALUES (1,'{WORLD_LONG_NAME}','nativeq2',3,0,0);")
+        login = {
+            "database": {"host": "127.0.0.1", "port": 3306, "db": "peq", "user": "peq", "password": ""},
+            "account": {"auto_create_accounts": True},
+            "worldservers": {"unregistered_allowed": True, "reject_duplicate_servers": True},
+            "web_api": {"enabled": False},
+            "security": {"mode": 14, "allow_password_login": True, "allow_token_login": False},
+            "logging": {"trace": False, "world_trace": False, "dump_packets_in": False, "dump_packets_out": False},
+            "client_configuration": {"titanium_port": WORLD_LOGIN_PORT, "sod_port": ENDPOINTS.login,
+                                     "titanium_opcodes": "login_opcodes.conf",
+                                     "sod_opcodes": "login_opcodes_sod.conf"}}
+        (ROOT / "login.json").write_text(json.dumps(login))
+        out = subprocess.run([str(self.native / "bin/shared_memory")], cwd=ROOT, capture_output=True, timeout=600)
+        (self.logs / "shared_memory.log").write_bytes(out.stdout + out.stderr)
+        require(out.returncode == 0, f"shared_memory exit {out.returncode}")
+
+    def native_child(self, name: str, argv: list[str]) -> guest.Child:
+        child = guest.Child(name, [str(self.native / "bin" / argv[0]), *argv[1:]], self.logs / f"{name}.log",
+                            cwd=ROOT)
+        self.children.append(child)
+        return child
+
+    def start_world_and_zone(self, suffix: str) -> None:
+        self.world = self.native_child("world" + suffix, ["world"])
+        self.wait(lambda: tcp_link(self.world.process.pid, self.login.process.pid, WORLD_LOGIN_PORT),
+                  STARTUP_TIMEOUT, "world connected to loginserver", interval=0.5, watch=[self.login, self.world])
+        self.zone = self.native_child("zone" + suffix, ["zone", f"{F.ZONE_NAME}:{ENDPOINTS.zone}"])
+        self.server = self.zone  # what the base class watches
+        self.wait(lambda: tcp_link(self.zone.process.pid, self.world.process.pid, ENDPOINTS.world),
+                  STARTUP_TIMEOUT, "zone connected to world", interval=0.5, watch=[self.world, self.zone])
+
+    # ---- transcript reads -------------------------------------------------
+    def app_rows(self, opcode: str, direction: str = "s2c") -> list[dict]:
+        with self.capture._lock:
+            datagrams = list(self.capture.datagrams)
+        return [r for r in T.decode(datagrams, self.capture.ports)
+                if r["layer"] == "app" and r["stream"] == "zone" and r["dir"] == direction and r["opcode"] == opcode]
+
+    def damage(self, source: int, target: int) -> list[dict]:
+        out = []
+        for r in self.app_rows(OP_DAMAGE):
+            body = bytes.fromhex(r["body"])
+            if len(body) >= 13 and int.from_bytes(body[0:2], "little") == target \
+                    and int.from_bytes(body[2:4], "little") == source:
+                out.append({"t": r["t"], "seq": r["seq"], "damage": int.from_bytes(body[9:13], "little", signed=True)})
+        return out
+
+    # ---- milestones ---------------------------------------------------------
+    def m_server_start(self, ev):
+        user = "jrny" + secrets.token_hex(8)
+        password, token = secrets.token_hex(24), secrets.token_hex(32)
+        self.secrets = [user, password, token]
+        private = Path("/tmp/journey")
+        private.mkdir(mode=0o700)
+        self.profile_path = private / "client-profile.json"
+        self.geometry_digest = "sha256:" + hashlib.sha256((self.maps / "qeynos2.map").read_bytes()).hexdigest()
+        self.profile = {
+            "login": {"login_host": "127.0.0.1", "login_port": 0, "world_port": 0, "username": user,
+                      "password": password, "character_name": F.CHARACTER, "character_create": CREATE},
+            "expected_world": {"name": WORLD_LONG_NAME, "host": "127.0.0.1"},
+            "api_port": guest.API_PORT, "control_token": token, "maps_dir": str(self.maps),
+        }
+        self.api = guest.Api(token)
+        ROOT.mkdir(mode=0o700)
+        self.start_database(ev)
+        self.configure()
+        self.login = self.native_child("login", ["loginserver"])
+        self.start_world_and_zone("1")
+        self.endpoints = ENDPOINTS
+        self.start_transcript(ENDPOINTS)
+        ev["endpoints"] = ENDPOINTS._asdict()
+
+    def m_entry(self, ev):
+        self.client = self.start_client("client1", self.endpoints)
+        state = self.await_ready(self.zone, self.client)
+        ev["client_ready"] = {k: state.get(k) for k in ("phase", "zone", "geometry", "self")}
+        self.player = state["self"]["id"]
+        spawn = state["self"]["server_position"]
+        require(spawn and spawn["position"][:2] == list(F.SEED_XYZ[:2]), f"spawn {spawn}")
+        self.start_state = state
+
+    def m_move(self, ev):
+        before = len(self.app_rows("0x7dfc", "c2s"))
+        self.api.command("journey-move-1", F.MOVE)
+        moved_at, seen = time.monotonic(), False
+
+        def expired():
+            nonlocal seen
+            active = self.api.state()["self"]["motion_active"]
+            seen = seen or active
+            return time.monotonic() - moved_at >= F.MOVE["duration_ms"] / 1000 and not active
+
+        self.wait(expired, F.MOTION_EXPIRE_TIMEOUT + 0.2, "client movement lease expiry", interval=0.02,
+                  watch=[self.zone, self.client])
+        require(seen, "client never reported the movement active")
+        self.wait(lambda: len(self.app_rows("0x7dfc", "c2s")) > before, F.STOP_TIMEOUT,
+                  "client position update on the wire", interval=POLL, watch=[self.zone, self.client])
+
+    def m_stop(self, ev):
+        self.api.command("journey-stop-1", {"kind": "stop"})
+        self.wait(lambda: not self.api.state()["self"]["motion_active"], F.STOP_TIMEOUT, "client at rest",
+                  watch=[self.zone, self.client])
+        time.sleep(F.STOP_QUIET)
+        state = self.api.state()
+        ev["client_self"] = state["self"]
+        require(state["self"]["position"][0] < F.SEED_XYZ[0], f"client did not move west: {state['self']['position']}")
+        self.stopped_state = state
+
+    def m_target(self, ev):
+        rats = F.fixture_rats(self.stopped_state["nearby"]["entities"])
+        require(len(rats) == 1, f"{len(rats)} live rats in received roster")
+        self.rat = rats[0]["id"]
+        ev["roster_target"] = rats[0]
+        self.api.command("journey-target-1", {"kind": "target", "entity_id": self.rat})
+        self.wait(lambda: self.api.state()["self"]["target_id"] == self.rat, F.TARGET_TIMEOUT,
+                  "client target set", watch=[self.zone, self.client])
+
+    def m_hit(self, ev):
+        self.api.command("journey-attack-1", {"kind": "attack", "lease_ms": F.ATTACK_LEASE_MS})
+        try:
+            swings = self.wait(lambda: self.damage(self.player, self.rat), F.HIT_TIMEOUT,
+                               "player OP_Damage on the rat", interval=POLL, watch=[self.zone, self.client])
+        finally:
+            self.api.command("journey-attack-off-1", {"kind": "attack_off"})
+        ev["swings"] = swings
+
+    def m_kill(self, ev):
+        started = time.monotonic()
+        rat = self.rat
+        deaths = lambda: [r for r in self.app_rows(OP_DEATH)
+                          if int.from_bytes(bytes.fromhex(r["body"])[0:4], "little") == rat]
+        n = 0
+        while not deaths():
+            require(time.monotonic() - started < KILL_TIMEOUT, f"rat not dead within {KILL_TIMEOUT}s")
+            require(self.zone.alive() and self.client.alive(), "zone or client exited during kill")
+            n += 1
+            self.api.command(f"journey-attack-k{n}", {"kind": "attack", "lease_ms": 5000})
+            time.sleep(2.0)
+        self.api.command("journey-attack-off-k", {"kind": "attack_off"})
+        self.death = deaths()[0]
+        ev["death"] = self.death
+        ev["swings"] = self.damage(self.player, rat)
+        ev["seconds"] = round(time.monotonic() - started, 1)
+
+    def m_respawn(self, ev):
+        # Native sends the respawned rat as 0x5089 (OP_ZoneEntry in patch_RoF2.conf, the zone-entry spawn
+        # layout), where the Rust server sends OP_NewSpawn 0x6097 (run 045048Z-097c03). Either counts here.
+        def spawned():
+            return [r for op in (OP_NEW_SPAWN, OP_ZONE_ENTRY) for r in self.app_rows(op) if r["t"] > self.death["t"]
+                    and bytes.fromhex(r["body"]).startswith(F.RAT_NAME_PREFIX.encode())]
+
+        rows = self.wait(spawned, RESPAWN_WINDOW[1] + 5, "rat OP_NewSpawn after death", interval=POLL,
+                         watch=[self.zone, self.client])
+        delay = rows[0]["t"] - self.death["t"]
+        ev["respawn"] = {"seq": rows[0]["seq"], "opcode": rows[0]["opcode"], "seconds_after_death": round(delay, 3)}
+        low, high = RESPAWN_WINDOW
+        require(low <= delay <= high, f"respawn {delay:.1f}s after death")
+
+    def m_camp(self, ev):
+        self.camp_state = self.api.state()["self"]
+        ev["client_self"] = self.camp_state
+        camp_at = time.monotonic()
+        self.api.command("journey-camp-1", {"kind": "camp"})
+        self.wait(lambda: self.client.process.poll() is not None, F.CAMP_TIMEOUT + 1, "client exit after camp",
+                  interval=0.2)
+        code = self.client.process.poll()
+        self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
+        ev["client_exit"] = {"exit": code, "seconds": round(time.monotonic() - camp_at, 3)}
+        require(code == 0, f"client exited {code} after camp")
+        # Native ends a completed camp by closing the session (2026-11-30 run 044338Z-e22fa5), where the
+        # Rust server waits for the client's logout: the client reports it as `server_disconnect`.
+        self.check_exit_line(self.client, code, status="camped", command_id="journey-camp-1",
+                             observed="server_disconnect", check_reason=True)
+
+    def m_restart(self, ev):
+        for child in (self.zone, self.world):
+            child.exit = child.stop(F.SERVER_STOP_TIMEOUT)
+            ev[child.name + "_exit"] = child.exit
+            require(child.exit["group_absent"], f"{child.name} processes remain")
+        self.start_world_and_zone("2")
+
+    def m_relog(self, ev):
+        self.client = self.start_client("client2", self.endpoints)
+        state = self.await_ready(self.zone, self.client)
+        ev["client_ready"] = {k: state.get(k) for k in ("phase", "zone", "geometry", "self")}
+        spawn = state["self"]["server_position"]["position"]
+        camped = self.camp_state["position"]
+        ev["relog_spawn"], ev["camp_position"] = spawn, camped
+        require(all(abs(a - b) <= RELOG_TOLERANCE for a, b in zip(spawn[:2], camped[:2])),
+                f"relog at {spawn}, camped at {camped}")
+        self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
+        ev["client2_sigterm_exit"] = self.client.exit
+        # Native answers OP_Logout by closing the session first (run 044813Z-dc3896), so the client
+        # records server_disconnect where the Rust server lets it finish with logout_sent.
+        self.check_exit_line(self.client, self.client.exit["exit"], status="signal_logout",
+                             observed="server_disconnect", check_reason=True)
+
+    def cleanup(self):
+        super().cleanup()
+        # The database holds the private seed's player data, and the rest is rebuilt per run.
+        for name in ("db", "shared"):
+            shutil.rmtree(ROOT / name, ignore_errors=True)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--native", required=True)
+    parser.add_argument("--client", required=True)
+    parser.add_argument("--maps", required=True)
+    parser.add_argument("--variant", choices=sorted(F.NATIVE_VARIANTS), default="routine")
+    parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
+    args = parser.parse_args(argv)
+    args.server, args.evidence, args.attack_confirmation, args.server_area = None, "observer", "auto", "none"
+    os.umask(0o077)
+
+    def terminate(signum, frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, terminate)
+    result = NativeJourney(args).run()
+    print(json.dumps({"status": result["status"], "first_failed_milestone": result["first_failed_milestone"]}))
+    return 0 if result["status"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

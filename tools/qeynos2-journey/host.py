@@ -25,10 +25,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import compare  # noqa: E402
 import fixture as F  # noqa: E402
 
 REPO = HERE.parent.parent
-HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "census.py", "wire.py", "launcher.py", "motion.py", "ctl.py", "waits.py")
+HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "census.py", "wire.py", "launcher.py", "motion.py", "ctl.py", "waits.py",
+                 "transcript.py", "native.py")
 DEFAULT_STATE_ROOT = Path.home() / ".local/state/eqemu-rust-journey"
 DEFAULT_IMAGE = "sha256:630e294d6568c1b5f253f2967c5704b52ee3d0e5f73db0ba2ab01de77e71e873"
 RESULT_SCHEMA = "qeynos2-journey-result/v1"
@@ -42,6 +44,8 @@ EXIT_ENVIRONMENT = 3
 EXIT_CLEANUP = 4
 
 GUEST_TIMEOUT = 900
+NATIVE_GUEST_TIMEOUT = 1800  # the native database import takes minutes
+NATIVE_BINARIES = ("loginserver", "world", "zone", "shared_memory")
 DAEMON_START_TIMEOUT = 60
 DAEMON_RUNTIME_MAX = 3600
 BUILD_TIMEOUT = 1800
@@ -291,7 +295,9 @@ def stage_inputs(args, run_dir: Path) -> dict:
     inputs = run_dir / "inputs"
     inputs.mkdir(mode=0o700)
     identity = {}
-    for role, given in (("server", args.server), ("client", args.client)):
+    native = getattr(args, "native", None)
+    roles = (("client", args.client),) if native else (("server", args.server), ("client", args.client))
+    for role, given in roles:
         source = Path(given).expanduser().resolve()
         if not source.is_file():
             raise UsageError(f"--{role} {given} is not a file")
@@ -344,12 +350,38 @@ def stage_inputs(args, run_dir: Path) -> dict:
     unpinned = [n for n, f in files.items() if not f["pinned"]]
     if unpinned and not args.allow_unpinned_maps:
         raise UsageError(f"maps differ from the pinned fixture: {unpinned} (pass --allow-unpinned-maps to run anyway)")
+    if native:
+        identity["native"] = stage_native(Path(native).expanduser().resolve(), inputs / "native")
     harness = run_dir / "harness"
     harness.mkdir(mode=0o700)
     for name in HARNESS_FILES:
         shutil.copyfile(HERE / name, harness / name)
         (harness / name).chmod(0o400)
     return identity
+
+
+def tree_files(root: Path) -> dict:
+    """{relative path: sha256} for every regular file under root."""
+    return {str(p.relative_to(root)): sha256(p) for p in sorted(root.rglob("*")) if p.is_file() and not p.is_symlink()}
+
+
+def stage_native(bundle: Path, target: Path) -> dict:
+    """Copy a prepare-native bundle and check every file against its manifest."""
+    manifest_path = bundle / "manifest.json"
+    if not manifest_path.is_file():
+        raise UsageError(f"--native {bundle} has no manifest.json (make it with prepare-native)")
+    manifest = json.loads(manifest_path.read_text())
+    shutil.copytree(bundle, target, symlinks=True)
+    files = tree_files(target)
+    files.pop("manifest.json")
+    if files != manifest["files"]:
+        changed = sorted(k for k in set(files) | set(manifest["files"]) if files.get(k) != manifest["files"].get(k))
+        raise UsageError(f"native bundle differs from its manifest: {changed[:5]}")
+    pinned = F.NATIVE_RELEASES.get(manifest["source"]["commit"])
+    binaries = {name: files[f"bin/{name}"] for name in NATIVE_BINARIES}
+    return {"bundle": str(bundle), "manifest_sha256": sha256(manifest_path), "source": manifest["source"],
+            "binaries": binaries, "perl_image": manifest.get("perl_image"), "db_sha256": files["db.sql.gz"],
+            "release_pin_matches": None if pinned is None else pinned == binaries}
 
 
 def fixture_identity() -> dict:
@@ -380,12 +412,12 @@ def read_guest_json(path: Path) -> dict | None:
 
 
 def milestone_table(guest_rows: list[dict] | None, pre: dict, cleanup_ok: bool | None,
-                    variant: str = "routine", area: str | None = None) -> list[dict]:
+                    variant: str = "routine", area: str | None = None, native: bool = False) -> list[dict]:
     table = []
     for name in F.HOST_PRE:
         table.append(pre.get(name, {"name": name, "status": "not_run"}))
     rows = {m["name"]: m for m in (guest_rows or []) if isinstance(m, dict) and "name" in m}
-    for name in F.variant_milestones(variant, area):
+    for name in F.NATIVE_VARIANTS[variant] if native else F.variant_milestones(variant, area):
         table.append(rows.get(name, {"name": name, "status": "not_run"}))
     if cleanup_ok is None:
         table.append({"name": "cleanup", "status": "not_run"})
@@ -446,6 +478,7 @@ def command_run(args) -> int:
     started = time.monotonic()
     result = {
         "schema": RESULT_SCHEMA, "run_id": run_id, "label": args.label, "status": "FAIL",
+        "argv": sys.argv[1:], "server_kind": "native" if args.native else "rust",
         "exit_code": None, "first_failed_milestone": None, "failure": None, "started_utc": utc(),
         "harness": harness_identity(), "fixture": fixture_identity(), "image": args.image,
         "variant": args.variant, "server_mode": F.VARIANTS[args.variant]["server_mode"],
@@ -472,9 +505,15 @@ def command_run(args) -> int:
     try:
         at = time.monotonic()
         try:
-            server = Path(args.server).expanduser()
+            if bool(args.native) == bool(args.server):
+                raise UsageError("pass exactly one of --server (Rust) and --native (a prepare-native bundle)")
+            if args.native and (args.variant not in F.NATIVE_VARIANTS or args.evidence != "observer" or args.census
+                                or args.ctl or parked):
+                raise UsageError(f"--native runs {sorted(F.NATIVE_VARIANTS)} with observer evidence only")
+            server = Path(args.native or args.server).expanduser()
+            server = server / "bin/zone" if args.native else server
             short = sha256(server)[:8] if server.is_file() else "missing"
-            run_dir = output_root / f"{run_id}-server-{short}"
+            run_dir = output_root / f"{run_id}-{'native' if args.native else 'server'}-{short}"
             run_dir.mkdir(mode=0o700)
             state["run_dir"] = run_dir
             result["artifacts"] = {"dir": str(run_dir)}
@@ -524,24 +563,33 @@ def command_run(args) -> int:
                             raise EnvironmentFailure(f"image {args.image} missing; run 'prepare-image' first")
                         out.mkdir(mode=0o700)
                         state["container"] = container = Container(daemon, f"eqemu-rust-journey-{run_id}")
-                        container.create(args.image, [
-                            (run_dir / "harness", "/journey", True),
-                            (run_dir / "inputs", "/inputs", True),
-                            (out, "/output", False),
-                        ], ["python3", "-B", "-s", "-E", "/journey/census.py" if args.census else "/journey/guest.py", "--output", "/output",
-                            "--server", "/inputs/server", "--client", "/inputs/client", "--maps", "/inputs/maps",
-                            "--variant", args.variant, "--evidence", args.evidence,
-                            "--launcher-contract", result["launcher_contract"],
-                            "--attack-confirmation", result["attack_confirmation"],
-                            "--server-area", result.get("server_area") or "none"]
-                            + (["--ctl", "/inputs/ctl/eqoxide-headless-ctl"] if getattr(args, "ctl", None) else [])
-                            + (["--parked-waits", str(args.parked_waits)] if getattr(args, "parked_waits", 0) else [])
-                            + (["--no-wait-route"] if (result["identity"]["client"].get("validation_pin") or {"wait_route": True})
-                               .get("wait_route") is not True else []))
+                        mounts = [(run_dir / "harness", "/journey", True), (run_dir / "inputs", "/inputs", True),
+                                  (out, "/output", False)]
+                        if args.native:
+                            # The native zone's RUNPATH names this Perl (bump-EQEmu builds link /opt/eqemu-perl).
+                            mounts.append((run_dir / "inputs/native/perl", "/opt/eqemu-perl", True))
+                            argv = ["python3", "-B", "-s", "-E", "/journey/native.py", "--output", "/output",
+                                    "--native", "/inputs/native", "--client", "/inputs/client",
+                                    "--maps", "/inputs/maps", "--variant", args.variant,
+                                    "--launcher-contract", result["launcher_contract"]]
+                        else:
+                            argv = (["python3", "-B", "-s", "-E",
+                                     "/journey/census.py" if args.census else "/journey/guest.py", "--output", "/output",
+                                     "--server", "/inputs/server", "--client", "/inputs/client", "--maps", "/inputs/maps",
+                                     "--variant", args.variant, "--evidence", args.evidence,
+                                     "--launcher-contract", result["launcher_contract"],
+                                     "--attack-confirmation", result["attack_confirmation"],
+                                     "--server-area", result.get("server_area") or "none"]
+                                    + (["--ctl", "/inputs/ctl/eqoxide-headless-ctl"] if getattr(args, "ctl", None) else [])
+                                    + (["--parked-waits", str(args.parked_waits)] if parked else [])
+                                    + (["--no-wait-route"] if (result["identity"]["client"].get("validation_pin")
+                                                               or {"wait_route": True}).get("wait_route") is not True
+                                       else []))
+                        container.create(args.image, mounts, argv)
                         result["environment"] = {"daemon": daemon.record, "container_argv": container.argv}
                         pre["environment"] = {"name": "environment", "status": "pass",
                                               "seconds": round(time.monotonic() - at, 3)}
-                        run = container.run(run_dir / "guest.log", GUEST_TIMEOUT)
+                        run = container.run(run_dir / "guest.log", NATIVE_GUEST_TIMEOUT if args.native else GUEST_TIMEOUT)
                         result["container"] = run
                         guest = read_guest_json(out / "guest-result.json")
                         if guest is None:
@@ -596,7 +644,8 @@ def command_run(args) -> int:
             if guest is not None:
                 cleanup_ok = cleanup_ok and bool(guest.get("guest_processes_reaped"))
         result["cleanup"] = cleanup
-        table = milestone_table(guest_rows, pre, cleanup_ok, args.variant, result.get("server_area"))
+        table = milestone_table(guest_rows, pre, cleanup_ok, args.variant, result.get("server_area"),
+                                native=bool(args.native))
         if guest is not None:
             # Run-level guest checks (final leak scan, parked waits) and any guest FAIL the rows do not show.
             reasons = [str(r)[:300] for r in (guest.get("verdict_failures") or [])][:10]
@@ -757,13 +806,62 @@ def command_build_server(args) -> int:
     return code
 
 
+NATIVE_SOURCE_FILES = {"opcodes/patch_RoF2.conf": "utils/patches/patch_RoF2.conf",
+                       "opcodes/opcodes.conf": "utils/patches/opcodes.conf",
+                       "login/login_opcodes.conf": "loginserver/login_util/login_opcodes.conf",
+                       "login/login_opcodes_sod.conf": "loginserver/login_util/login_opcodes_sod.conf",
+                       "login/login_schema.sql": "loginserver/login_util/login_schema.sql"}
+
+
+def command_prepare_native(args) -> int:
+    """Assemble a pinned native bundle: binaries, their source's opcode and login files, Perl and a DB dump."""
+    repo = Path(args.source_repo).expanduser().resolve()
+    commit = git(repo, "rev-parse", "--verify", args.source_commit + "^{commit}")
+    out = Path(args.output).expanduser().resolve()
+    if out.exists():
+        raise UsageError(f"--output {out} exists")
+    out.mkdir(mode=0o700, parents=True)
+    (out / "bin").mkdir()
+    for name in NATIVE_BINARIES:
+        shutil.copyfile(Path(args.bin).expanduser() / name, out / "bin" / name)
+        (out / "bin" / name).chmod(0o500)
+    for target, source in NATIVE_SOURCE_FILES.items():
+        (out / target).parent.mkdir(exist_ok=True)
+        (out / target).write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{commit}:{source}"],
+                                                  check=True, capture_output=True).stdout)
+    shutil.copyfile(Path(args.db).expanduser(), out / "db.sql.gz")
+    # The zone refuses to start without the quest plugins (zone/main.cpp CheckForCompatibleQuestPlugins).
+    shutil.copytree(Path(args.quests).expanduser(), out / "quests", symlinks=False)
+    # The zone links the Perl its runtime image ships at /opt/eqemu-perl (system Docker, read-only use).
+    container = subprocess.run(["docker", "create", args.perl_image, "true"], check=True, capture_output=True,
+                               text=True).stdout.strip()
+    try:
+        subprocess.run(["docker", "cp", "-q", f"{container}:/opt/eqemu-perl", str(out / "perl")], check=True)
+    finally:
+        subprocess.run(["docker", "rm", container], check=True, capture_output=True)
+    files = tree_files(out)
+    manifest = {"schema": "qeynos2-journey-native/v1", "created_utc": utc(),
+                "source": {"repo": str(repo), "commit": commit, "files": NATIVE_SOURCE_FILES},
+                "bin_dir": str(Path(args.bin).expanduser().resolve()), "db": str(Path(args.db).expanduser().resolve()),
+                "quests": str(Path(args.quests).expanduser().resolve()),
+                "perl_image": args.perl_image, "files": files}
+    pinned = F.NATIVE_RELEASES.get(commit)
+    manifest["release_pin_matches"] = None if pinned is None else all(
+        files[f"bin/{n}"] == pinned[n] for n in NATIVE_BINARIES)
+    write_json(out / "manifest.json", manifest)
+    print(json.dumps({"bundle": str(out), "commit": commit, "release_pin_matches": manifest["release_pin_matches"],
+                      "files": len(files)}, indent=2))
+    return EXIT_PASS
+
+
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(prog="qeynos2-journey", description=__doc__)
     top.add_argument("--state-root", default=str(DEFAULT_STATE_ROOT),
                      help="harness state: Docker data root, lock, default runs/ and builds/")
     sub = top.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="run the full journey once")
-    run.add_argument("--server", required=True, help="Rust server executable")
+    run.add_argument("--server", help="Rust server executable")
+    run.add_argument("--native", help="a prepare-native bundle: run the pinned native server instead of Rust")
     run.add_argument("--client", required=True, help="eqoxide-headless executable")
     run.add_argument("--maps", required=True, help="directory with qeynos2.map and qeynos2.wtr")
     run.add_argument("--server-revision", help="source revision the server was built from: recorded, and a revision "
@@ -800,6 +898,21 @@ def parser() -> argparse.ArgumentParser:
     prep.add_argument("--archive", required=True)
     prep.add_argument("--image", default=DEFAULT_IMAGE)
     prep.set_defaults(func=command_prepare_image)
+    noise = sub.add_parser("noise", help="what differs between two runs' transcripts (the noise floor)")
+    noise.add_argument("a", help="run directory, its result.json, or a transcript.jsonl")
+    noise.add_argument("b")
+    noise.add_argument("--opcodes", help="EQEmu opcode file for names (a native bundle's opcodes/patch_RoF2.conf)")
+    noise.add_argument("--output", help="write the full JSON report here")
+    noise.set_defaults(func=compare.command_noise)
+    native = sub.add_parser("prepare-native", help="assemble a pinned native server bundle for run --native")
+    native.add_argument("--bin", required=True, help="directory with loginserver, world, zone and shared_memory")
+    native.add_argument("--source-repo", required=True, help="the native source checkout the binaries were built from")
+    native.add_argument("--source-commit", required=True)
+    native.add_argument("--db", required=True, help="gzip SQL dump of a database at the binaries' schema version")
+    native.add_argument("--quests", required=True, help="the server's quest tree (plugins and lua_modules included)")
+    native.add_argument("--perl-image", required=True, help="the binaries' runtime image (system Docker), for Perl")
+    native.add_argument("--output", required=True)
+    native.set_defaults(func=command_prepare_native)
     build = sub.add_parser("build-server", help="build and test one server commit in the same image")
     build.add_argument("--repo", required=True)
     build.add_argument("--commit", required=True)

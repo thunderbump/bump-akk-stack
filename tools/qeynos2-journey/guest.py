@@ -32,6 +32,7 @@ import ctl as C
 import waits as WT
 import motion
 import observer as obs
+import transcript as T
 import wire as W
 from checks import CheckFailed, require
 from servertrace import Trace
@@ -46,7 +47,7 @@ def utc() -> str:
 class Child:
     """One owned process. With ``stdout_log`` its stdout and stderr go to separate files."""
 
-    def __init__(self, name: str, argv: list[str], log: Path, stdout_log: Path | None = None):
+    def __init__(self, name: str, argv: list[str], log: Path, stdout_log: Path | None = None, cwd=None):
         self.name = name
         self.log = log
         self.stdout_log = stdout_log
@@ -55,7 +56,7 @@ class Child:
         self.started = time.monotonic()
         self.process = subprocess.Popen(
             argv, stdout=self.out_handle or self.handle,
-            stderr=self.handle if self.out_handle else subprocess.STDOUT, start_new_session=True
+            stderr=self.handle if self.out_handle else subprocess.STDOUT, start_new_session=True, cwd=cwd
         )
         self.exit = None
         self.signal_sent = None
@@ -246,6 +247,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         self.secrets: list[str] = []
         self.api = None
         self.facts = {}
+        self.capture = None  # the application-layer transcript (observer mode)
 
     # ---- plumbing -------------------------------------------------------
     def scrub(self, text: str) -> str:
@@ -333,6 +335,8 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                 self.result["milestones"].append(record)
                 self.checkpoint()
                 at = time.monotonic()
+                if self.capture:
+                    self.capture.mark(name)
                 try:
                     outcome = step(record["evidence"])
                     record["status"] = outcome or "pass"
@@ -381,6 +385,24 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
             self.write_json(self.out / "guest-result.json", self.result)
         return self.result
 
+    def start_transcript(self, endpoints) -> None:
+        """Capture every datagram on the server's ports for evidence/transcript.jsonl (observer mode only)."""
+        ports = {endpoints.login: "login", endpoints.world: "world", endpoints.zone: "zone"}
+        if self.evidence_mode != "observer":
+            return
+        if self.capture:
+            self.capture.add_ports(ports)
+        else:
+            self.capture = T.Capture(ports)
+
+    def save_transcript(self) -> None:
+        capture, self.capture = self.capture, None
+        rows = capture.stop()
+        path = self.evidence_dir / "transcript.jsonl"
+        path.write_text(self.scrub("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows)))
+        self.result["transcript"] = {"file": str(path.relative_to(self.out)), "rows": len(rows),
+                                     "datagrams": len(capture.datagrams), "error": capture.error}
+
     def cleanup(self):
         if self.parker is not None:
             try:
@@ -417,6 +439,11 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                 except Exception as error:  # keep going: other children and the result
                     child.exit = {"pid": child.process.pid, "error": repr(error), "group_absent": False}
             self.result["processes"][child.name] = child.exit
+        if self.capture:
+            try:
+                self.save_transcript()
+            except Exception as error:  # evidence only
+                self.result["transcript_error"] = repr(error)
         self.result["guest_processes_reaped"] = all(
             c.exit and c.exit["group_absent"] for c in self.children
         ) and getattr(self, "ctl_reaped", True)
@@ -583,6 +610,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                 f"seed pose {load.raw}")
         self.endpoints = endpoints
         self.start_observer()
+        self.start_transcript(endpoints)
 
     def start_observer(self):
         if self.evidence_mode == "observer":
@@ -1387,6 +1415,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         require(checks.pose_line_matches(load, self.pose), "loaded pose differs from saved pose")
         self.endpoints = endpoints
         self.start_observer()
+        self.start_transcript(endpoints)
 
     def m_relog(self, ev):
         self.client = self.start_client("client2", self.endpoints)

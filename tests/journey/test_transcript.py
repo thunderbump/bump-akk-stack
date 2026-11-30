@@ -1,0 +1,117 @@
+"""Offline controls for the shared application-layer transcript (central-92xq).
+
+A compressed, CRC-carrying session (native) and a plain one (Rust) that carry
+the same application packets must produce the same app rows.
+"""
+
+import struct
+import sys
+import unittest
+import zlib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "qeynos2-journey"))
+
+import transcript  # noqa: E402
+
+ZONE, LOGIN, CLIENT = 7001, 5999, 40000
+PORTS = {ZONE: "zone", LOGIN: "login"}
+
+
+def response(crc: int, passes=(0, 0)) -> bytes:
+    return b"\x00\x02" + struct.pack(">II", 1, 2) + bytes([crc, *passes]) + struct.pack(">I", 512)
+
+
+def app(opcode: int, body: bytes) -> bytes:
+    return struct.pack("<H", opcode) + body
+
+
+def reliable(seq: int, data: bytes) -> bytes:
+    return b"\x00\x09" + struct.pack(">H", seq) + data
+
+
+def native(packet: bytes) -> bytes:
+    """Compression pass then a 2-byte CRC, as native daybreak sends them."""
+    offset = 2 if packet[:1] == b"\x00" else 1
+    body = packet[offset:]
+    body = b"\x5a" + zlib.compress(body) if len(body) > 30 else b"\xa5" + body
+    return packet[:offset] + body + b"\xbe\xef"
+
+
+def session(encode, packets):
+    rows = [(0.0, CLIENT, ZONE, b"\x00\x01" + bytes(12))]
+    rows.append((0.01, ZONE, CLIENT, response(2, (1, 0)) if encode else response(0)))
+    for i, (src, dst, packet) in enumerate(packets):
+        rows.append((0.1 + i / 100, src, dst, native(packet) if encode else packet))
+    return rows
+
+
+SPAWN = app(0x5089, bytes(range(200)) * 2)
+UPDATE = app(0x7dfc, bytes(24))
+PACKETS = [
+    (ZONE, CLIENT, reliable(0, SPAWN)),
+    (ZONE, CLIENT, reliable(0, SPAWN)),  # retransmission: kept once
+    (ZONE, CLIENT, reliable(1, b"\x00\x19" + bytes([len(UPDATE)]) + UPDATE + bytes([3]) + app(0x37b1, b"\x02")[:3])),
+    (CLIENT, ZONE, app(0x109d, b"\x01\x00\x00\x00")),
+    (CLIENT, ZONE, b"\x00\x15\x00\x01"),
+]
+
+
+def app_rows(rows):
+    return [{k: r[k] for k in ("stream", "dir", "reliable", "seq", "opcode", "len", "body")}
+            for r in rows if r["layer"] == "app"]
+
+
+class TranscriptTest(unittest.TestCase):
+    def test_native_and_plain_sessions_give_the_same_app_rows(self):
+        plain = transcript.decode(session(False, PACKETS), PORTS)
+        encoded = transcript.decode(session(True, PACKETS), PORTS)
+        self.assertEqual(app_rows(plain), app_rows(encoded))
+        self.assertEqual([r["opcode"] for r in app_rows(plain)], ["0x5089", "0x7dfc", "0x37b1", "0x109d"])
+        self.assertEqual(app_rows(plain)[0]["len"], 400)
+        self.assertIn("ack", [r.get("kind") for r in plain])
+        self.assertFalse([r for r in encoded if r["layer"] == "undecoded"])
+
+    def test_fragments_are_assembled_in_sequence_order(self):
+        whole = app(0x1234, bytes(range(250)))
+        first = struct.pack(">I", len(whole)) + whole[:100]
+        packets = [(ZONE, CLIENT, b"\x00\x0d" + struct.pack(">H", 6) + whole[100:]),
+                   (ZONE, CLIENT, b"\x00\x0d" + struct.pack(">H", 5) + first)]
+        rows = app_rows(transcript.decode(session(True, packets), PORTS))
+        self.assertEqual(rows, [{"stream": "zone", "dir": "s2c", "reliable": True, "seq": 5,
+                                 "opcode": "0x1234", "len": 250, "body": bytes(range(250)).hex()}])
+
+    def test_login_bodies_are_redacted(self):
+        rows = [(0.0, CLIENT, LOGIN, b"\x00\x01" + bytes(12)), (0.01, LOGIN, CLIENT, response(0)),
+                (0.1, CLIENT, LOGIN, reliable(0, app(0x0002, b"secret-bytes")))]
+        row = [r for r in transcript.decode(rows, PORTS) if r["layer"] == "app"][0]
+        self.assertEqual((row["body"], row["redacted"], row["len"], row["opcode"]), (None, True, 12, "0x0002"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+import compare  # noqa: E402
+
+
+def row(op, body, t, reliable=True, stream="zone", direction="s2c"):
+    return {"layer": "app", "t": t, "stream": stream, "dir": direction, "reliable": reliable, "seq": None,
+            "opcode": op, "len": len(body) // 2, "body": body}
+
+
+class NoiseTest(unittest.TestCase):
+    def test_noise_reports_differing_bytes_order_and_counts(self):
+        a = [row("0x0001", "aabbcc", 0.1), row("0x0002", "00", 0.2), {"layer": "mark", "t": 0.3, "milestone": "move"},
+             row("0x7dfc", "00", 0.4, reliable=False)]
+        b = [row("0x0001", "aaffcc", 0.1), row("0x0003", "00", 0.2), {"layer": "mark", "t": 0.3, "milestone": "move"},
+             row("0x7dfc", "00", 0.4, reliable=False), row("0x7dfc", "00", 0.5, reliable=False)]
+        report = compare.noise(a, b)
+        entry = report["entry/zone/s2c/reliable"]
+        self.assertEqual(entry["bodies"]["0x0001"]["differing_bytes"], [[1, 1]])
+        self.assertEqual(entry["order_differences"][0]["change"], "replace")
+        self.assertEqual(report["gameplay/zone/s2c/unreliable"]["counts"]["0x7dfc"], [1, 2])
+
+    def test_identical_runs_have_no_noise(self):
+        a = [row("0x0001", "aabbcc", 0.1)]
+        self.assertEqual(compare.table(compare.noise(a, a), {}).count("\n"), 2)
