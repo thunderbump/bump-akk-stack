@@ -403,8 +403,10 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         rows = capture.stop()
         path = self.evidence_dir / "transcript.jsonl"
         path.write_text(self.scrub("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows)))
+        undecoded = sum(1 for r in rows if r["layer"] == "undecoded")
         self.result["transcript"] = {"file": str(path.relative_to(self.out)), "rows": len(rows),
-                                     "datagrams": len(capture.datagrams), "error": capture.error}
+                                     "datagrams": len(capture.datagrams), "undecoded": undecoded,
+                                     "error": capture.error or (f"{undecoded} undecoded datagrams" if undecoded else None)}
 
     def cleanup(self):
         if self.parker is not None:

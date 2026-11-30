@@ -324,12 +324,20 @@ class NativeJourney(guest.Journey):
             return [r for op in (OP_NEW_SPAWN, OP_ZONE_ENTRY) for r in self.app_rows(op) if r["t"] > self.death["t"]
                     and bytes.fromhex(r["body"]).startswith(F.RAT_NAME_PREFIX.encode())]
 
-        rows = self.wait(spawned, RESPAWN_WINDOW[1] + 5, "rat OP_NewSpawn after death", interval=POLL,
-                         watch=[self.zone, self.client])
-        # The fixture holds a second rat: the respawn must be spawn 10863's, back at its spawn point.
-        back = self.wait(lambda: F.fixture_rats(self.api.state()["nearby"]["entities"]), F.ROSTER_TIMEOUT,
+        # The fixture holds a second rat: the respawn is spawn 10863's, back at its spawn point, and its
+        # spawn packet is the one whose entity (the u32 after the name, as in the self spawn) is that rat.
+        back = self.wait(lambda: F.fixture_rats(self.api.state()["nearby"]["entities"]), RESPAWN_WINDOW[1] + 5,
                          "client roster has the fixture rat again", interval=POLL, watch=[self.zone, self.client])
+        rat = back[0]["id"]
         ev["roster_rat"] = back[0]
+
+        def entity(r):
+            body = bytes.fromhex(r["body"])
+            end = body.index(0)
+            return int.from_bytes(body[end + 1:end + 5], "little")
+
+        rows = self.wait(lambda: [r for r in spawned() if entity(r) == rat], F.ROSTER_TIMEOUT,
+                         "the fixture rat's spawn packet", interval=POLL, watch=[self.zone, self.client])
         delay = rows[0]["t"] - self.death["t"]
         ev["respawn"] = {"seq": rows[0]["seq"], "opcode": rows[0]["opcode"], "seconds_after_death": round(delay, 3)}
         low, high = RESPAWN_WINDOW

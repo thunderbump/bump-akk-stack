@@ -97,6 +97,24 @@ class TranscriptTest(unittest.TestCase):
         app_rows = [r for r in transcript.decode(rows, {world: "world"}) if r["layer"] == "app"]
         self.assertEqual([r.get("redacted", False) for r in app_rows], [True, False, True, False])
 
+    def request(self, code: int) -> bytes:
+        return b"\x00\x01" + struct.pack(">II", 3, code) + bytes(4)
+
+    def test_a_retried_request_keeps_the_session_and_a_new_code_starts_one(self):
+        rows = [(0.0, CLIENT, ZONE, self.request(7)), (0.01, ZONE, CLIENT, response(0)),
+                (0.1, ZONE, CLIENT, reliable(0, app(0x1111, b"a"))),
+                (0.2, CLIENT, ZONE, self.request(7)),  # retry: same code
+                (0.3, ZONE, CLIENT, reliable(1, app(0x2222, b"b"))),
+                (1.0, CLIENT, ZONE, self.request(8)), (1.01, ZONE, CLIENT, response(0)),  # reused port, new session
+                (1.1, ZONE, CLIENT, reliable(0, app(0x3333, b"c")))]
+        self.assertEqual([r["opcode"] for r in app_rows(transcript.decode(rows, PORTS))],
+                         ["0x1111", "0x2222", "0x3333"])
+
+    def test_a_bare_application_combined_packet_is_decoded(self):
+        bundle = b"\x00\x19" + bytes([3]) + app(0x4444, b"x") + bytes([3]) + app(0x5555, b"y")
+        rows = session(True, [(ZONE, CLIENT, bundle)])
+        self.assertEqual([r["opcode"] for r in app_rows(transcript.decode(rows, PORTS))], ["0x4444", "0x5555"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -140,7 +140,9 @@ def _app(data: bytes) -> list[tuple[int, bytes, bool]]:
 
 
 class _Session:
-    def __init__(self):
+    def __init__(self, key, connect_code: bytes = b""):
+        self.key = key
+        self.connect_code = connect_code
         self.crc = 0
         self.passes = (0, 0)
         self.reliable: dict[tuple[str, int], dict[int, tuple[float, int, bytes]]] = {}
@@ -148,8 +150,14 @@ class _Session:
 
 def decode(datagrams, ports: dict[int, str]) -> list[dict]:
     """Pure: datagrams [(t, src, dst, payload)] to transcript rows (see the module docstring)."""
-    sessions: dict[int, _Session] = {}
+    sessions: dict[tuple, _Session] = {}  # the current session per (client port, server port)
+    every: list[_Session] = []
     rows: list[dict] = []
+
+    def new_session(key, code=b""):
+        sessions[key] = _Session(key, code)
+        every.append(sessions[key])
+        return sessions[key]
 
     def protocol(t, base, stream_dir, session, data):
         if data[:1] != b"\x00":
@@ -189,10 +197,13 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
         base = {"stream": stream, "dir": direction}
         key = (client, server)
         if payload[:2] == b"\x00\x01":
-            sessions.setdefault(key, _Session())  # a retried request keeps what the session already carried
+            # A retried request (same connect code) keeps its session; a new code on a reused port starts one.
+            code = payload[6:10]
+            if key not in sessions or sessions[key].connect_code != code:
+                new_session(key, code)
             rows.append({**base, "layer": "session", "t": t, "kind": "session_request", "len": len(payload)})
             continue
-        session = sessions.setdefault(key, _Session())
+        session = sessions.get(key) or new_session(key)
         if payload[:2] == b"\x00\x02" and len(payload) >= 15:
             session.crc = payload[10]
             session.passes = (payload[11], payload[12])
@@ -206,13 +217,14 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
                     data = _decompress(data, 2 if data[:1] == b"\x00" else 1)
                 elif encode == 4:
                     raise ValueError("xor encode pass")
-            protocol(t, {**base, "_session": key}, direction, session, data)
+            protocol(t, {**base, "_session": session}, direction, session, data)
         except (ValueError, zlib.error, IndexError) as error:
             rows.append({**base, "layer": "undecoded", "t": t, "len": len(payload), "reason": str(error)})
 
     # Reliable data in sequence order, first copy of each sequence, fragments assembled.
     first_world_client = set()
-    for key, session in sessions.items():
+    for session in every:
+        key = session.key
         stream = ports.get(key[1])
         for (direction, channel), by_seq in session.reliable.items():
             pending = None
@@ -227,7 +239,7 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
                         continue
                     seq, data, pending = pending[0], bytes(pending[2]), None
                 for opcode, body, zero in _app(data):
-                    row = {"_session": key, "stream": stream, "dir": direction, "layer": "app", "t": t, "reliable": True,
+                    row = {"_session": session, "stream": stream, "dir": direction, "layer": "app", "t": t, "reliable": True,
                            "seq": seq, "opcode": f"0x{opcode:04x}", "len": len(body), "body": body.hex(),
                            **({"zero_prefix": True} if zero else {})}
                     rows.append(row)

@@ -542,7 +542,9 @@ that release's manifest. The dump is the eqemu-upstream production export at
 schema 9328/9055/0, which matches bf50825's `common/version.h`. It holds
 player data, so it stays private: the guest imports it into a fresh MariaDB
 under `output/native/db` and deletes that directory when the run ends. The
-host then deletes the run's copy of the bundle (`inputs/native`). The
+host then deletes the run's copy of the bundle (`inputs/native`) and, in
+case the guest was killed, the imported database (`artifacts.native_private_removed`).
+A transcript with undecoded datagrams also fails `guest_verdict`. The
 public PEQ seed used on 2026-11-24 is no longer on disk.
 
 `native.py` starts MariaDB, imports the dump, then runs loginserver, world

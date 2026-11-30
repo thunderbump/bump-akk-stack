@@ -690,10 +690,13 @@ def command_run(args) -> int:
         result["exit_code"] = exit_code
         result["finished_utc"] = utc()
         result["seconds"] = round(time.monotonic() - started, 3)
-        if run_dir and (run_dir / "inputs/native").exists():
-            # The bundle copy holds the private dump; the bundle itself remains the source.
-            shutil.rmtree(run_dir / "inputs/native", ignore_errors=True)
-            result.setdefault("artifacts", {})["native_inputs_removed"] = not (run_dir / "inputs/native").exists()
+        if run_dir and args.native:
+            # The bundle copy holds the private dump, and output/native/db its import; the guest removes the
+            # import, but a killed guest cannot. The bundle itself remains the source.
+            private = [run_dir / "inputs/native", run_dir / "output/native/db", run_dir / "output/native/shared"]
+            for path in private:
+                shutil.rmtree(path, ignore_errors=True)
+            result.setdefault("artifacts", {})["native_private_removed"] = not any(p.exists() for p in private)
         if run_dir and run_dir.exists():
             logs = run_dir / "output" / "logs"
             artifacts = result.setdefault("artifacts", {})
