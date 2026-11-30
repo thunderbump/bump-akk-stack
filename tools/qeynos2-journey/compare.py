@@ -468,11 +468,41 @@ def run_result(run: Path) -> dict:
     return result
 
 
+def split_bytes(difference: dict, rows: list[dict]) -> list[dict]:
+    """A bytes difference matched byte by byte: each byte to exactly one matching row (the epic's one rule per
+    item). Returns one part per covering row, one UNLISTED part for bytes no row covers, and one AMBIGUOUS part
+    for bytes more than one row covers."""
+    owners = collections.defaultdict(list)  # byte -> matching row indexes
+    for i, row in enumerate(rows):
+        if (difference["phase"] in row["phases"] and row["group"] == difference["group"]
+                and row["opcode"] == difference["opcode"] and row["kind"] == "bytes"
+                and ("spawn" not in row or row["spawn"] == difference.get("spawn"))):
+            for b in ranges_set(difference["bytes"]) & ranges_set(row["bytes"]):
+                owners[b].append(i)
+    parts = collections.defaultdict(set)
+    for b in ranges_set(difference["bytes"]):
+        who = owners.get(b, [])
+        parts[who[0] if len(who) == 1 else ("UNLISTED" if not who else "AMBIGUOUS")].add(b)
+    out = []
+    for key, found in sorted(parts.items(), key=lambda kv: str(kv[0])):
+        part = {**difference, "bytes": byte_ranges(found)}
+        if isinstance(key, int):
+            part.update(row=key, verdict=rows[key]["rule"])
+        else:
+            part.update(row=None, verdict=key)
+        out.append(part)
+    return out
+
+
 def compare(native, rust, native_b, rows, results: dict) -> dict:
     """``results`` maps native, native_b and rust to their run results."""
-    diffs = differences(native, rust, native_b)
-    used = set()
+    diffs = []
+    for d in differences(native, rust, native_b):
+        diffs += split_bytes(d, rows) if d["kind"] == "bytes" else [d]
+    used = {d["row"] for d in diffs if d.get("row") is not None}
     for d in diffs:
+        if d["kind"] == "bytes":
+            continue
         index = None if d["kind"] == "order" else covering(d, rows)
         d["row"] = index
         if index is not None:
@@ -485,7 +515,7 @@ def compare(native, rust, native_b, rows, results: dict) -> dict:
         problems = gameplay(native, rust, native_b, results)
     return {"differences": diffs, "outcome_problems": problems,
             "unused_rows": [i for i in range(len(rows)) if i not in used],
-            "passed": not problems and all(d["verdict"] != "UNLISTED" for d in diffs)}
+            "passed": not problems and all(d["verdict"] not in ("UNLISTED", "AMBIGUOUS") for d in diffs)}
 
 
 def compare_table(report: dict, names: dict[str, str]) -> str:
@@ -503,6 +533,7 @@ def compare_table(report: dict, names: dict[str, str]) -> str:
         lines.append(f"| | | | | | | unused differences row {i} |")
     lines.append(f"\n{'PASS' if report['passed'] else 'FAIL'}: "
                  f"{sum(d['verdict'] == 'UNLISTED' for d in report['differences'])} unlisted, "
+                 f"{sum(d['verdict'] == 'AMBIGUOUS' for d in report['differences'])} ambiguous, "
                  f"{len(report['outcome_problems'])} outcome problems")
     return "\n".join(lines) + "\n"
 

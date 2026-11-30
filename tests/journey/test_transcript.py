@@ -193,6 +193,22 @@ class CompareTest(unittest.TestCase):
         rust = [row("0x0001", "aa00cd", 0.1)] + self.rust[1:]  # a byte outside the noise floor
         self.assertFalse(self.run_compare(self.rows(), rust)["passed"])
 
+    def test_bytes_match_row_by_row(self):
+        # The Rust owner's request: one packet with a deliberate part and an ignored part (char-select).
+        native = [row("0x00d2", "0000000000", 0.1)]
+        rust = [row("0x00d2", "0100000102", 0.1)]
+        base = {"phases": ["entry"], "group": "zone/s2c/reliable", "opcode": "0x00d2", "kind": "bytes",
+                "reason": "test", "way_back": "port it"}
+        rows = [{**base, "bytes": [[0, 0]], "rule": "deliberate"}, {**base, "bytes": [[3, 4]], "rule": "ignored"}]
+        report = compare.compare(native, rust, native, rows, self.results)
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(sorted(d["verdict"] for d in report["differences"]), ["deliberate", "ignored"])
+        self.assertFalse(compare.compare(native, rust, native, rows[:1], self.results)["passed"])  # 3-4 unlisted
+        overlap = rows + [{**base, "bytes": [[4, 4]], "rule": "ignored"}]
+        report = compare.compare(native, rust, native, overlap, self.results)
+        self.assertIn("AMBIGUOUS", [d["verdict"] for d in report["differences"]])
+        self.assertFalse(report["passed"])
+
     def test_range_rule_checks_the_rust_value(self):
         rust = self.rust + [row("0x0002", "0099", 0.25)]  # Rust sends 0x0002 twice, native once
         rows = self.rows() + [{"phases": ["entry"], "group": "zone/s2c/reliable", "opcode": "0x0002",
