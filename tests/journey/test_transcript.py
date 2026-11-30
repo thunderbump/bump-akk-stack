@@ -140,6 +140,14 @@ class NoiseTest(unittest.TestCase):
         self.assertEqual(entry["order_differences"][0]["change"], "replace")
         self.assertEqual(report["gameplay/zone/s2c/unreliable"]["counts"]["0x7dfc"], [1, 2])
 
+    def test_unreliable_bodies_are_diffed(self):
+        # central-8y0i: two runs with the same unreliable count but a different body byte (PR 60 review).
+        a = [{"layer": "mark", "t": 0.0, "milestone": "move"}, row("0x7dfc", "0011", 0.1, reliable=False)]
+        b = [{"layer": "mark", "t": 0.0, "milestone": "move"}, row("0x7dfc", "0022", 0.1, reliable=False)]
+        report = compare.noise(a, b)["gameplay/zone/s2c/unreliable"]
+        self.assertEqual(report["counts"]["0x7dfc"], [1, 1])
+        self.assertEqual(report["bodies"]["0x7dfc"]["differing_bytes"], [[1, 1]])
+
     def test_identical_runs_have_no_noise(self):
         a = [row("0x0001", "aabbcc", 0.1)]
         self.assertEqual(compare.table(compare.noise(a, a), {}).count("\n"), 2)

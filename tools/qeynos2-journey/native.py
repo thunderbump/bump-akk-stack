@@ -346,18 +346,22 @@ class NativeJourney(guest.Journey):
 
         # The fixture holds a second rat: the respawn is spawn 10863's, back at its spawn point, and its
         # spawn packet is the one whose entity (the u32 after the name, as in the self spawn) is that rat.
-        back = self.wait(lambda: F.fixture_rats(self.api.state()["nearby"]["entities"]), RESPAWN_WINDOW[1] + 5,
-                         "client roster has the fixture rat again", interval=POLL, watch=[self.zone, self.client])
-        rat = back[0]["id"]
-        ev["roster_rat"] = back[0]
-
+        # One wait for both: the roster can still list the dead rat until native deletes its corpse
+        # (run 062323Z-06b3b6: roster read 1 s before the delete).
         def entity(r):
             body = bytes.fromhex(r["body"])
             end = body.index(0)
             return int.from_bytes(body[end + 1:end + 5], "little")
 
-        rows = self.wait(lambda: [r for r in spawned() if entity(r) == rat], F.ROSTER_TIMEOUT,
-                         "the fixture rat's spawn packet", interval=POLL, watch=[self.zone, self.client])
+        def respawned():
+            ids = {e["id"]: e for e in F.fixture_rats(self.api.state()["nearby"]["entities"])}
+            found = [(r, ids[entity(r)]) for r in spawned() if entity(r) in ids]
+            return found or None
+
+        found = self.wait(respawned, RESPAWN_WINDOW[1] + 5, "the fixture rat's spawn packet and roster entry",
+                          interval=POLL, watch=[self.zone, self.client])
+        rows = [found[0][0]]
+        ev["roster_rat"] = found[0][1]
         delay = rows[0]["t"] - self.death["t"]
         ev["respawn"] = {"seq": rows[0]["seq"], "opcode": rows[0]["opcode"], "seconds_after_death": round(delay, 3)}
         low, high = RESPAWN_WINDOW
