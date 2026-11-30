@@ -1335,6 +1335,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         if attack_on:
             # A settled renewal so the lease cannot lapse before the camp, then
             # confirm the client still holds attack on.
+            renew_at = time.monotonic()  # before the request: the lease cannot expire before renew_at + KILL_LEASE_MS
             with self.lease_keeper.lock:
                 self.lease_keeper.renew("journey-attack-hold-camp")
             require(self.api.state()["self"]["attack_on"], "client attack not on at camp")
@@ -1395,7 +1396,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                 sources["observer"] = self.auto_attack_rows(camp_at, time.monotonic(), trace=False)["observer"]
                 # Without the client trace's command attribution, time bounds it: the camp's attack-off comes
                 # promptly, while the lease renewed just before the camp cannot expire for KILL_LEASE_MS.
-                late = [r for r in sources["observer"] if r["on"] == 0 and r["t"] - camp_at > F.CAMP_ATTACK_OFF_S]
+                expiry = renew_at + F.KILL_LEASE_MS / 1000
+                late = [r for r in sources["observer"] if r["on"] == 0
+                        and (r["t"] - camp_at > F.CAMP_ATTACK_OFF_S or r["t"] >= expiry)]
                 if late:
                     raise CheckFailed(f"camp attack-off {round(late[0]['t'] - camp_at, 3)} s after the camp command: "
                                       f"not the camp's (a lease expiry?)")
