@@ -330,7 +330,7 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual((code, result["attack_confirmation"]), (0, "auto"))
 
     def test_server_area_from_revision_or_flag(self):
-        self.argv += ["--server-revision", "4070fad4658ab938f99bf4c74fecde90902a1ea4"]
+        self.argv += ["--server-revision", "78f2d4505acf54c42fdf421a30b170571e9c3a7a"]
         code, result = self.run_with(guest=guest_result())
         self.assertEqual((result["server_area"], result["server_pin"]["role"], result["server_pin"]["binary_matches"]),
                          ("box-corrected", "routine", False))
