@@ -160,6 +160,8 @@ class CompareTest(unittest.TestCase):
     native_b = [row("0x0001", "aaffcc", 0.1), row("0x0002", "0011", 0.2), row("0x0003", "ff", 0.3)]
     rust = [row("0x0001", "aa00cc", 0.1), row("0x0002", "0099", 0.2), row("0x0004", "ee", 0.3)]
     passed = {"status": "PASS", "variant": "routine"}
+    results = {"native": {**passed, "server_kind": "native"}, "native_b": {**passed, "server_kind": "native"},
+               "rust": {**passed, "server_kind": "rust"}}
 
     def rows(self):
         base = {"phases": ["entry"], "group": "zone/s2c/reliable", "reason": "test", "native_ref": None,
@@ -170,7 +172,7 @@ class CompareTest(unittest.TestCase):
 
     def run_compare(self, rows, rust=None):
         return compare.compare(self.native, rust or self.rust, self.native_b, compare.check_rows(rows),
-                               self.passed, self.passed)
+                               self.results)
 
     def test_listed_differences_pass_and_noise_bytes_are_not_compared(self):
         report = self.run_compare(self.rows())
@@ -204,6 +206,45 @@ class CompareTest(unittest.TestCase):
         del bad[0]["way_back"]
         with self.assertRaises(ValueError):
             compare.check_rows(bad)
-        report = compare.compare(self.native, self.rust, self.native_b, self.rows(), self.passed,
-                                 {"status": "FAIL", "variant": "routine", "first_failed_milestone": "stop"})
-        self.assertFalse(report["passed"])
+        failed = {**self.results, "rust": {"status": "FAIL", "variant": "routine", "server_kind": "rust",
+                                           "first_failed_milestone": "stop"}}
+        self.assertFalse(compare.compare(self.native, self.rust, self.native_b, self.rows(), failed)["passed"])
+        # The noise floor must be a second native run of the same journey (review of PR 62).
+        for wrong in ({"server_kind": "rust"}, {"variant": "kill-respawn"}):
+            results = {**self.results, "native_b": {**self.results["native_b"], **wrong}}
+            self.assertFalse(compare.compare(self.native, self.rust, self.native_b, self.rows(), results)["passed"])
+
+    def test_repeated_packets_keep_their_order(self):
+        native = [row("0x0001", "00", 0.1), row("0x0002", "00", 0.2), row("0x0001", "00", 0.3), row("0x0002", "00", 0.4)]
+        rust = [row("0x0001", "00", 0.1), row("0x0002", "00", 0.2), row("0x0002", "00", 0.3), row("0x0001", "00", 0.4)]
+        kinds = [d["kind"] for d in compare.differences(native, rust, native)]
+        self.assertEqual(kinds, ["order"])
+
+    def test_spawns_pair_by_name_and_ignore_ids(self):
+        def spawn(name, entity, filler):
+            body = name + b"\x00" + struct.pack("<I", entity) + bytes([filler]) * 270
+            return row("0x5089", body.hex(), 0.1)
+        native = [spawn(b"rat001", 3, 1), spawn(b"rat000", 2, 0)]
+        rust = [spawn(b"rat000", 9, 0), spawn(b"rat001", 8, 1)]  # other order, other IDs
+        self.assertEqual(compare.differences(native, rust, native), [])
+        rust[0] = spawn(b"rat000", 9, 5)
+        self.assertEqual([d["kind"] for d in compare.differences(native, rust, native)], ["bytes"])
+
+    def test_native_count_range(self):
+        native = [row("0x0001", "00", 0.1)]
+        native_b = [row("0x0001", "00", 0.1), row("0x0001", "00", 0.2)]
+        self.assertEqual(compare.differences(native, native_b, native_b), [])  # within native's 1-2
+        three = native_b + [row("0x0001", "00", 0.3)]
+        self.assertEqual([d["kind"] for d in compare.differences(native, three, native_b)], ["count"])
+
+    def test_gameplay_positions_against_native(self):
+        def update(x, t):
+            return row("0x7dfc", struct.pack("<18xf4xff12x", x, 3.125, 1194.0).hex(), t, reliable=False,
+                       direction="c2s")
+        mark = {"layer": "mark", "t": 0.0, "milestone": "move"}
+        native = [mark, update(-931.25, 0.1)]
+        self.assertEqual(compare.gameplay(native, native, native, self.results), [])
+        far = [mark, update(10000.0, 0.1)]
+        self.assertTrue(compare.gameplay(native, far, native, self.results))
+        many = [mark] + [update(-931.25, 0.1 + i / 100) for i in range(5)]
+        self.assertTrue(compare.gameplay(native, many, native, self.results))

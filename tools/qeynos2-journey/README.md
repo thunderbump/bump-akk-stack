@@ -622,19 +622,29 @@ scripts/qeynos2-journey compare NATIVE_RUN RUST_RUN --native-b NATIVE_RUN_2 \
 ```
 
 `compare` applies the central-yzof rules to two runs of the same journey,
-one native and one Rust (`compare.py`). It first removes the native noise
-floor: a count or body byte that differs between `NATIVE_RUN` and
-`NATIVE_RUN_2` is never compared. Then, by phase (`entry`, `gameplay` and
-`relog`, as in `noise`):
+one native and one Rust (`compare.py`). `NATIVE_RUN_2` sets the noise floor:
+all three runs must PASS the same journey, and the first and third must be
+native runs. Then, by phase (`entry`, `gameplay` and `relog`, as in
+`noise`):
 
 * Reliable rows in `entry` and `relog` are exact. An opcode native sends and
   Rust does not is `missing`, the reverse is `extra`. `count`, `length` and
-  `bytes` compare the k-th copy of each opcode on both sides. Order is
-  compared on the first copies of the opcodes both servers send, and an
-  order difference cannot be listed.
+  `bytes` compare the k-th copy of each opcode. Spawns (`0x5089`, `0x6097`)
+  are paired by name instead, and their spawn ID (ignored) and position words
+  (compared by range below) are skipped. Order covers every copy both servers
+  send (the first k of an opcode both send k times), and an order difference
+  cannot be listed. A body byte that differs between the two native runs is
+  never compared.
+* A count that differs between the two native runs is a range: Rust must
+  fall inside it (`missing` if Rust sends none).
 * Unreliable rows, and all of `gameplay`, are compared for `missing` and
-  `extra` only. Gameplay is otherwise judged by outcome: both runs PASS the
-  same journey.
+  `extra` only.
+* Ranges, which fail the run and cannot be listed: the self spawn's position
+  at entry and at relog (the saved position) and the client's last
+  position, each within 1 unit per axis of native; the number of client
+  position updates within half to twice the native range; and, for
+  kill-and-respawn, the respawn delay within 3 s of native. Each tolerance
+  is widened by the two native runs' own spread.
 
 Every remaining difference must match a row of the Rust repository's
 `native-differences.json`, a JSON array agreed with its owner:
