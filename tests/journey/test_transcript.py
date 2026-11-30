@@ -143,3 +143,59 @@ class NoiseTest(unittest.TestCase):
     def test_identical_runs_have_no_noise(self):
         a = [row("0x0001", "aabbcc", 0.1)]
         self.assertEqual(compare.table(compare.noise(a, a), {}).count("\n"), 2)
+
+
+class CompareTest(unittest.TestCase):
+    """central-yzof.2: native versus Rust under the central-yzof rules."""
+
+    native = [row("0x0001", "aabbcc", 0.1), row("0x0002", "0011", 0.2), row("0x0003", "ff", 0.3)]
+    native_b = [row("0x0001", "aaffcc", 0.1), row("0x0002", "0011", 0.2), row("0x0003", "ff", 0.3)]
+    rust = [row("0x0001", "aa00cc", 0.1), row("0x0002", "0099", 0.2), row("0x0004", "ee", 0.3)]
+    passed = {"status": "PASS", "variant": "routine"}
+
+    def rows(self):
+        base = {"phases": ["entry"], "group": "zone/s2c/reliable", "reason": "test", "native_ref": None,
+                "way_back": "send it", "bead": None}
+        return [{**base, "opcode": "0x0002", "kind": "bytes", "bytes": [[1, 1]], "rule": "deliberate"},
+                {**base, "opcode": "0x0003", "kind": "missing", "rule": "deliberate"},
+                {**base, "opcode": "0x0004", "kind": "extra", "rule": "ignored"}]
+
+    def run_compare(self, rows, rust=None):
+        return compare.compare(self.native, rust or self.rust, self.native_b, compare.check_rows(rows),
+                               self.passed, self.passed)
+
+    def test_listed_differences_pass_and_noise_bytes_are_not_compared(self):
+        report = self.run_compare(self.rows())
+        self.assertTrue(report["passed"], report)
+        # Byte 1 of 0x0001 differs between the two native runs: noise, never a difference.
+        self.assertFalse([d for d in report["differences"] if d["opcode"] == "0x0001"])
+
+    def test_deleting_a_row_fails(self):
+        for i in range(3):
+            rows = self.rows()
+            del rows[i]
+            self.assertFalse(self.run_compare(rows)["passed"], i)
+
+    def test_an_injected_difference_fails(self):
+        rust = list(self.rust) + [row("0x0005", "01", 0.4)]
+        report = self.run_compare(self.rows(), rust)
+        self.assertEqual([d["opcode"] for d in report["differences"] if d["verdict"] == "UNLISTED"], ["0x0005"])
+        rust = [row("0x0001", "aa00cd", 0.1)] + self.rust[1:]  # a byte outside the noise floor
+        self.assertFalse(self.run_compare(self.rows(), rust)["passed"])
+
+    def test_range_rule_checks_the_rust_value(self):
+        rust = self.rust + [row("0x0002", "0099", 0.25)]  # Rust sends 0x0002 twice, native once
+        rows = self.rows() + [{"phases": ["entry"], "group": "zone/s2c/reliable", "opcode": "0x0002",
+                               "kind": "count", "rule": "range", "range": [1, 2], "reason": "test"}]
+        self.assertTrue(self.run_compare(rows, rust)["passed"])
+        rows[-1]["range"] = [1, 1]
+        self.assertFalse(self.run_compare(rows, rust)["passed"])
+
+    def test_bad_rows_and_failed_outcome(self):
+        bad = self.rows()
+        del bad[0]["way_back"]
+        with self.assertRaises(ValueError):
+            compare.check_rows(bad)
+        report = compare.compare(self.native, self.rust, self.native_b, self.rows(), self.passed,
+                                 {"status": "FAIL", "variant": "routine", "first_failed_milestone": "stop"})
+        self.assertFalse(report["passed"])

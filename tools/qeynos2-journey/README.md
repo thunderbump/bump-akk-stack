@@ -613,6 +613,48 @@ In each phase, reliable and unreliable packets are aligned in order (apart),
 and the report lists order and count changes, length changes and the body
 bytes that differ.
 
+## Native comparison
+
+```sh
+scripts/qeynos2-journey compare NATIVE_RUN RUST_RUN --native-b NATIVE_RUN_2 \
+  --differences /abs/bump-eqemu-rust/native-differences.json \
+  [--opcodes BUNDLE/opcodes/patch_RoF2.conf] [--output report.json] [--emit unlisted.json]
+```
+
+`compare` applies the central-yzof rules to two runs of the same journey,
+one native and one Rust (`compare.py`). It first removes the native noise
+floor: a count or body byte that differs between `NATIVE_RUN` and
+`NATIVE_RUN_2` is never compared. Then, by phase (`entry`, `gameplay` and
+`relog`, as in `noise`):
+
+* Reliable rows in `entry` and `relog` are exact. An opcode native sends and
+  Rust does not is `missing`, the reverse is `extra`. `count`, `length` and
+  `bytes` compare the k-th copy of each opcode on both sides. Order is
+  compared on the first copies of the opcodes both servers send, and an
+  order difference cannot be listed.
+* Unreliable rows, and all of `gameplay`, are compared for `missing` and
+  `extra` only. Gameplay is otherwise judged by outcome: both runs PASS the
+  same journey.
+
+Every remaining difference must match a row of the Rust repository's
+`native-differences.json`, a JSON array agreed with its owner:
+
+```json
+{"phases": ["entry", "relog"], "group": "zone/s2c/reliable", "opcode": "0x6506",
+ "kind": "missing|extra|count|length|bytes", "bytes": [[0, 3]],
+ "rule": "deliberate|range|ignored", "range": [1, 2], "reason": "one line",
+ "native_ref": "file:line or null", "way_back": "one line or null", "bead": "central-xxxx or null"}
+```
+
+A `bytes` row must cover every differing byte. A `range` row bounds the Rust
+count or length. A `deliberate` row needs `way_back`. Anything unlisted
+fails (exit 1), and so does a failed outcome. A malformed file exits 2.
+Unused rows are reported but do not fail. `--emit` writes the unlisted
+differences as rows to fill in.
+
+The native guest seeds the character in a first session before capture
+starts, so both servers' transcripts begin with an existing character.
+
 ## Environment
 
 Each command starts its own `dockerd-rootless.sh` as a transient user systemd

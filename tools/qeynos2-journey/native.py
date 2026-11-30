@@ -247,8 +247,23 @@ class NativeJourney(guest.Journey):
         self.login = self.native_child("login", ["loginserver"])
         self.start_world_and_zone("1")
         self.endpoints = ENDPOINTS
+        self.seed_character(ev)
         self.start_transcript(ENDPOINTS)
         ev["endpoints"] = ENDPOINTS._asdict()
+
+    def seed_character(self, ev) -> None:
+        """Create the character in a first session before capture starts, as the Rust fixture has it already.
+
+        The journey's own first session then enters an existing character, like on the Rust server, so the
+        comparison holds no ApproveName/CharacterCreate rows (agreed with the bump-eqemu-rust owner).
+        """
+        seed = self.start_client("client0-seed", self.endpoints)
+        state = self.await_ready(self.zone, seed)
+        ev["seed_ready_position"] = state["self"]["server_position"]
+        seed.exit = seed.stop(F.CHILD_STOP_TIMEOUT)
+        ev["seed_exit"] = seed.exit
+        require(seed.exit["group_absent"], "seed client processes remain")
+        del self.profile["login"]["character_create"]
 
     def m_entry(self, ev):
         self.client = self.start_client("client1", self.endpoints)

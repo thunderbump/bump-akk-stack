@@ -156,3 +156,217 @@ def command_noise(args) -> int:
         Path(args.output).write_text(json.dumps(out, indent=1) + "\n")
     print(table(report, names), end="")
     return 0
+
+
+# ---- native versus Rust (central-yzof.2) -----------------------------------
+#
+# ``compare NATIVE RUST --native-b NATIVE_B --differences FILE`` applies the
+# central-yzof rules. The native noise floor (``noise NATIVE NATIVE_B``) is
+# removed first: a count or a byte that differs between two native runs is
+# never compared. Then:
+#
+# * entry and relog, reliable rows: exact. An opcode native sends and Rust
+#   does not is ``missing``, the reverse ``extra``; ``count``, ``length`` and
+#   ``bytes`` compare the k-th copy of each opcode on both sides. Order is
+#   compared on the first copies of the opcodes both send; an order
+#   difference cannot be listed.
+# * entry and relog, unreliable rows, and all of gameplay: ``missing`` and
+#   ``extra`` only. Gameplay is otherwise judged by outcome: both runs PASS
+#   the same journey's milestones.
+#
+# Every remaining difference must match a row of the Rust repo's
+# ``native-differences.json`` (format agreed with its owner): ``phases``,
+# ``group``, ``opcode``, ``kind`` (and ``bytes`` covering every differing
+# byte), with ``rule`` ``deliberate`` or ``ignored``, or ``range`` with
+# ``range`` holding the Rust value. Anything unlisted fails.
+
+EXACT_PHASES = ("entry", "relog")
+KINDS = ("missing", "extra", "count", "length", "bytes")
+RULES = ("deliberate", "range", "ignored")
+
+
+def ranges_set(ranges) -> set[int]:
+    return {i for start, end in ranges or [] for i in range(start, end + 1)}
+
+
+def first_copies(rows: list[dict], keep: set[str]) -> list[str]:
+    seen, out = set(), []
+    for row in rows:
+        if row["opcode"] in keep and row["opcode"] not in seen:
+            seen.add(row["opcode"])
+            out.append(row["opcode"])
+    return out
+
+
+def differences(native: list[dict], rust: list[dict], native_b: list[dict]) -> list[dict]:
+    """Every native-versus-Rust difference left once the native noise floor is removed."""
+    floor = noise(native, native_b)
+    out = []
+    pn, pr = phases(native), phases(rust)
+    for phase in PHASES:
+        gn, gr = groups(pn[phase]), groups(pr[phase])
+        for key in sorted(set(gn) | set(gr)):
+            group = "/".join(key)
+            a, b = gn.get(key, []), gr.get(key, [])
+            fl = floor.get(f"{phase}/{group}", {})
+            ca = collections.Counter(r["opcode"] for r in a)
+            cb = collections.Counter(r["opcode"] for r in b)
+            noisy_counts = {op for op, (x, y) in fl.get("counts", {}).items() if x != y}
+            exact = phase in EXACT_PHASES and key[2] == "reliable"
+            base = {"phase": phase, "group": group}
+            for op in sorted(set(ca) | set(cb)):
+                if not cb[op]:
+                    out.append({**base, "opcode": op, "kind": "missing", "native": ca[op], "rust": 0})
+                elif not ca[op]:
+                    out.append({**base, "opcode": op, "kind": "extra", "native": 0, "rust": cb[op]})
+                elif exact and ca[op] != cb[op] and op not in noisy_counts:
+                    out.append({**base, "opcode": op, "kind": "count", "native": ca[op], "rust": cb[op]})
+            if not exact:
+                continue
+            shared = set(ca) & set(cb)
+            order_a, order_b = first_copies(a, shared), first_copies(b, shared)
+            if order_a != order_b:
+                out.append({**base, "opcode": None, "kind": "order", "native": order_a, "rust": order_b})
+            for op in sorted(shared):
+                noisy = ranges_set((fl.get("bodies", {}).get(op) or {}).get("differing_bytes"))
+                lengths, differing = [], set()
+                for x, y in zip([r for r in a if r["opcode"] == op], [r for r in b if r["opcode"] == op]):
+                    if x["len"] != y["len"]:
+                        lengths.append([x["len"], y["len"]])
+                    elif not (x.get("redacted") or y.get("redacted")):
+                        bx, by = bytes.fromhex(x["body"]), bytes.fromhex(y["body"])
+                        differing |= {i for i in range(len(bx)) if bx[i] != by[i]} - noisy
+                if lengths:
+                    out.append({**base, "opcode": op, "kind": "length", "native": [n for n, _ in lengths],
+                                "rust": [r for _, r in lengths]})
+                if differing:
+                    out.append({**base, "opcode": op, "kind": "bytes", "bytes": byte_ranges(differing)})
+    return out
+
+
+def check_rows(rows) -> list[dict]:
+    """The differences file, validated against the agreed format; raises ValueError on a bad row."""
+    if not isinstance(rows, list):
+        raise ValueError("the differences file must hold one JSON array")
+    for i, row in enumerate(rows):
+        where = f"row {i}"
+        if not isinstance(row, dict):
+            raise ValueError(f"{where} is not an object")
+        if not (isinstance(row.get("phases"), list) and set(row["phases"]) <= set(PHASES) and row["phases"]):
+            raise ValueError(f"{where}: phases must list {PHASES}")
+        if row.get("kind") not in KINDS or row.get("rule") not in RULES:
+            raise ValueError(f"{where}: kind must be one of {KINDS} and rule one of {RULES}")
+        if not isinstance(row.get("group"), str) or not isinstance(row.get("opcode"), str):
+            raise ValueError(f"{where}: group and opcode are strings")
+        if not isinstance(row.get("reason"), str) or not row["reason"]:
+            raise ValueError(f"{where}: reason is required")
+        if row["kind"] == "bytes" and not row.get("bytes"):
+            raise ValueError(f"{where}: kind bytes needs bytes")
+        if row["rule"] == "range" and not (isinstance(row.get("range"), list) and len(row["range"]) == 2):
+            raise ValueError(f"{where}: rule range needs range [lo, hi]")
+        if row["rule"] == "deliberate" and not row.get("way_back"):
+            raise ValueError(f"{where}: a deliberate row needs way_back")
+    return rows
+
+
+def rust_values(difference: dict) -> list:
+    value = difference.get("rust")
+    return value if isinstance(value, list) else [value]
+
+
+def covering(difference: dict, rows: list[dict]) -> int | None:
+    """Index of the first row that accepts this difference, or None."""
+    for i, row in enumerate(rows):
+        if (difference["phase"] not in row["phases"] or row["group"] != difference["group"]
+                or row["opcode"] != difference["opcode"] or row["kind"] != difference["kind"]):
+            continue
+        if difference["kind"] == "bytes" and not ranges_set(difference["bytes"]) <= ranges_set(row["bytes"]):
+            continue
+        if row["rule"] == "range":
+            low, high = row["range"]
+            if not all(isinstance(v, (int, float)) and low <= v <= high for v in rust_values(difference)):
+                continue
+        return i
+    return None
+
+
+def outcome(native_result: dict, rust_result: dict) -> list[str]:
+    """Gameplay outcome: both runs PASS the same journey."""
+    problems = []
+    if native_result.get("variant") != rust_result.get("variant"):
+        problems.append(f"variants differ: {native_result.get('variant')} vs {rust_result.get('variant')}")
+    for side, result in (("native", native_result), ("rust", rust_result)):
+        if result.get("status") != "PASS":
+            problems.append(f"{side} run {result.get('run_id')} is {result.get('status')} "
+                            f"at {result.get('first_failed_milestone')}")
+    return problems
+
+
+def run_result(run: Path) -> dict:
+    run = Path(run)
+    return json.loads((run if run.name == "result.json" else run / "result.json").read_text())
+
+
+def compare(native, rust, native_b, rows, native_result, rust_result) -> dict:
+    diffs = differences(native, rust, native_b)
+    used = set()
+    for d in diffs:
+        index = None if d["kind"] == "order" else covering(d, rows)
+        d["row"] = index
+        if index is not None:
+            used.add(index)
+            d["verdict"] = rows[index]["rule"]
+        else:
+            d["verdict"] = "UNLISTED"
+    problems = outcome(native_result, rust_result)
+    return {"differences": diffs, "outcome_problems": problems,
+            "unused_rows": [i for i in range(len(rows)) if i not in used],
+            "passed": not problems and all(d["verdict"] != "UNLISTED" for d in diffs)}
+
+
+def compare_table(report: dict, names: dict[str, str]) -> str:
+    lines = ["| Phase | Group | Opcode | Kind | Native | Rust | Verdict |", "| --- | --- | --- | --- | --- | --- | --- |"]
+    for d in report["differences"]:
+        native = d.get("native", "")
+        rust = d.get("rust", d.get("bytes", ""))
+        op = f"{d['opcode']} {names.get(d['opcode'], '')}".strip() if d["opcode"] else ""
+        lines.append(f"| {d['phase']} | {d['group']} | {op} | {d['kind']} | {native} | {rust} | {d['verdict']} |")
+    for problem in report["outcome_problems"]:
+        lines.append(f"| gameplay | | | outcome | | | FAIL: {problem} |")
+    for i in report["unused_rows"]:
+        lines.append(f"| | | | | | | unused differences row {i} |")
+    lines.append(f"\n{'PASS' if report['passed'] else 'FAIL'}: "
+                 f"{sum(d['verdict'] == 'UNLISTED' for d in report['differences'])} unlisted, "
+                 f"{len(report['outcome_problems'])} outcome problems")
+    return "\n".join(lines) + "\n"
+
+
+def unlisted_rows(report: dict) -> list[dict]:
+    """The unlisted differences as rows in the file's format, for the Rust owner to fill in."""
+    out = []
+    for d in report["differences"]:
+        if d["verdict"] != "UNLISTED" or d["kind"] == "order":
+            continue
+        row = {"phases": [d["phase"]], "group": d["group"], "opcode": d["opcode"], "kind": d["kind"],
+               "rule": None, "reason": "", "native_ref": None, "way_back": None, "bead": None,
+               "native": d.get("native"), "rust": d.get("rust")}
+        if d["kind"] == "bytes":
+            row["bytes"] = d["bytes"]
+        out.append(row)
+    return out
+
+
+def command_compare(args) -> int:
+    try:
+        rows = check_rows(json.loads(Path(args.differences).read_text()))
+    except (OSError, ValueError) as error:
+        print(f"differences file: {error}")
+        return 2
+    report = compare(load(args.native), load(args.rust), load(args.native_b), rows,
+                     run_result(args.native), run_result(args.rust))
+    if args.output:
+        Path(args.output).write_text(json.dumps(report, indent=1) + "\n")
+    if args.emit:
+        Path(args.emit).write_text(json.dumps(unlisted_rows(report), indent=1) + "\n")
+    print(compare_table(report, opcode_names(args.opcodes)), end="")
+    return 0 if report["passed"] else 1
