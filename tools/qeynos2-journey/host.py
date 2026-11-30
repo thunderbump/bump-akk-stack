@@ -291,9 +291,34 @@ class Container:
         return out
 
 
+def store_input(source: Path, target: Path, store: Path) -> None:
+    """Place ``source`` at ``target`` as a hardlink to its one copy in ``store`` (named by its sha256).
+
+    The store keeps each input binary once (central-3mbr); ``result.json`` still records the hashes. A copy whose
+    hash differs from the source's is refused. On another filesystem the run gets a plain copy instead.
+    """
+    store.mkdir(mode=0o700, parents=True, exist_ok=True)
+    digest = sha256(source)
+    stored = store / digest
+    if not stored.exists():
+        tmp = store / f".tmp-{secrets.token_hex(8)}"
+        shutil.copyfile(source, tmp)
+        if sha256(tmp) != digest:
+            tmp.unlink()
+            raise UsageError(f"{source} changed while copying")
+        tmp.chmod(0o500)
+        os.replace(tmp, stored)
+    try:
+        os.link(stored, target)
+    except OSError:
+        shutil.copyfile(stored, target)
+        target.chmod(0o500)
+
+
 def stage_inputs(args, run_dir: Path) -> dict:
     inputs = run_dir / "inputs"
     inputs.mkdir(mode=0o700)
+    store = run_dir.parent.parent / "inputs-store"  # beside runs/
     identity = {}
     native = getattr(args, "native", None)
     roles = (("client", args.client),) if native else (("server", args.server), ("client", args.client))
@@ -302,8 +327,7 @@ def stage_inputs(args, run_dir: Path) -> dict:
         if not source.is_file():
             raise UsageError(f"--{role} {given} is not a file")
         target = inputs / role
-        shutil.copyfile(source, target)
-        target.chmod(0o500)
+        store_input(source, target, store)
         record = file_identity(source)
         copied = sha256(target)
         if copied != record["sha256"]:
@@ -321,8 +345,7 @@ def stage_inputs(args, run_dir: Path) -> dict:
         (inputs / "ctl").mkdir(mode=0o700)
         # The sibling is copied from the verified staged client, so the CLI starts the recorded binary.
         for source, name in ((ctl, "eqoxide-headless-ctl"), (inputs / "client", "eqoxide-headless")):
-            shutil.copyfile(source, inputs / "ctl" / name)
-            (inputs / "ctl" / name).chmod(0o500)
+            store_input(source, inputs / "ctl" / name, store)
         identity["ctl"] = file_identity(ctl)
         if sha256(inputs / "ctl" / "eqoxide-headless-ctl") != identity["ctl"]["sha256"]:
             raise UsageError("--ctl changed while copying")
@@ -864,6 +887,59 @@ def command_prepare_native(args) -> int:
     return EXIT_PASS
 
 
+def du_bytes(path: Path) -> int:
+    """Disk use as du reports it (hardlinked files counted once)."""
+    return int(subprocess.run(["du", "-sb", str(path)], check=True, capture_output=True, text=True).stdout.split()[0])
+
+
+def command_dedupe_inputs(args) -> int:
+    """One-off pass: replace byte-identical input copies in existing runs with hardlinks to the store.
+
+    Nothing that is not a byte-identical duplicate is removed: a file is replaced only by a hardlink to a store
+    file with the same sha256, and every input is hashed again afterwards. Writes a JSON report with each file's
+    hash before and after and the disk use before and after.
+    """
+    state_root = Path(args.state_root).expanduser().resolve()
+    runs = outside_repo(Path(args.runs) if args.runs else state_root / "runs")
+    store = runs.parent / "inputs-store"
+    store.mkdir(mode=0o700, exist_ok=True)
+    report = {"runs": str(runs), "store": str(store), "started_utc": utc(),
+              "bytes_before": {"runs": du_bytes(runs), "store": du_bytes(store), "both": du_bytes_pair(runs, store)}}
+    files, linked, adopted = {}, 0, 0
+    with harness_lock(state_root):
+        for path in sorted(runs.glob("*/inputs/**/*")):
+            if not path.is_file() or path.is_symlink():
+                continue
+            before = sha256(path)
+            stored = store / before
+            if not stored.exists():
+                os.link(path, stored)  # the store adopts this copy: no bytes move
+                adopted += 1
+            elif not os.path.samefile(path, stored):
+                if sha256(stored) != before:
+                    raise EnvironmentFailure(f"store file {stored} does not match its name")
+                tmp = path.with_name(f".{path.name}.dedupe-{secrets.token_hex(4)}")
+                os.link(stored, tmp)
+                os.replace(tmp, path)
+                linked += 1
+            files[str(path.relative_to(runs))] = {"before": before, "after": sha256(path)}
+    changed = [p for p, h in files.items() if h["before"] != h["after"]]
+    report.update(files=len(files), replaced_by_links=linked, adopted_into_store=adopted, changed=changed,
+                  bytes_after={"runs": du_bytes(runs), "store": du_bytes(store),
+                               "both": du_bytes_pair(runs, store)},
+                  finished_utc=utc())
+    out = Path(args.report).expanduser()
+    write_json(out, {**report, "hashes": files})
+    print(json.dumps(report, indent=2))
+    return EXIT_PASS if not changed else EXIT_FAIL
+
+
+def du_bytes_pair(a: Path, b: Path) -> int:
+    """Disk use of two trees together, hardlinks shared between them counted once."""
+    out = subprocess.run(["du", "-scb", str(a), str(b)], check=True, capture_output=True, text=True).stdout
+    return int(out.strip().splitlines()[-1].split()[0])
+
+
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(prog="qeynos2-journey", description=__doc__)
     top.add_argument("--state-root", default=str(DEFAULT_STATE_ROOT),
@@ -923,6 +999,10 @@ def parser() -> argparse.ArgumentParser:
     cmp.add_argument("--output", help="write the full JSON report here")
     cmp.add_argument("--emit", help="write the unlisted differences here as rows in the file's format")
     cmp.set_defaults(func=compare.command_compare)
+    dedupe = sub.add_parser("dedupe-inputs", help="one-off: hardlink identical input copies in runs to the store")
+    dedupe.add_argument("--runs", help="the runs folder (default STATE_ROOT/runs)")
+    dedupe.add_argument("--report", required=True, help="write the JSON report (hashes before/after, disk use) here")
+    dedupe.set_defaults(func=command_dedupe_inputs)
     native = sub.add_parser("prepare-native", help="assemble a pinned native server bundle for run --native")
     native.add_argument("--bin", required=True, help="directory with loginserver, world, zone and shared_memory")
     native.add_argument("--source-repo", required=True, help="the native source checkout the binaries were built from")

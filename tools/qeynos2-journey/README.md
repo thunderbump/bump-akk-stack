@@ -95,7 +95,12 @@ scripts/qeynos2-journey run \
   --maps /abs/dir-with-qeynos2.map-and-qeynos2.wtr
 ```
 
-The script hashes and copies every input and records those hashes. It never
+The script hashes every input and records those hashes. The server, client
+and ctl binaries are kept once in `inputs-store/<sha256>` beside the runs
+folder and hardlinked into each run's `inputs/` (a plain copy on another
+filesystem); maps and the harness are copied. `scripts/qeynos2-journey
+dedupe-inputs --report FILE` is the one-off pass that hardlinked existing
+runs' byte-identical inputs to the store (central-3mbr). It never
 compares against a hard-coded binary hash. `--server-revision` and
 `--client-revision` are labels only. The script does not check that a binary
 was built from the named revision. Use `build-server` to produce a binary

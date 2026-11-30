@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+import shutil
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -505,3 +506,39 @@ class Cli(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InputStore(unittest.TestCase):
+    """central-3mbr: inputs are stored once by sha256 and hardlinked into runs."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.store = self.root / "inputs-store"
+
+    def test_store_input_links_one_copy(self):
+        source = self.root / "client"
+        source.write_bytes(b"client bytes")
+        first, second = self.root / "a", self.root / "b"
+        host.store_input(source, first, self.store)
+        host.store_input(source, second, self.store)
+        stored = self.store / host.sha256(source)
+        self.assertTrue(os.path.samefile(first, stored) and os.path.samefile(second, stored))
+        self.assertEqual(first.read_bytes(), b"client bytes")
+        self.assertEqual(len(list(self.store.iterdir())), 1)
+
+    def test_dedupe_links_identical_copies_and_keeps_bytes(self):
+        runs = self.root / "runs"
+        for run, body in (("r1", b"same"), ("r2", b"same"), ("r3", b"other")):
+            (runs / run / "inputs").mkdir(parents=True)
+            (runs / run / "inputs" / "client").write_bytes(body)
+        report = self.root / "report.json"
+        args = argparse.Namespace(state_root=str(self.root), runs=str(runs), report=str(report))
+        with mock.patch.object(host, "outside_repo", lambda p: Path(p).resolve()):
+            self.assertEqual(host.command_dedupe_inputs(args), host.EXIT_PASS)
+        r1, r2, r3 = (runs / r / "inputs" / "client" for r in ("r1", "r2", "r3"))
+        self.assertTrue(os.path.samefile(r1, r2))
+        self.assertFalse(os.path.samefile(r1, r3))
+        self.assertEqual((r1.read_bytes(), r3.read_bytes()), (b"same", b"other"))
+        data = json.loads(report.read_text())
+        self.assertEqual((data["files"], data["changed"]), (3, []))
