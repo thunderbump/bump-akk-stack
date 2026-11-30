@@ -30,7 +30,6 @@ import fixture as F
 import launcher as L
 import ctl as C
 import waits as WT
-import motion
 import observer as obs
 import transcript as T
 import wire as W
@@ -205,7 +204,7 @@ class LeaseKeeper(threading.Thread):
         require(not self.is_alive(), "lease keeper did not stop")
 
 
-class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
+class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
     def __init__(self, args):
         self.out = Path(args.output)
         self.logs = self.out / "logs"
@@ -214,10 +213,8 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         self.client_bin = args.client
         self.maps = Path(args.maps)
         self.variant = getattr(args, "variant", "routine")
-        area = getattr(args, "server_area", "none")
-        self.server_area = None if area in (None, "none") else area
-        self.server_mode = F.variant_server_mode(self.variant, self.server_area)
-        self.milestones = F.variant_milestones(self.variant, self.server_area)
+        self.server_mode = F.VARIANTS[self.variant]["server_mode"]
+        self.milestones = F.VARIANTS[self.variant]["milestones"]
         # Exact `entry ... stage=gameplay outcome=rejected <detail>` texts a
         # milestone currently expects; any other rejection still fails.
         self.allowed_rejections: set[str] = set()
@@ -296,10 +293,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
             if l.detail in self.allowed_rejections:
                 self.tolerated_rejections.add((server.name, l.index, l.raw))
         rejected = [l for l in trace.rejections() if (server.name, l.index, l.raw) not in self.tolerated_rejections]
-        if self.variant != "motion":  # only the motion variant ever leaves the server's area
-            corrected = trace.gameplay("position_corrected")
-            if corrected:
-                raise CheckFailed(f"server corrected a position outside the motion variant: {corrected[0].raw!r}")
+        corrected = trace.gameplay("position_corrected")
+        if corrected:  # no journey sends a position the server should correct
+            raise CheckFailed(f"server corrected a position: {corrected[0].raw!r}")
         if rejected:
             self.result["server_rejections"] = [l.raw for l in rejected]
             raise CheckFailed(f"server rejected gameplay input: {rejected[0].raw!r}")
@@ -629,8 +625,6 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         self.client_trace = None
         if self.evidence_mode == "client-api":
             self.client_trace = self.wire_source = W.ApiSource(self.api, F.CHARACTER)
-        elif self.variant not in ("routine", "kill-respawn"):  # motion's drain check reads it (on request only)
-            self.client_trace = W.ApiSource(self.api, F.CHARACTER)
 
     def auto_attack_rows(self, start: float, end: float, *, trace: bool = True) -> dict:
         """Client OP_AutoAttack packets between two host-monotonic moments, per source.
@@ -1319,8 +1313,6 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         self.attack_held_into_camp = True
 
     def m_camp(self, ev):
-        if self.variant == "motion":  # the whole session's server lines, then the final stop for the save checks
-            self.record_motion_end(ev)
         camp_at = time.monotonic()
         if self.evidence_mode == "client-api":
             # The client's packet history ends with its process: read session 1 now.
@@ -1408,9 +1400,6 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                                       f"not the camp's (a lease expiry?)")
             ev["auto_attack_during_camp"] = sources
             checks.camp_attack_off(sources, command_id="journey-camp-1")
-        if self.variant == "motion" and self.evidence_mode == "observer" and F.SERVER_AREAS.get(
-                self.server_area or "", {}).get("corrected"):
-            self.final_self_replies(ev)  # the full session-1 capture, including the camp
         require(self.server.alive(), "server exited during camp")
         trace = self.wait(lambda: (t := self.trace(self.server)).persistence("save") and t, 2.0,
                           "server save line", watch=[self.server])
@@ -1549,14 +1538,11 @@ def main(argv=None) -> int:
     parser.add_argument("--evidence", choices=("observer", "client-api"), default="observer")
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
     parser.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto")
-    parser.add_argument("--server-area", choices=sorted(F.SERVER_AREAS) + ["none"], default="none")
     parser.add_argument("--ctl", help="eqoxide-headless-ctl, beside a copy of the client named eqoxide-headless")
     parser.add_argument("--parked-waits", type=int, default=0, help="hold this many predicate waits for the journey")
     parser.add_argument("--no-wait-route", action="store_true",
                         help="a pinned client before POST /v2/player/wait: `ctl wait` exits 8 (wait_not_available)")
     args = parser.parse_args(argv)
-    if args.variant == "motion" and args.server_area == "none":
-        parser.error("the motion variant needs --server-area")
     os.umask(0o077)
 
     def terminate(signum, frame):

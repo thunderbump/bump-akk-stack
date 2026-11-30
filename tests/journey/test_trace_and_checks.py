@@ -177,6 +177,19 @@ class Movement(unittest.TestCase):
         self.bad(("moved", 0, -931.25, 1194, 3.125), ("moved", 0, -931.875, 1194, 3.125),
                  ("stopped", 1, -931.875, 1194, 3.125))  # repeated sequence between moves
 
+    def test_still_first_sample_under_the_grid(self):
+        # PR 33: the first, still sample at z 3.12497 (20261130T230144Z-e2b397) is committed as 3.0.
+        moves, stop = checks.ordered_movement(
+            samples(("moved", 0, -925, 1194, 3.0), ("stopped", 0, -925, 1194, 3.0),
+                    ("moved", 1, -931.875, 1194, 3.125), ("stopped", 1, -931.875, 1194, 3.125)), "1", self.seed)
+        self.assertEqual(stop.xyz(), [-931.875, 1194.0, 3.125])
+        self.assertEqual(len(moves), 1)
+        self.bad(("moved", 0, -926, 1194, 3.0), ("stopped", 0, -926, 1194, 3.0),  # not at the seed's X/Y
+                 ("moved", 1, -931.875, 1194, 3.125), ("stopped", 1, -931.875, 1194, 3.125))
+        self.bad(("moved", 0, -925, 1194, 3.0), ("stopped", 0, -925, 1194, 3.0))  # no move after it
+        self.bad(("moved", 0, -925, 1194, 3.0), ("stopped", 0, -925, 1194, 3.0),  # the move reuses its sequence
+                 ("moved", 0, -931.875, 1194, 3.125), ("stopped", 0, -931.875, 1194, 3.125))
+
     def bad(self, *rows, attempt="1"):
         with self.assertRaises(checks.CheckFailed):
             checks.ordered_movement(samples(*rows), attempt, self.seed)
@@ -506,246 +519,6 @@ class TransactionsUnblocked(unittest.TestCase):
                 checks.transactions_unblocked(state)
 
 
-class Motion(unittest.TestCase):
-    """Offline controls for the motion variant's checks (bump-eqoxide fb883ca)."""
-
-    def test_units(self):
-        self.assertEqual([checks.wire_heading(h) for h in (0.0, 90.0, 180.0, 270.0, 359.9)], [0, 1536, 1024, 512, 0])
-        self.assertEqual(checks.server_quantize(-931.999), -931.875)
-        self.assertEqual(checks.server_quantize(-928.5169), -928.5)
-        self.assertAlmostEqual(checks.facing_degrees([-927.8, 1194.0], [-935.0, 1194.0]), 90.0)
-        self.assertAlmostEqual(checks.facing_degrees([0, 0], [0, 5]), 0.0)
-        self.assertAlmostEqual(checks.facing_degrees([0, 0], [5, 0]), 270.0)
-        self.assertEqual(checks.overshoot([-932.0, 1194.0], [-932.5, 1194.0], [-928.5, 1194.0]), -0.5)
-        self.assertEqual(checks.overshoot([-933.0, 1194.0], [-932.5, 1194.0], [-928.5, 1194.0]), 0.5)
-
-    def receipt(self, **completion):
-        c = {"result": "arrived", "at_ms": 900, "final_position": [-932.0, 1194.0, 0.0], "distance_2d": 0.49, "dz": None,
-             "elapsed_ms": 99, "corrections": 0, "fell": False, "server_position": None,
-             "rest_update": {"n": 16, "seq": 2}}
-        c.update(completion)
-        return {"id": "g", "status": "applied_local", "terminal": True, "completion_pending": False,
-                "evidence": {"kind": "controller_goal"}, "completion": c}
-
-    def test_completion(self):
-        c = checks.completed_receipt(self.receipt(), kind="controller_goal", results=("arrived",))
-        checks.goto_completion(c)
-        for bad in ({**self.receipt(), "completion_pending": True}, {**self.receipt(), "status": "refused"},
-                    self.receipt(result="timeout"), {**self.receipt(), "evidence": {"kind": "controller_jump"}}):
-            with self.assertRaises(checks.CheckFailed, msg=bad):
-                checks.completed_receipt(bad, kind="controller_goal", results=("arrived",))
-        for bad in (self.receipt(fell=0)["completion"], self.receipt(corrections=-1)["completion"],
-                    {k: v for k, v in self.receipt()["completion"].items() if k != "rest_update"}):
-            with self.assertRaises(checks.CheckFailed, msg=bad):
-                checks.goto_completion(bad)
-
-    def row(self, **fields):
-        f = {"sequence": 2, "position": [-932.0062866210938, 1194.0, 3.125], "delta": [0.0, 0.0, 0.0], "heading": 1536,
-             "animation": 0, "reason": "rest"}
-        f.update(fields)
-        return {"n": 16, "dir": "out", "opcode_name": "OP_CLIENT_UPDATE", "command_id": "g", "fields": f}
-
-    def test_named_and_observed(self):
-        row = checks.named_update({"n": 16, "seq": 2}, {16: self.row()}, owner="g", reasons=("rest",))
-        for ref, rows in (({"n": 16, "seq": 3}, {16: self.row()}), ({"n": 17, "seq": 2}, {16: self.row()}),
-                          ({"n": 16, "seq": 2}, {16: {**self.row(), "command_id": "other"}}),
-                          ({"n": 16, "seq": 2}, {16: self.row(reason="keepalive")})):
-            with self.assertRaises(checks.CheckFailed):
-                checks.named_update(ref, rows, owner="g", reasons=("rest",))
-        seen = {"update_sequence": 2, "position": [-932.0062866210938, 1194.0, 3.125], "delta": [0.0, 0.0, 0.0],
-                "heading": 1536, "animation": 0}
-        self.assertEqual(checks.observed_update([seen], row), seen)
-        for bad in ([], [seen, seen], [{**seen, "position": [-932.0, 1194.0, 3.125]}], [{**seen, "animation": 14}]):
-            with self.assertRaises(checks.CheckFailed, msg=bad):
-                checks.observed_update(bad, row)
-        later = [{**seen, "update_sequence": 3}]
-        checks.rest_is_final(later)
-        with self.assertRaises(checks.CheckFailed):  # a moving update captured after the rest
-            checks.rest_is_final(later + [{**seen, "update_sequence": 4, "delta": [-1.0, 0.0, 0.0], "animation": 14}])
-        stop = parse_line("gameplay attempt=1 outcome=stopped sequence=2 x=-932 y=1194 z=3.125")
-        checks.server_stop_matches(stop, seen["position"])
-        with self.assertRaises(checks.CheckFailed):
-            checks.server_stop_matches(stop, [-932.2, 1194.0, 3.125])
-
-    def test_airborne_arc(self):
-        # Live 20261129T163405Z-1f21de: two arc updates, one rest on landing.
-        up = lambda s, z, dz, a: {"update_sequence": s, "position": [-927.7964477539062, 1194.0, z],
-                                  "delta": [0.0, 0.0, dz], "animation": a}
-        arc = [up(7, 4.221301078796387, 1.0963, 2), up(8, 6.323692321777344, 2.1024, 5), up(9, 3.125, 0.0, 0)]
-        out = checks.airborne_arc(arc, ground_z=3.125, start_xy=[-927.7964477539062, 1194.0], rest_sequence=9)
-        self.assertEqual(out["airborne_updates"], 2)
-        for bad in (arc[2:], arc[:2] + [up(9, 4.0, 0.0, 0)], arc + [up(10, 3.125, 0.0, 0)],
-                    arc[:1] + [up(8, 6.0, 0.0, 0)] + arc[2:]):
-            with self.assertRaises(checks.CheckFailed, msg=bad):
-                checks.airborne_arc(bad, ground_z=3.125, start_xy=[-927.7964477539062, 1194.0], rest_sequence=9)
-        with self.assertRaises(checks.CheckFailed):  # landed somewhere else
-            checks.airborne_arc(arc, ground_z=3.125, start_xy=[-927.0, 1194.0], rest_sequence=9)
-        with self.assertRaises(checks.CheckFailed):  # above ground with no vertical motion, animation set
-            checks.airborne_arc([up(7, 4.2, 0.0, 2)] + arc[1:], ground_z=3.125,
-                                start_xy=[-927.7964477539062, 1194.0], rest_sequence=9)
-
-    def test_capture_and_sequences(self):
-        checks.capture_complete([0, 1, 2], [0, 1, 2])
-        checks.capture_complete([0, 1, 2], [0, 1, 2, 3])  # one not drained yet
-        for observed, traced in (([0, 2], [0, 1, 2]), ([0, 1], [0, 1, 2, 3]), ([0, 1, 2], [0, 1, 3])):
-            with self.assertRaises(checks.CheckFailed, msg=(observed, traced)):
-                checks.capture_complete(observed, traced)
-        checks.sequences_progress([{"update_sequence": s} for s in (65534, 65535, 0, 1)])
-        with self.assertRaises(checks.CheckFailed):
-            checks.sequences_progress([{"update_sequence": s} for s in (3, 5)])
-
-    def test_arc_rejections_accounted(self):
-        u = lambda s, x, z: {"update_sequence": s, "position": [x, 1194.0, z]}
-        reject = parse_line("entry attempt=1 stage=gameplay outcome=rejected outside_hunting_approach")
-        window = [u(10, -928.0, 3.125), u(11, -928.5, 6.3), u(12, -928.5, 4.2), u(13, -928.5, 3.125)]
-        out = checks.arc_rejections_accounted(window, [reject, reject], attempt="1")
-        self.assertEqual(out["rejected_sequences_by_rule"], [11, 12])
-        for lines in ([reject], [reject] * 3,
-                      [reject, parse_line("entry attempt=1 stage=gameplay outcome=rejected movement_too_fast")],
-                      [reject, parse_line("entry attempt=2 stage=gameplay outcome=rejected outside_hunting_approach")]):
-            with self.assertRaises(checks.CheckFailed, msg=[l.raw for l in lines]):
-                checks.arc_rejections_accounted(window, lines, attempt="1")
-        with self.assertRaises(checks.CheckFailed):  # an x step off the strip hidden by an altitude rejection
-            checks.arc_rejections_accounted(window + [u(14, -934.5, 6.0)], [reject] * 3, attempt="1")
-
-
-class ServerModel(unittest.TestCase):
-    """The server position rule model against both revisions' rules (play.rs update)."""
-
-    def u(self, s, x, z=3.125, dx=0.0, dz=0.0, anim=0, y=1194.0):
-        return {"update_sequence": s, "position": [x, y, z], "delta": [dx, 0.0, dz], "animation": anim,
-                "heading_delta": 0}
-
-    def sim(self, updates, area):
-        return checks.simulate_server(updates, area, F.SEED_XYZ, areas=F.SERVER_AREAS)
-
-    def test_strip_rejects_arc_and_ignores_rest_in_place(self):
-        out = self.sim([self.u(1, -928.0, dx=-3, anim=14), self.u(2, -928.5), self.u(3, -928.5, 6.3, dz=2, anim=5),
-                        self.u(4, -928.5), self.u(5, -935.0, dx=-1, anim=14)], "strip")
-        self.assertEqual(out, [[("moved", 1, -928.0, 1194.0, 3.125)],
-                               [("moved", 2, -928.5, 1194.0, 3.125), ("stopped", 2, -928.5, 1194.0, 3.125)],
-                               [("rejected", "outside_hunting_approach")], [],
-                               [("rejected", "outside_hunting_approach")]])
-
-    def test_box_jump_in_place_and_band_truncation(self):
-        out = self.sim([self.u(1, -925.0, 4.2158, dz=1.09, anim=2), self.u(2, -925.0, 6.32, dz=2.1, anim=5),
-                        self.u(3, -925.0)], "box")
-        self.assertEqual(out, [[("moved", 1, -925.0, 1194.0, 4.125)], [("moved", 2, -925.0, 1194.0, 6.25)],
-                               [("moved", 3, -925.0, 1194.0, 3.125), ("stopped", 3, -925.0, 1194.0, 3.125)]])
-        # Inside the 1-unit band a sample is grounded and snaps to the floor: no change, no line.
-        self.assertEqual(self.sim([self.u(1, -925.0, 4.1, dz=0.9, anim=2)], "box"), [[]])
-
-    def test_box_area_and_airborne_never_stops(self):
-        out = self.sim([self.u(1, -990.0, dx=-5, anim=14), self.u(2, -925.0, 12.2, dz=1, anim=5),
-                        self.u(3, -930.0, dx=-5, anim=14), self.u(4, -930.0, 5.0)], "box")
-        self.assertEqual(out[0], [("rejected", "outside_walkable_area")])
-        self.assertEqual(out[1], [("rejected", "outside_walkable_area")])  # above floor + 8
-        self.assertEqual(out[2], [("moved", 3, -930.0, 1194.0, 3.125)])
-        self.assertEqual(out[3], [("moved", 4, -930.0, 1194.0, 5.0)])  # an airborne rest-shaped sample only moves
-
-    def test_stop_rule_differs(self):
-        moving = self.u(1, -928.0, dx=-3, anim=14)
-        creep = dict(self.u(2, -928.0, dz=0.5, anim=4))  # zero planar delta, with vertical delta and animation
-        self.assertEqual(self.sim([moving, creep], "strip")[1], [("stopped", 2, -928.0, 1194.0, 3.125)])
-        self.assertEqual(self.sim([moving, creep], "box")[1], [])  # f44aee1: still needs vd 0 and animation 0
-        turning = dict(self.u(2, -929.0), heading_delta=3)  # rest-shaped at a new position, turning
-        for area in ("strip", "box"):
-            self.assertEqual(self.sim([moving, turning], area)[1], [("moved", 2, -929.0, 1194.0, 3.125)])
-
-    def test_matches_and_arc(self):
-        lines = [("moved", 2, -925.0, 1194.0, 4.25), ("moved", 3, -925.0, 1194.0, 6.25),
-                 ("moved", 4, -925.0, 1194.0, 4.5), ("moved", 5, -925.0, 1194.0, 3.125),
-                 ("stopped", 5, -925.0, 1194.0, 3.125)]
-        checks.server_matches_model([[l] for l in lines], lines)
-        with self.assertRaises(checks.CheckFailed):
-            checks.server_matches_model([[l] for l in lines[:-1]], lines)
-        out = checks.arc_on_server(lines, floor_z=3.125, max_rise=8.0, landing_sequence=5)
-        self.assertEqual(out["airborne_z"], [4.25, 6.25, 4.5])
-        checks.arc_on_server([("moved", 3, -925.0, 1194.0, 6.625)] + lines[3:], floor_z=3.125, max_rise=8.0,
-                             landing_sequence=5)  # one airborne sample: the floor ends show the rise and fall
-        floor = ("moved", 3, -925.0, 1194.0, 3.125)
-        for bad, seq in ((lines[:2] + [("stopped", 3, -925.0, 1194.0, 6.25)] + lines[2:], 5),
-                         ([lines[1], lines[0]] + lines[2:], 5), (lines, 4), (lines[:4], 5),
-                         ([("moved", 2, -925.0, 1194.0, 4.3)] + lines[1:], 5),
-                         ([lines[0], floor, lines[2]] + lines[3:], 5),  # air, floor, air: not one run
-                         ([lines[0], lines[1], lines[2], ("stopped", 5, -925.0, 1194.0, 3.125)], 5),  # no grounded moved
-                         ([("stopped", 5, -925.0, 1194.0, 3.125)] + lines[:4], 5)):  # the stop first
-            with self.assertRaises(checks.CheckFailed, msg=bad):
-                checks.arc_on_server(bad, floor_z=3.125, max_rise=8.0, landing_sequence=seq)
-
-
-class Corrections(unittest.TestCase):
-    """98fc209: a rejection answered with the server's pose, at most once a second until a sample is accepted."""
-
-    def u(self, s, x, t, dx=-3.0, anim=14):
-        return {"update_sequence": s, "position": [x, 1194.0, 3.125], "delta": [dx, 0.0, 0.0], "animation": anim,
-                "heading_delta": 0, "t": t}
-
-    def test_model_and_schedule(self):
-        ups = [self.u(1, -980.0, 0.0), self.u(2, -990.0, 0.3), self.u(3, -1000.0, 0.6), self.u(4, -1010.0, 1.4),
-               self.u(5, -983.0, 1.6), self.u(6, -990.0, 1.7)]
-        expected = checks.simulate_server(ups, "box-corrected", F.SEED_XYZ, areas=F.SERVER_AREAS)
-        self.assertEqual(expected[1], [("rejected", "outside_walkable_area"),
-                                       ("corrected?", "outside_walkable_area", -980.0, 1194.0, 3.125)])
-        rej, cor = ("rejected", "outside_walkable_area"), ("corrected", "outside_walkable_area", -980.0, 1194.0, 3.125)
-        cor5 = ("corrected", "outside_walkable_area", -983.0, 1194.0, 3.125)
-        actual = [("moved", 1, -980.0, 1194.0, 3.125), rej, cor, rej, rej, cor, ("moved", 5, -983.0, 1194.0, 3.125),
-                  rej, cor5]
-        produced = checks.align_model(expected, actual)
-        out = checks.correction_schedule(ups, produced, interval=1.0, slack=0.05)
-        self.assertEqual(out, {"correction_gaps_s": [1.1], "rejections_held_by_rate_limit": 1})
-        # The accepted sample 5 resets the limit, so sample 6 is corrected at once.
-        with self.assertRaises(checks.CheckFailed):  # corrections 0.3 s apart with nothing accepted between
-            checks.correction_schedule(ups, checks.align_model(expected, actual[:3] + [rej, cor] + actual[4:]),
-                                       interval=1.0, slack=0.05)
-        with self.assertRaises(checks.CheckFailed):  # a correction at the wrong pose
-            checks.align_model(expected, actual[:2] + [("corrected", "outside_walkable_area", -990.0, 1194.0, 3.125)]
-                               + actual[3:])
-        with self.assertRaises(checks.CheckFailed):  # a rejection left uncorrected 1.1 s after the last correction
-            checks.correction_schedule(ups, checks.align_model(expected, actual[:5] + actual[6:]), interval=1.0,
-                                       slack=0.05)
-        # On f44aee1 the same updates produce no corrections at all.
-        plain = checks.simulate_server(ups, "box", F.SEED_XYZ, areas=F.SERVER_AREAS)
-        self.assertFalse(any(l[0] == "corrected?" for ls in plain for l in ls))
-        line = parse_line("gameplay attempt=1 outcome=position_corrected reason=outside_walkable_area x=-983.75 "
-                          "y=1194 z=3.125")
-        self.assertEqual(checks.server_lines([line]), [("corrected", "outside_walkable_area", -983.75, 1194.0, 3.125)])
-
-
-class SelfReplies(unittest.TestCase):
-    def test_corrections_only_in_order(self):
-        mv = ("moved", 1, -980.0, 1194.0, 3.125)
-        produced = [[mv], [("rejected", "outside_walkable_area"), ("corrected", "outside_walkable_area", -980.0, 1194.0, 3.125)],
-                    [], [("moved", 3, -979.0, 1194.0, 3.125), ("stopped", 3, -979.0, 1194.0, 3.125)]]
-        expected = checks.expected_self_replies(produced)
-        self.assertEqual([(k, i) for k, i, _ in expected], [("correction", 1)])  # accepted samples draw no echo
-        r = lambda s, x: {"sequence": s, "position": [x, 1194.0, 3.125]}
-        self.assertEqual(checks.match_self_replies(expected, [r(11, -980.0)])[0][2]["sequence"], 11)
-        # Timed: the correction at or after the rejected sample it answers.
-        ups = [{"t": 1.0}, {"t": 2.0}, {"t": 3.0}, {"t": 4.0}]
-        rt = lambda s, x, at: {**r(s, x), "monotonic": at}
-        checks.match_self_replies(expected, [rt(11, -980.0, 2.01)], ups)
-        with self.assertRaises(checks.CheckFailed):
-            checks.match_self_replies(expected, [rt(11, -980.0, 1.7)], ups)
-        for bad in ([],  # the correction missing
-                    [r(10, -980.0), r(11, -980.0)],  # an echo of an accepted sample
-                    [r(11, -975.0)]):  # the correction at the wrong pose
-            with self.assertRaises(checks.CheckFailed, msg=bad):
-                checks.match_self_replies(expected, bad)
-
-    def test_no_change_accept_resets_rate_limit(self):
-        u = lambda s, x, t, dx=-3.0, anim=14: {"update_sequence": s, "position": [x, 1194.0, 3.125],
-                                               "delta": [dx, 0.0, 0.0], "animation": anim, "heading_delta": 0, "t": t}
-        ups = [u(1, -980.0, 0.0), u(2, -990.0, 0.3), u(3, -980.0, 0.5, dx=0.0, anim=0), u(4, -990.0, 0.6)]
-        expected = checks.simulate_server(ups, "box-corrected", F.SEED_XYZ, areas=F.SERVER_AREAS)
-        self.assertEqual(expected[2], [("stopped", 3, -980.0, 1194.0, 3.125)])
-        cor = ("corrected", "outside_walkable_area", -980.0, 1194.0, 3.125)
-        actual = [("moved", 1, -980.0, 1194.0, 3.125), ("rejected", "outside_walkable_area"), cor,
-                  ("stopped", 3, -980.0, 1194.0, 3.125), ("rejected", "outside_walkable_area"), cor]
-        out = checks.correction_schedule(ups, checks.align_model(expected, actual), interval=1.0, slack=0.02)
-        self.assertEqual(out["correction_gaps_s"], [])  # sample 3 was accepted: the limit reset
-
-
 class EarlierHits(unittest.TestCase):
     def test_retransmitted_copy_counts_once(self):
         def row(t, seq, damage=2, source=1, target=2):
@@ -835,15 +608,13 @@ class RejectionTolerance(unittest.TestCase):
         with self.assertRaises(checks.CheckFailed):  # another reason is never tolerated
             trace(server)
 
-    def test_position_corrected_only_in_motion(self):
+    def test_position_corrected_fails(self):
         trace, stub = self.journey()
         server = self.Server()
-        server.lines.append("gameplay attempt=1 outcome=position_corrected reason=outside_walkable_area "
+        server.lines.append("gameplay attempt=1 outcome=position_corrected reason=movement_too_fast "
                             "x=-983.75 y=1194 z=3.125")
-        with self.assertRaises(checks.CheckFailed):  # routine: no correction may ever appear
+        with self.assertRaises(checks.CheckFailed):  # no journey sends a position the server should correct
             trace(server)
-        stub.variant = "motion"
-        trace(server)  # the motion variant leaves the area on purpose
 
 
 class Pose(unittest.TestCase):

@@ -422,7 +422,7 @@ def main(argv=None) -> int:
     parser.add_argument("--variant", choices=sorted(F.NATIVE_VARIANTS), default="routine")
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
     args = parser.parse_args(argv)
-    args.server, args.evidence, args.attack_confirmation, args.server_area = None, "observer", "auto", "none"
+    args.server, args.evidence, args.attack_confirmation = None, "observer", "auto"
     os.umask(0o077)
 
     def terminate(signum, frame):

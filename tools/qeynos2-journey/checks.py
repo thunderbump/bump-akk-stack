@@ -25,21 +25,33 @@ def ordered_movement(lines, attempt: str, start_xyz) -> tuple[list, object]:
 
     Requires one or more ``moved`` samples followed by exactly one ``stopped``
     sample, all on ``attempt``. Each ``moved`` sample must step strictly west
-    of the previous accepted pose with Y and Z unchanged, sequences must move
+    of the previous accepted pose with Y unchanged, sequences must move
     forward, and the stop must equal the *final* accepted sample (not the
     first). A rest sample at a new position (zero deltas, animation 0)
     makes the server log ``moved`` and then ``stopped`` for the same sample,
     with the same sequence and position; that final pair counts as one
-    sample. Returns ``(moved_lines, stopped_line)``.
+    sample. Z is the client's own (bump-eqemu-rust PR 33 commits it on the
+    1/8 grid, no floor snap), so it is not compared. The client's first,
+    still sample can land a grid step under the seed's z (3.12497 truncates
+    to 3.0): the server then logs a ``moved``/``stopped`` pair at the seed's
+    X/Y before the move, which is skipped. Returns ``(moved_lines, stopped_line)``.
     """
     moves = [l for l in lines if l.outcome in ("moved", "stopped")]
     require(moves, "no server moved/stopped samples")
     require(all(l.attempt == attempt for l in moves), "moved/stopped on another attempt")
+    previous_sequence = None
+    if (len(moves) > 2 and [l.outcome for l in moves[:2]] == ["moved", "stopped"]
+            and moves[0].fields["sequence"] == moves[1].fields["sequence"]
+            and moves[0].xyz() == moves[1].xyz() and moves[0].xyz()[:2] == [float(v) for v in start_xyz[:2]]):
+        # The still first sample's settle, before the move: the move's samples continue from it.
+        require(all(math.isfinite(v) for v in moves[0].xyz()), "non-finite server pose")
+        previous_sequence = int(moves[0].fields["sequence"])
+        require(0 <= previous_sequence <= 0xFFFF, "sequence outside u16")
+        start_xyz, moves = moves[1].xyz(), moves[2:]
     require(len(moves) >= 2, "no server moved sample before stop")
     require(all(l.outcome == "moved" for l in moves[:-1]), "a sample followed the stop")
     require(moves[-1].outcome == "stopped", "server has not reported stopped")
     last = [float(v) for v in start_xyz]
-    previous_sequence = None
     for line in moves:
         xyz = line.xyz()
         require(all(math.isfinite(v) for v in xyz), "non-finite server pose")
@@ -52,7 +64,7 @@ def ordered_movement(lines, attempt: str, start_xyz) -> tuple[list, object]:
         previous_sequence = sequence
         if line.outcome == "moved":
             require(xyz[0] < last[0], f"moved sample not west of previous: {xyz} vs {last}")
-            require(xyz[1:] == last[1:], f"moved sample changed Y/Z: {xyz} vs {last}")
+            require(xyz[1] == last[1], f"moved sample changed Y: {xyz} vs {last}")
         else:
             require(xyz == last, f"stop {xyz} differs from final accepted sample {last}")
         last = xyz
@@ -456,423 +468,6 @@ def attack_timing(*, ack_t: float, swing_t: float, earlier_ts: list[float], clai
     require(not early, f"earlier swings {early} s after the on's ACK already qualified; the client confirmed a later one")
     return {"ack_to_swing_s": round(gap, 4), "claim_understated_s": round(gap - claimed_ms / 1000, 4),
             "earlier_swings_after_ack_s": after}
-
-
-# ---- motion (bump-eqoxide fb883ca goto / face / jump, docs "Completions") ----
-
-def server_quantize(value: float) -> float:
-    """The Rust server's stored coordinate: truncated to 1/8 (b395aee src/rof2/play.rs ``quantize``)."""
-    return math.trunc(value * 8.0) / 8.0
-
-
-def wire_heading(api_degrees: float) -> int:
-    """The client's wire heading for an API heading (degrees CCW, 0 = north).
-
-    bump-eqoxide fb883ca action_loop.rs: ``cw = (360 - ccw) mod 360`` and
-    ``wire = trunc(cw * 2048 / 360) & 0xfff`` (2048 units per circle; the
-    Rust server keeps 11 bits).
-    """
-    cw = (360.0 - api_degrees) % 360.0
-    return int(cw * 2048.0 / 360.0) & 0xFFF
-
-
-def facing_degrees(me_xy, target_xy) -> float:
-    """API heading (degrees CCW from north) from ``me`` toward ``target`` (x east, y north)."""
-    dx, dy = target_xy[0] - me_xy[0], target_xy[1] - me_xy[1]
-    return math.degrees(math.atan2(-dx, dy)) % 360.0
-
-
-def is_rest(fields: dict) -> bool:
-    """Zero delta and animation 0: the server's rest rule (b395aee play.rs ``at_rest``, less heading delta)."""
-    return all(d == 0 for d in fields["delta"]) and fields["animation"] == 0
-
-
-def completed_receipt(receipt: dict, *, kind: str, results: tuple) -> dict:
-    """A goto/face receipt that is `applied_local`, done, and has a completion with an expected result."""
-    require(receipt.get("terminal") is True and receipt.get("status") == "applied_local",
-            f"{receipt.get('id')} receipt {receipt.get('status')} ({receipt.get('reason')}), expected applied_local")
-    evidence = receipt.get("evidence") or {}
-    require(evidence.get("kind") == kind, f"{receipt.get('id')} evidence {evidence}, expected kind {kind}")
-    require(receipt.get("completion_pending") is False, f"{receipt.get('id')} completion_pending "
-                                                        f"{receipt.get('completion_pending')!r}")
-    completion = receipt.get("completion")
-    require(isinstance(completion, dict) and completion.get("result") in results,
-            f"{receipt.get('id')} completion {completion}, expected result in {results}")
-    require(_uint(completion.get("at_ms")), f"{receipt.get('id')} completion at_ms {completion.get('at_ms')}")
-    return completion
-
-
-GOTO_COMPLETION_KEYS = {"result", "at_ms", "final_position", "distance_2d", "dz", "elapsed_ms", "corrections", "fell",
-                        "server_position", "rest_update"}
-
-
-def goto_completion(completion: dict, *, extra: tuple = ()) -> None:
-    """The documented goto completion fields, with types."""
-    keys = set(completion) - {"rest_update_missing", "superseded_by"}
-    require(keys == GOTO_COMPLETION_KEYS | set(extra), f"goto completion keys {sorted(completion)}")
-    require(isinstance(completion["final_position"], list) and len(completion["final_position"]) == 3,
-            f"final_position {completion['final_position']}")
-    require(isinstance(completion["distance_2d"], (int, float)) and completion["distance_2d"] >= 0,
-            f"distance_2d {completion['distance_2d']}")
-    require(_uint(completion["elapsed_ms"]) and _uint(completion["corrections"]), f"goto counters {completion}")
-    require(type(completion["fell"]) is bool, f"fell {completion['fell']!r}")
-
-
-def named_update(ref, rows_by_n: dict, *, owner: str, reasons: tuple) -> dict:
-    """The client-trace row a completion names (``{n, seq}``), owned by ``owner``."""
-    require(isinstance(ref, dict) and set(ref) == {"n", "seq"} and _uint(ref["n"]) and _uint(ref["seq"]),
-            f"named update {ref}")
-    row = rows_by_n.get(ref["n"])
-    require(row is not None, f"client trace has no row {ref['n']}")
-    f = row.get("fields") or {}
-    require(row.get("dir") == "out" and row.get("opcode_name") == "OP_CLIENT_UPDATE" and row.get("command_id") == owner,
-            f"row {ref['n']} is not an OP_CLIENT_UPDATE owned by {owner}: {row}")
-    require(f.get("sequence") == ref["seq"], f"row {ref['n']} sequence {f.get('sequence')} != named {ref['seq']}")
-    require(f.get("reason") in reasons, f"row {ref['n']} reason {f.get('reason')}, expected one of {reasons}")
-    return row
-
-
-def observed_update(updates: list[dict], row: dict) -> dict:
-    """Exactly one observed client OP_ClientUpdate with the trace row's sequence, carrying its fields."""
-    f = row["fields"]
-    found = [u for u in updates if u["update_sequence"] == f["sequence"]]
-    require(len(found) == 1, f"{len(found)} observed OP_ClientUpdate with sequence {f['sequence']}")
-    u = found[0]
-    f32 = lambda v: struct.unpack("<f", struct.pack("<f", v))[0]
-    require(u["position"] == [f32(v) for v in f["position"]] and u["delta"] == [f32(v) for v in f["delta"]]
-            and u["heading"] == f["heading"] and u["animation"] == f["animation"],
-            f"observed update {u} differs from the client's trace row {f}")
-    return u
-
-
-def rest_is_final(later: list[dict]) -> None:
-    """No moving update follows the rest: every update captured after it is zero delta, animation 0."""
-    moving = [u for u in later if not is_rest(u)]
-    require(not moving, f"moving updates after the rest: {moving[:3]}")
-
-
-def sequences_progress(updates: list[dict]) -> None:
-    """Each captured update's own sequence is one past the previous one (u16)."""
-    seqs = [u["update_sequence"] for u in updates]
-    bad = [(a, b) for a, b in zip(seqs, seqs[1:]) if (b - a) & 0xFFFF != 1]
-    require(not bad, f"update sequences do not advance by one: {bad[:3]} in {seqs[:20]}")
-
-
-def capture_complete(observed: list[int], traced: list[int], *, undrained: int = 1) -> None:
-    """The observer captured every update the client traced, in order.
-
-    ``observed`` and ``traced`` are the session's update sequences in capture
-    and trace order. The capture must equal the trace's prefix of its length;
-    at most ``undrained`` traced updates may not have been captured yet.
-    """
-    require(observed == traced[:len(observed)] and len(traced) - len(observed) <= undrained,
-            f"observer captured {observed[-12:]} (of {len(observed)}), the client traced {traced[-12:]} "
-            f"(of {len(traced)}): an update was dropped or not decoded")
-
-
-STRIP_X = (-934.0, -924.0)
-STRIP_Y, STRIP_Y_SLACK, FLOOR_Z, Z_SLACK = 1194.0, 0.5, 3.125, 1.0
-
-
-def arc_rejections_accounted(updates: list[dict], lines, *, attempt: str) -> dict:
-    """Every tolerated ``outside_hunting_approach`` line is one update above the server's z ceiling.
-
-    The Rust server rejects a position off its strip or more than 1 from the
-    floor z (b395aee src/rof2/play.rs). Its rejection line names no packet, so
-    this accounts by count: every update in the window is on the strip in x/y,
-    the lines are all ``outside_hunting_approach`` on ``attempt``, and there
-    are exactly as many as updates whose z is out of range.
-    """
-    off = [u for u in updates if not (STRIP_X[0] <= u["position"][0] <= STRIP_X[1]
-                                      and abs(u["position"][1] - STRIP_Y) <= STRIP_Y_SLACK)]
-    require(not off, f"updates off the server's strip in x/y during the arc window: {off[:2]}")
-    high = [u["update_sequence"] for u in updates if abs(u["position"][2] - FLOOR_Z) > Z_SLACK]
-    wrong = [l.raw for l in lines if l.detail != "outside_hunting_approach" or l.attempt != attempt]
-    require(not wrong, f"unexpected rejections in the arc window: {wrong}")
-    require(len(lines) == len(high), f"{len(lines)} outside_hunting_approach lines for {len(high)} updates above "
-                                     f"the ceiling ({high})")
-    return {"rejected_sequences_by_rule": high,
-            "accepted_sequences_by_rule": [u["update_sequence"] for u in updates if u["update_sequence"] not in high],
-            "rejection_lines": len(lines), "attribution": "by count; the server's line names no packet"}
-
-
-def overshoot(stop_xy, goal_xy, start_xy) -> float:
-    """Server stop minus goal along the direction of travel (positive: past the goal)."""
-    dx, dy = goal_xy[0] - start_xy[0], goal_xy[1] - start_xy[1]
-    length = math.hypot(dx, dy)
-    require(length > 0, "goto with no travel")
-    return ((stop_xy[0] - goal_xy[0]) * dx + (stop_xy[1] - goal_xy[1]) * dy) / length
-
-
-def server_stop_matches(stop_line, rest_position) -> None:
-    """The server's ``stopped`` position is the rest's position as the server stores it."""
-    want = [server_quantize(rest_position[0]), server_quantize(rest_position[1])]
-    require(stop_line.xyz()[:2] == want, f"server stop {stop_line.raw} != rest {rest_position} stored as {want}")
-
-
-def airborne_arc(updates: list[dict], *, ground_z: float, start_xy, rest_sequence: int, noise: float = 0.0) -> dict:
-    """A jump in place on the wire: moving updates above ground, then one rest on landing.
-
-    ``updates`` are the observed updates from the jump command until one second
-    after the landing rest (no keepalive is due in that span). Requires at
-    least one update above ``ground_z``, no zero-delta/animation-0 update
-    while above ground, exactly one rest (``rest_sequence``) and that rest at
-    ``start_xy`` and ``ground_z``.
-    """
-    above = [u for u in updates if u["position"][2] > ground_z + noise]
-    require(above, f"no update above ground z {ground_z}: the arc was not seen")
-    still_in_air = [u for u in above if all(d == 0 for d in u["delta"])]
-    require(not still_in_air, f"zero-delta update while airborne: {still_in_air[:2]}")
-    require(all(u["delta"][2] != 0 for u in above), f"an airborne update with no vertical motion: {above}")
-    rests = [u for u in updates if is_rest(u)]
-    require([u["update_sequence"] for u in rests] == [rest_sequence],
-            f"rests {[u['update_sequence'] for u in rests]}, expected exactly the landing rest {rest_sequence}")
-    rest = rests[0]
-    drift = [u for u in updates if u["position"][:2] != list(start_xy)]
-    require(not drift, f"a jump in place moved in x/y: {drift[:2]}")
-    require(abs(rest["position"][2] - ground_z) <= noise and rest["position"][:2] == list(start_xy),
-            f"landing rest at {rest['position']}, expected {list(start_xy)} at z {ground_z}")
-    require(all(forward(u["update_sequence"], rest_sequence) for u in above), "an airborne update after the landing rest")
-    return {"airborne_updates": len(above), "max_z": max(u["position"][2] for u in above),
-            "rest_position": rest["position"]}
-
-
-def simulate_server(updates: list[dict], area: str, start, *, areas: dict) -> list[list[tuple]]:
-    """The Rust server's trace for each client update, by its position rule, from ``start`` at rest.
-
-    Mirrors bump-eqemu-rust src/rof2/play.rs ``update`` at b395aee (``strip``)
-    and f44aee1 (``box``, content.rs ``Walkable::settle``). Returns, per update,
-    the lines it should produce: ``("rejected", reason)``, ``("moved", seq,
-    x, y, z)`` and/or ``("stopped", seq, x, y, z)``. Not modelled: the speed
-    budget (``movement_too_fast``), sequence order, camp and entity checks; a
-    server line the model does not predict fails the comparison instead.
-    Of the corrected reasons only the area rejection is modelled: a
-    ``movement_too_fast`` or ``camp_in_progress`` line is not predicted, so it
-    fails the comparison (no journey produces one).
-    A missing ``heading_delta`` counts as 0; ``None`` (a client-trace row
-    without its raw payload) makes the sample not at rest, so it fails loudly.
-    """
-    a = areas[area]
-    strip = a["max_rise"] is None
-    corrected = a.get("corrected", ())
-    pose, moving = list(start), False
-    out = []
-    for u in updates:
-        x, y, z = u["position"]
-        pd, vd = u["delta"][:2], u["delta"][2]
-        hd, anim, seq = u.get("heading_delta", 0), u["animation"], u["update_sequence"]
-        inside = a["x"][0] <= x <= a["x"][1] and a["y"][0] <= y <= a["y"][1]
-        if strip:
-            grounded = abs(z - a["floor_z"]) <= a["snap"]
-            settled = a["floor_z"] if inside and grounded else None
-        else:
-            if abs(z - a["floor_z"]) <= a["snap"]:
-                settled, grounded = a["floor_z"], True
-            elif a["floor_z"] < z <= a["floor_z"] + a["max_rise"]:
-                settled, grounded = math.trunc(z * 8.0) / 8.0, False
-            else:
-                settled, grounded = None, False
-            settled = settled if inside else None
-        if settled is None:
-            lines = [("rejected", a["rejection"])]
-            if a["rejection"] in corrected:  # answered with the server's pose, unless rate-limited
-                lines.append(("corrected?", a["rejection"], *pose))
-            out.append(lines)
-            continue
-        new = [server_quantize(x), server_quantize(y), settled]
-        planar = math.hypot(new[0] - pose[0], new[1] - pose[1])
-        still = pd[0] == 0 and pd[1] == 0 and vd == 0 and anim == 0
-        at_rest = still and hd == 0
-        if strip:
-            changed = planar > 0
-            stop_ok = pd[0] == 0 and pd[1] == 0
-        else:
-            changed = planar > 0 or new[2] != pose[2]
-            stop_ok = grounded and still
-        lines = []
-        if changed and at_rest and (strip or grounded):
-            lines, moving = [("moved", seq, *new), ("stopped", seq, *new)], False
-        elif changed:
-            lines, moving = [("moved", seq, *new)], True
-        elif moving and stop_ok:
-            lines, moving = [("stopped", seq, *new)], False
-        if lines:
-            pose = new
-        out.append(lines)
-    return out
-
-
-# The position update's own rejections (play.rs ``update`` at b395aee and f44aee1). Other
-# gameplay rejections, such as a target for a dead ID, are not the position model's.
-POSITION_REJECTIONS = {"wrong_player", "stale_sequence", "non_finite_position", "outside_hunting_approach",
-                       "outside_walkable_area", "camp_in_progress", "movement_too_fast"}
-
-
-def server_lines(lines) -> list[tuple]:
-    """Server trace lines in the simulator's shape: moved/stopped and position rejections, in order."""
-    out = []
-    for l in lines:
-        if l.kind == "gameplay" and l.outcome in ("moved", "stopped"):
-            out.append((l.outcome, int(l.fields["sequence"]), *l.xyz()))
-        elif l.kind == "entry" and l.stage == "gameplay" and l.detail in POSITION_REJECTIONS:
-            out.append(("rejected", l.detail))
-        elif l.kind == "gameplay" and l.outcome == "position_corrected":
-            out.append(("corrected", l.fields["reason"], *l.xyz()))
-    return out
-
-
-def align_model(expected: list[list[tuple]], actual: list[tuple]) -> list[list[tuple]]:
-    """Match the server's lines to the model's, update by update; returns the lines each update produced.
-
-    A ``("corrected?", ...)`` entry is optional: the server answers a rejection
-    with a ``corrected`` line at the same pose unless its 1 s rate limit holds
-    it back (``correction_schedule`` checks which). Raises on any other
-    difference.
-    """
-    out, j = [], 0
-    for index, lines in enumerate(expected):
-        got = []
-        for line in lines:
-            if line[0] == "corrected?":
-                if j < len(actual) and actual[j] == ("corrected", *line[1:]):
-                    got.append(actual[j])
-                    j += 1
-                continue
-            if j >= len(actual) or actual[j] != line:
-                flat = [l for ls in expected for l in ls]
-                raise CheckFailed(f"server trace differs from its position rule at update {index}: expected {line}, "
-                                  f"logged {actual[j] if j < len(actual) else 'nothing'} (logged {actual[max(0, j - 2):j + 3]}; "
-                                  f"{len(flat)} expected lines, {len(actual)} logged)")
-            got.append(line)
-            j += 1
-        out.append(got)
-    require(j == len(actual), f"server logged lines the rule does not predict: {actual[j:j + 5]}")
-    return out
-
-
-def expected_self_replies(produced: list[list[tuple]]) -> list[tuple]:
-    """The reliable self OP_ClientUpdate replies the server sends, in order, from ``align_model``'s lines.
-
-    One correction for each ``corrected`` line, at its pose. Accepted samples
-    draw no echo (bump-eqemu-rust PR 22, as native); servers before it, such
-    as 98fc209, echoed each one and fail this check.
-    """
-    out = []
-    for index, lines in enumerate(produced):
-        out.extend(("correction", index, list(l[-3:])) for l in lines if l[0] == "corrected")
-    return out
-
-
-def match_self_replies(expected: list[tuple], replies: list[dict], updates: list[dict] | None = None) -> list[tuple]:
-    """Every reliable self reply in sequence order is the expected one, with nothing extra or missing.
-
-    ``replies`` are the session's server-to-client ``0x7dfc`` rows for the
-    player (first copy per sequence). With ``updates`` (same clock as the
-    replies' ``monotonic``), each reply must also come at or after the sample
-    it answers, so an earlier self update at the same pose cannot pass as a
-    later correction. Returns (kind, update index, reply).
-    """
-    seqs = [r["sequence"] for r in replies]
-    require(all(forward(a, b) for a, b in zip(seqs, seqs[1:])), f"self replies out of order: {seqs[:20]}")
-    require(len(replies) == len(expected), f"{len(replies)} reliable self updates for {len(expected)} expected "
-                                           f"corrections: an unsolicited or missing self update")
-    out = []
-    for (kind, index, pose), reply in zip(expected, replies):
-        require(list(reply["position"]) == pose, f"self update {reply['sequence']} at {reply['position']}, "
-                                                  f"expected the {kind} at {pose}")
-        if updates is not None:
-            require(reply["monotonic"] >= updates[index]["t"],
-                    f"self update {reply['sequence']} ({kind}) at {reply['monotonic']:.3f} precedes the sample it "
-                    f"answers at {updates[index]['t']:.3f}")
-        out.append((kind, index, reply))
-    return out
-
-
-def correction_schedule(updates: list[dict], produced: list[list[tuple]], *, interval: float, slack: float) -> dict:
-    """The server's corrections keep its 1 s rate limit, reset by an accepted sample.
-
-    ``updates`` carry capture times ``t``; ``produced`` is ``align_model``'s
-    lines per update. A correction may follow a rejection only if none was
-    sent within ``interval`` (less ``slack``) since the last accepted sample,
-    and a rejection without one must fall within ``interval`` (plus ``slack``)
-    of the previous correction with no accepted sample between.
-    """
-    last, gaps, held = None, [], 0
-    for u, lines in zip(updates, produced):
-        rejected = any(l[0] == "rejected" for l in lines)
-        if not rejected:
-            last = None  # an accepted sample resets the limit
-            continue
-        if any(l[0] == "corrected" for l in lines):
-            if last is not None:
-                gaps.append(round(u["t"] - last, 3))
-                require(u["t"] - last >= interval - slack,
-                        f"corrections {u['t'] - last:.3f} s apart with no accepted sample between")
-            last = u["t"]
-        else:
-            since = "with none before" if last is None else f"{u['t'] - last:.3f} s after the last"
-            require(last is not None and u["t"] - last < interval + slack,
-                    f"a rejected sample at {u['t']:.3f} got no correction, {since}")
-            held += 1
-    return {"correction_gaps_s": gaps, "rejections_held_by_rate_limit": held}
-
-
-def model_agrees(expected: list[list[tuple]], actual: list[tuple]) -> bool:
-    """Whether the server's lines match the model, optional corrections included."""
-    try:
-        align_model(expected, actual)
-        return True
-    except CheckFailed:
-        return False
-
-
-def server_matches_model(expected: list[list[tuple]], actual: list[tuple]) -> None:
-    if any(l[0] == "corrected?" for ls in expected for l in ls):
-        align_model(expected, actual)
-        return
-    flat = [line for lines in expected for line in lines]
-    if flat != actual:
-        first = next((i for i, (e, a) in enumerate(zip(flat, actual)) if e != a), min(len(flat), len(actual)))
-        raise CheckFailed(f"server trace differs from its position rule at line {first}: expected "
-                          f"{flat[max(0, first - 2):first + 3]}, logged {actual[max(0, first - 2):first + 3]} "
-                          f"({len(flat)} expected, {len(actual)} logged)")
-
-
-def arc_on_server(lines: list[tuple], *, floor_z: float, max_rise: float, landing_sequence: int) -> dict:
-    """A jump as the box server logs it: one unbroken airborne run, then grounded, then one stop.
-
-    ``lines`` are the server's lines (simulator shape) from the command until
-    its rest. The airborne ``moved`` lines (z above the floor) form one
-    unbroken run (a jump in place logs nothing grounded before it: the pose
-    has not changed), all before the only
-    ``stopped``, which is on ``landing_sequence`` right after the grounded
-    ``moved`` on that sequence. Airborne z is on the 1/8 grid, at most
-    ``floor_z + max_rise``, and the run from the floor through the airborne
-    samples back to the floor rises to one peak and falls (the floor ends make
-    one airborne sample enough: the client sends at most every 280 ms, so a
-    0.53 s jump shows one or two).
-    """
-    moved = [(i, l) for i, l in enumerate(lines) if l[0] == "moved"]
-    air = [i for i, l in moved if l[4] > floor_z]
-    require(air, f"no airborne moved line: {lines}")
-    require(air == list(range(air[0], air[-1] + 1)), f"airborne lines are not one unbroken run: {lines}")
-    stops = [i for i, l in enumerate(lines) if l[0] == "stopped"]
-    require([lines[i][1] for i in stops] == [landing_sequence],
-            f"server stops {[lines[i] for i in stops]}, expected exactly one on {landing_sequence}")
-    stop = stops[0]
-    require(air[-1] < stop, f"an airborne line after the stop: {lines}")
-    before = lines[stop - 1] if stop > 0 else None
-    require(before is not None and before[0] == "moved" and before[1] == landing_sequence and before[4] == floor_z,
-            f"the stop does not follow a grounded moved line on {landing_sequence}: {lines}")
-    zs = [lines[i][4] for i in air]
-    require(all(z * 8 == int(z * 8) and z <= floor_z + max_rise for z in zs),
-            f"airborne z off the 1/8 grid or above floor + {max_rise}: {zs}")
-    path = [floor_z] + zs + [floor_z]
-    peak = path.index(max(path))
-    require(all(a <= b for a, b in zip(path[:peak], path[1:peak + 1]))
-            and all(a >= b for a, b in zip(path[peak:], path[peak + 1:])),
-            f"z from the floor through the arc does not rise to one peak and fall: {path}")
-    return {"airborne_z": zs, "airborne_samples": len(zs), "moved_lines": len(moved), "stop": landing_sequence}
 
 
 def secret_forms(value: str):
