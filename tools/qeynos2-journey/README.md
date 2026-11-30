@@ -38,11 +38,11 @@ building. The patch path and hash are recorded in `build.json`. The unit
 tests still run, but their exit is recorded as `test_exit` instead of
 withholding the binary. `mutants/no-respawn.patch` stops bump-eqemu-rust
 from ever scheduling a respawn (`src/rof2/zone.rs`, line 569 at 4056f6e and
-580 at 4070fad; `git apply` finds it):
+580 at 4070fad and 78f2d45; `git apply` finds it):
 
 ```sh
 scripts/qeynos2-journey build-server --repo /abs/bump-eqemu-rust \
-  --commit 4070fad4658ab938f99bf4c74fecde90902a1ea4 \
+  --commit 78f2d4505acf54c42fdf421a30b170571e9c3a7a \
   --patch tools/qeynos2-journey/mutants/no-respawn.patch
 ```
 
@@ -111,13 +111,16 @@ Maps must match the pinned fixture hashes in `fixture.py` unless
 
 ### Servers
 
-The routine Rust server is bump-eqemu-rust main
-`4070fad4658ab938f99bf4c74fecde90902a1ea4` (PR 28, binary
-`6f26f9ed8ab67fb6e529cf490c8211914698f406ade6fcd14d12b467b9b30400` from
-`build-server` at the same tree, f2bed59). Like native, it sends no self
+The routine Rust server is bump-eqemu-rust PR 30's merge commit
+`78f2d4505acf54c42fdf421a30b170571e9c3a7a` (binary
+`6c95f5381e70c2766ed2343858a19ba0b8434048b1b0c0a3069e1c777af8cdd8` from
+`build-server` at the same tree, 23b46f3). Like native, it sends no self
 echo for an accepted sample and no `OP_TargetCommand`, sends a respawn on
-`0x5089`, names NPCs uniquely, and lifts the player's own zone-entry spawn
-0.75 in z. Its box reaches y 1339 (PR 21), but no goal goes past y 1244, so
+`0x5089`, names NPCs uniquely, lifts the player's own zone-entry spawn 0.75
+in z, and calls its world `Native Qeynos2` (`fixture.WORLD_NAME`, shared
+with the native fixture). Servers before PR 30 advertise `Rust Qeynos2` and
+no longer match. The previous pin 4070fad (PR 28, binary `6f26f9ed…`) has
+the same wire with the old world name. Its box reaches y 1339 (PR 21), but no goal goes past y 1244, so
 `box-corrected` models it. Servers before PR 28, a869a55 (binary
 `07135a76…`) included, send the unlifted spawn and now fail `entry`. The
 older server

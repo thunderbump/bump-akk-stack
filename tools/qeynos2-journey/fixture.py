@@ -10,7 +10,8 @@ SERVER_MODE = "qeynos2-hunting"
 CHARACTER = "Clientab"
 ZONE_ID = 2
 ZONE_NAME = "qeynos2"
-WORLD_NAME = "Rust Qeynos2"
+# One world name for both servers (Brian, 2026-11-30): the native fixture's, which bump-eqemu-rust uses from PR 30.
+WORLD_NAME = "Native Qeynos2"
 WORLD_HOST = "127.0.0.1"
 
 # Server model-origin seed pose on an empty state directory.
@@ -203,12 +204,16 @@ def milestones(variant: str, area: str | None = None) -> tuple:
 SERVER_REVISIONS = {
     # bump-eqemu-rust PR 24 on PR 23 on PR 22: no self echo, no OP_TargetCommand, respawn on 0x5089.
     # Its box reaches y 1339 (PR 21); no goal goes past y 1244, so box-corrected still models it.
+    # bump-eqemu-rust PR 30's merge (tree of 23b46f3): the world name Native Qeynos2, on PRs 27-29.
+    "78f2d4505acf54c42fdf421a30b170571e9c3a7a": {
+        "role": "routine", "area": "box-corrected",
+        "binary_sha256": "6c95f5381e70c2766ed2343858a19ba0b8434048b1b0c0a3069e1c777af8cdd8"},
     # bump-eqemu-rust main after PR 28 (tree of f2bed59): native's self-spawn z lift and spawn fields.
     "4070fad4658ab938f99bf4c74fecde90902a1ea4": {
-        "role": "routine", "area": "box-corrected",
+        "role": "previous", "area": "box-corrected",
         "binary_sha256": "6f26f9ed8ab67fb6e529cf490c8211914698f406ade6fcd14d12b467b9b30400"},
     "a869a55018cf84916a5e2cbf6d22b441f9b4d58f": {
-        "role": "previous", "area": "box-corrected",
+        "role": "historical", "area": "box-corrected",
         "binary_sha256": "07135a76ed81ecafac7c4239359b7ef483497c8df005e2bd520b526c04cc5b34"},
     "98fc209e1e8e07bddf2d1a5d575319aa097b132b": {
         "role": "historical", "area": "box-corrected",
