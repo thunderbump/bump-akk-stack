@@ -504,10 +504,6 @@ class Cli(unittest.TestCase):
             self.assertEqual(result["milestones"][-1]["status"], "not_run")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class InputStore(unittest.TestCase):
     """central-3mbr: inputs are stored once by sha256 and hardlinked into runs."""
 
@@ -542,3 +538,12 @@ class InputStore(unittest.TestCase):
         self.assertEqual((r1.read_bytes(), r3.read_bytes()), (b"same", b"other"))
         data = json.loads(report.read_text())
         self.assertEqual((data["files"], data["changed"]), (3, []))
+        stored = self.root / "inputs-store" / host.sha256(r1)
+        self.assertFalse(stored.stat().st_mode & 0o222)  # the shared copy is read-only
+        for bad in (report, runs / "r1" / "inputs" / "report.json"):  # existing file, or inside the runs
+            with mock.patch.object(host, "outside_repo", lambda p: Path(p).resolve()), self.assertRaises(host.UsageError):
+                host.command_dedupe_inputs(argparse.Namespace(state_root=str(self.root), runs=str(runs), report=str(bad)))
+
+
+if __name__ == "__main__":
+    unittest.main()

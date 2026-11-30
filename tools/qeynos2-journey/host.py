@@ -291,7 +291,7 @@ class Container:
         return out
 
 
-def store_input(source: Path, target: Path, store: Path) -> None:
+def store_input(source: Path, target: Path, store: Path, mode: int = 0o500) -> None:
     """Place ``source`` at ``target`` as a hardlink to its one copy in ``store`` (named by its sha256).
 
     The store keeps each input binary once (central-3mbr); ``result.json`` still records the hashes. A copy whose
@@ -306,19 +306,20 @@ def store_input(source: Path, target: Path, store: Path) -> None:
         if sha256(tmp) != digest:
             tmp.unlink()
             raise UsageError(f"{source} changed while copying")
-        tmp.chmod(0o500)
+        tmp.chmod(mode)  # read-only: every run linked to it shares the inode
         os.replace(tmp, stored)
     try:
         os.link(stored, target)
     except OSError:
         shutil.copyfile(stored, target)
-        target.chmod(0o500)
+        target.chmod(mode)
 
 
 def stage_inputs(args, run_dir: Path) -> dict:
     inputs = run_dir / "inputs"
     inputs.mkdir(mode=0o700)
-    store = run_dir.parent.parent / "inputs-store"  # beside runs/
+    # Beside the default runs/ folder; a run under another --output-root still uses it (or copies across filesystems).
+    store = Path(getattr(args, "state_root", None) or run_dir.parent.parent).expanduser().resolve() / "inputs-store"
     identity = {}
     native = getattr(args, "native", None)
     roles = (("client", args.client),) if native else (("server", args.server), ("client", args.client))
@@ -366,7 +367,7 @@ def stage_inputs(args, run_dir: Path) -> dict:
         source = maps / name
         if not source.is_file():
             raise UsageError(f"--maps lacks {name}")
-        shutil.copyfile(source, inputs / "maps" / name)
+        store_input(source, inputs / "maps" / name, store, mode=0o400)
         digest = sha256(inputs / "maps" / name)
         files[name] = {"sha256": digest, "bytes": source.stat().st_size, "pinned": digest == pinned}
     identity["maps"] = {"dir": str(maps), "files": files}
@@ -378,8 +379,7 @@ def stage_inputs(args, run_dir: Path) -> dict:
     harness = run_dir / "harness"
     harness.mkdir(mode=0o700)
     for name in HARNESS_FILES:
-        shutil.copyfile(HERE / name, harness / name)
-        (harness / name).chmod(0o400)
+        store_input(HERE / name, harness / name, store, mode=0o400)
     return identity
 
 
@@ -888,8 +888,8 @@ def command_prepare_native(args) -> int:
 
 
 def du_bytes(path: Path) -> int:
-    """Disk use as du reports it (hardlinked files counted once)."""
-    return int(subprocess.run(["du", "-sb", str(path)], check=True, capture_output=True, text=True).stdout.split()[0])
+    """Allocated disk use as du reports it (hardlinked files counted once)."""
+    return int(subprocess.run(["du", "-sB1", str(path)], check=True, capture_output=True, text=True).stdout.split()[0])
 
 
 def command_dedupe_inputs(args) -> int:
@@ -903,18 +903,24 @@ def command_dedupe_inputs(args) -> int:
     runs = outside_repo(Path(args.runs) if args.runs else state_root / "runs")
     store = runs.parent / "inputs-store"
     store.mkdir(mode=0o700, exist_ok=True)
+    out = Path(args.report).expanduser().resolve()
+    if out.exists() or runs in out.parents or store in out.parents:
+        raise UsageError(f"--report {out} must be a new file outside the runs and the store")
     report = {"runs": str(runs), "store": str(store), "started_utc": utc(),
               "bytes_before": {"runs": du_bytes(runs), "store": du_bytes(store), "both": du_bytes_pair(runs, store)}}
     files, linked, adopted = {}, 0, 0
     with harness_lock(state_root):
-        for path in sorted(runs.glob("*/inputs/**/*")):
+        for path in sorted([*runs.glob("*/inputs/**/*"), *runs.glob("*/harness/*")]):
             if not path.is_file() or path.is_symlink():
                 continue
             before = sha256(path)
             stored = store / before
             if not stored.exists():
                 os.link(path, stored)  # the store adopts this copy: no bytes move
+                stored.chmod(stored.stat().st_mode & ~0o222)  # read-only: every linked run shares it
                 adopted += 1
+            elif stored.stat().st_mode & 0o222:
+                stored.chmod(stored.stat().st_mode & ~0o222)
             elif not os.path.samefile(path, stored):
                 if sha256(stored) != before:
                     raise EnvironmentFailure(f"store file {stored} does not match its name")
@@ -928,7 +934,6 @@ def command_dedupe_inputs(args) -> int:
                   bytes_after={"runs": du_bytes(runs), "store": du_bytes(store),
                                "both": du_bytes_pair(runs, store)},
                   finished_utc=utc())
-    out = Path(args.report).expanduser()
     write_json(out, {**report, "hashes": files})
     print(json.dumps(report, indent=2))
     return EXIT_PASS if not changed else EXIT_FAIL
@@ -936,7 +941,7 @@ def command_dedupe_inputs(args) -> int:
 
 def du_bytes_pair(a: Path, b: Path) -> int:
     """Disk use of two trees together, hardlinks shared between them counted once."""
-    out = subprocess.run(["du", "-scb", str(a), str(b)], check=True, capture_output=True, text=True).stdout
+    out = subprocess.run(["du", "-scB1", str(a), str(b)], check=True, capture_output=True, text=True).stdout
     return int(out.strip().splitlines()[-1].split()[0])
 
 
