@@ -545,9 +545,8 @@ def command_run(args) -> int:
             if args.variant == "motion" and result["server_area"] is None:
                 raise UsageError("the motion variant needs the server's movement area: pass --server-area or a "
                                  "--server-revision listed in fixture.SERVER_REVISIONS")
-            # Likewise a pinned client whose attack-on receipt is confirmed by a swing.
-            result["attack_confirmation"] = ("required" if pin.get("attack_confirmation")
-                                             or args.attack_confirmation == "required" else "auto")
+            # The attack receipt check verifies the client, not the server: on request only (central-yzof.5).
+            result["attack_confirmation"] = "required" if args.attack_confirmation == "required" else "auto"
             if result["harness"].get("dirty"):
                 result["harness"]["warning"] = "harness files differ from the recorded commit"
             pre["inputs"] = {"name": "inputs", "status": "pass", "seconds": round(time.monotonic() - at, 3)}

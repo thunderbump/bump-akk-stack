@@ -8,11 +8,13 @@ packet API, and a duplicated hit must not be counted twice.
 import struct
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "qeynos2-journey"))
 
 import checks  # noqa: E402
+import guest  # noqa: E402
 import observer  # noqa: E402
 import wire  # noqa: E402
 from servertrace import Trace  # noqa: E402
@@ -389,3 +391,46 @@ class WrongServerReplyFailsBothModes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KillFromObserver(unittest.TestCase):
+    """central-yzof.5: the kill and death evidence come from observer rows, and fail without the death packets."""
+
+    hits = Trace("".join(
+        f"gameplay attempt=1 outcome=melee_hit source_entity=1 target_entity=2 incarnation=1 spawn_id=10863 "
+        f"npc_type=2011 damage={d} hp_before={b} hp_after={a}\n" for d, b, a in ((3, 11, 8), (3, 8, 5), (3, 5, 2),
+                                                                               (2, 2, 0)))).gameplay("melee_hit")
+
+    def rows(self, with_death=True):
+        out, seq = [], 10
+        for line in self.hits:
+            after = int(line.fields["hp_after"])
+            if after == 0 and not with_death:
+                break
+            out += [observed(seq, 0x6F15, damage_body(2, 1, int(line.fields["damage"]))),
+                    observed(seq + 1, 0x37B1, struct.pack("<HB", 2, checks.hp_percent(after, 11)))]
+            seq += 2
+        if with_death:
+            out.append(observed(seq, 0x7280, b"\x02\x00\x00\x00\x01"))
+        return out
+
+    def journey(self, rows):
+        source = mock.Mock(rows=rows, error=None, mode="observer")
+        source.correlate = lambda selected: [{"reply": r} for r in selected]
+        j = guest.Journey.__new__(guest.Journey)
+        j.wire_source = source
+        return j
+
+    def test_kill_and_death_pass_with_the_death_packets(self):
+        rows = self.rows()
+        checks.melee_wire(self.hits, proof(rows), player=1, rat=2, max_hp=11)
+        with mock.patch.object(guest.F, "WIRE_ACK_TIMEOUT", 0.2):
+            delete = self.journey(rows).wire(lambda rs: checks.unique_replies(rs, "0x7280"), "delete spawn ACKed")
+        self.assertEqual(delete[0]["reply"]["entity"], 2)
+
+    def test_kill_and_death_fail_when_the_observer_saw_no_death_packets(self):
+        rows = self.rows(with_death=False)
+        with self.assertRaises(checks.CheckFailed):  # the killing damage and 0 % health are missing
+            checks.melee_wire(self.hits, proof(rows), player=1, rat=2, max_hp=11)
+        with mock.patch.object(guest.F, "WIRE_ACK_TIMEOUT", 0.2), self.assertRaises(checks.CheckFailed):
+            self.journey(rows).wire(lambda rs: checks.unique_replies(rs, "0x7280"), "delete spawn ACKed")
