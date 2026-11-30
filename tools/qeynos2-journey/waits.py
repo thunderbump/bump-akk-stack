@@ -447,8 +447,7 @@ class CtlWaitMilestones:
     def m_wait_combat(self, ev):
         """Target, attack on and confirmed, a renewal, lease expiry by event, attack off, sit, stand."""
         state = self.ctl_state(self.ctl_run)
-        rats = [e for e in state["nearby"]["entities"]
-                if e["name"].startswith(F.RAT_NAME_PREFIX) and e["npc"] and not e["dead"]]
+        rats = F.fixture_rats(state["nearby"]["entities"])
         require(len(rats) == 1, f"{len(rats)} live rats in the roster")
         rat = rats[0]["id"]
         waits = []
