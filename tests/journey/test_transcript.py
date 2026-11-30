@@ -230,6 +230,9 @@ class CompareTest(unittest.TestCase):
         rust[0] = spawn(b"rat000", 9, 5)
         self.assertEqual([d["kind"] for d in compare.differences(native, rust, native)], ["bytes"])
         # A renamed spawn is a difference of its own, not a silent skip (review of PR 62).
+        client = [row("0x5089", (b"\x00" * 4 + b"Clientab").hex(), 0.1, direction="c2s")]
+        changed = [row("0x5089", (b"\x00" * 4 + b"Clientac").hex(), 0.1, direction="c2s")]
+        self.assertEqual([d["kind"] for d in compare.differences(client, changed, client)], ["bytes"])  # not masked
         renamed = [spawn(b"rat000", 9, 0), spawn(b"rot001", 8, 1)]
         found = {(d["kind"], d.get("spawn")) for d in compare.differences(native, renamed, native)}
         self.assertEqual(found, {("missing", "rat001"), ("extra", "rot001")})

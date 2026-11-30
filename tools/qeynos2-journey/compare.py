@@ -184,7 +184,13 @@ def ranges_set(ranges) -> set[int]:
 SPAWN_OPCODES = ("0x5089", "0x6097")  # zone-entry/self and new spawns: a name, then the spawn ID (u32)
 SELF_SPAWN_LENGTH = 430
 POSITION_TOLERANCE = 1.0  # units on each axis, widened by the native runs' own spread
+HEADING_TOLERANCE = 64  # of 4096 (about 5.6 degrees), widened likewise
 RESPAWN_TOLERANCE = 3.0  # seconds, widened likewise
+
+
+def is_spawn(op: str, rows: list[dict]) -> bool:
+    """Server spawns only: the client's own 0x5089 (its zone-entry request) is an ordinary packet."""
+    return op in SPAWN_OPCODES and all(r["dir"] == "s2c" for r in rows)
 
 
 def spawn_name(row: dict) -> bytes:
@@ -203,11 +209,12 @@ def spawn_volatile(row: dict) -> set[int]:
 
 
 def spawn_position(row: dict) -> list[float]:
+    """x, y, z and heading (0..4095, observer.py's decoding) of a spawn body."""
     body = bytes.fromhex(row["body"])
     n = len(spawn_name(row))
     words = struct.unpack_from("<5I", body, 347 if row["len"] == SELF_SPAWN_LENGTH else n + 183)
     signed = lambda v: ((v & 0x7ffff) - (1 << 19) if v & (1 << 18) else v & 0x7ffff) / 8
-    return [signed(words[2]), signed(words[0] >> 12), signed(words[3] >> 10)]
+    return [signed(words[2]), signed(words[0] >> 12), signed(words[3] >> 10), (words[2] >> 19) & 0xfff]
 
 
 def client_position(row: dict) -> list[float]:
@@ -232,7 +239,7 @@ def pairs_for(op: str, a: list[dict], b: list[dict]) -> tuple[list[tuple[dict, d
     """Copies to compare: spawns by name (the epic's rule), everything else by order. Also returns the spawn
     names only ``a`` sends and only ``b`` sends, which are differences of their own."""
     xs, ys = [r for r in a if r["opcode"] == op], [r for r in b if r["opcode"] == op]
-    if op not in SPAWN_OPCODES:
+    if not is_spawn(op, xs + ys):
         return list(zip(xs, ys)), [], []
     by_name = collections.defaultdict(list)
     for y in ys:
@@ -293,7 +300,7 @@ def differences(native: list[dict], rust: list[dict], native_b: list[dict]) -> l
                         lengths.append([x["len"], y["len"]])
                     elif not (x.get("redacted") or y.get("redacted")):
                         bx, by = bytes.fromhex(x["body"]), bytes.fromhex(y["body"])
-                        skip = noisy | (spawn_volatile(x) if op in SPAWN_OPCODES else set())
+                        skip = noisy | (spawn_volatile(x) if is_spawn(op, [x]) else set())
                         differing |= {i for i in range(len(bx)) if bx[i] != by[i]} - skip
                 if lengths:
                     out.append({**base, "opcode": op, "kind": "length", "native": [n for n, _ in lengths],
@@ -349,9 +356,10 @@ def gameplay(native, rust, native_b, results) -> list[str]:
             if abs(x - y) > tolerance + s:
                 problems.append(f"{what}: axis {axis} native {x} rust {y} (tolerance {tolerance + s})")
 
-    for phase, what in (("entry", "entry spawn position"), ("relog", "saved position (relog spawn)")):
-        within(what, self_spawn(native, phase), self_spawn(native_b, phase), self_spawn(rust, phase),
-               POSITION_TOLERANCE)
+    for phase, what in (("entry", "entry spawn"), ("relog", "saved position (relog spawn)")):
+        n, b, r = (self_spawn(rows, phase) for rows in (native, native_b, rust))
+        within(what + " position", n and n[:3], b and b[:3], r and r[:3], POSITION_TOLERANCE)
+        within(what + " heading", n and n[3:], b and b[3:], r and r[3:], HEADING_TOLERANCE)
     within("client rest position", last_client_position(native), last_client_position(native_b),
            last_client_position(rust), POSITION_TOLERANCE)
     counts = sorted((client_updates(native), client_updates(native_b)))

@@ -631,7 +631,9 @@ native runs. Then, by phase (`entry`, `gameplay` and `relog`, as in
   Rust does not is `missing`, the reverse is `extra`. `count`, `length` and
   `bytes` compare the k-th copy of each opcode. Spawns (`0x5089`, `0x6097`)
   are paired by name instead, and their spawn ID is skipped (ignored), as
-  are the self spawn's position words (compared by range below). A spawn
+  are the self spawn's position words (compared by range below). Only
+  server-to-client spawns count; the client's own `0x5089` is an ordinary
+  packet. A spawn
   name only one server sends is `missing` or `extra`, with the name in the
   difference's `spawn` field. Order covers every copy both servers
   send (the first k of an opcode both send k times), and an order difference
@@ -643,7 +645,8 @@ native runs. Then, by phase (`entry`, `gameplay` and `relog`, as in
   `extra` only.
 * Ranges, which fail the run and cannot be listed: the self spawn's position
   at entry and at relog (the saved position) and the client's last
-  position, each within 1 unit per axis of native; the number of client
+  position, each within 1 unit per axis of native, and the self spawn's
+  heading within 64 of 4096; the number of client
   position updates within half to twice the native range; and, for
   kill-and-respawn, the respawn delay within 3 s of native (native times it
   from `OP_Death`, the Rust journey from the delete). Each tolerance
