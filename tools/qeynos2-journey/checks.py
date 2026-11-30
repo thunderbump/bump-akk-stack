@@ -231,6 +231,20 @@ def camp_attack_off(sources: dict, *, command_id: str | None = None) -> None:
         require(len(set(seqs.values())) == 1, f"sources disagree on the camp attack-off sequence: {seqs}")
 
 
+def earlier_hits(rows: list[dict], *, player: int, rat: int, start: float, before: float) -> list[int]:
+    """Sequences of the server OP_Damage hits (damage > 0) by the player on the rat captured in [start, before).
+
+    One per hit: the observer captures every copy of a retransmitted packet, so copies are counted once.
+    """
+    seen = []
+    for r in rows:
+        if (r.get("opcode") == "0x6f15" and r["direction"] == "server_to_client" and r.get("source") == player
+                and r.get("target") == rat and (r.get("damage") or 0) > 0 and start <= r["monotonic"] < before
+                and r["sequence"] not in seen):
+            seen.append(r["sequence"])
+    return seen
+
+
 def renewal_ok(receipt: dict, extends: str) -> str | None:
     """Why a terminal lease-renewal receipt is not a clean `lease_extended`, or None."""
     if not receipt.get("terminal"):

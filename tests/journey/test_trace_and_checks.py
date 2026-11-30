@@ -746,6 +746,19 @@ class SelfReplies(unittest.TestCase):
         self.assertEqual(out["correction_gaps_s"], [])  # sample 3 was accepted: the limit reset
 
 
+class EarlierHits(unittest.TestCase):
+    def test_retransmitted_copy_counts_once(self):
+        def row(t, seq, damage=2, source=1, target=2):
+            return {"opcode": "0x6f15", "direction": "server_to_client", "monotonic": t, "sequence": seq,
+                    "damage": damage, "source": source, "target": target}
+        # 20261130T234301Z-5e98be: each OP_Damage captured twice, 4 ms apart; the named swing is sequence 13.
+        rows = [row(1.0, 11), row(1.004, 11), row(2.0, 12, damage=0), row(3.0, 9, source=2, target=1),
+                row(4.5, 13), row(4.502, 13)]
+        self.assertEqual(checks.earlier_hits(rows, player=1, rat=2, start=0.5, before=4.5), [11])
+        self.assertEqual(checks.earlier_hits(rows, player=1, rat=2, start=1.002, before=4.5), [11])
+        self.assertEqual(checks.earlier_hits(rows, player=1, rat=2, start=1.5, before=4.5), [])
+
+
 class SecretForms(unittest.TestCase):
     def test_forms(self):
         forms = dict(checks.secret_forms('p"a/s s'))

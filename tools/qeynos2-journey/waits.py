@@ -539,9 +539,8 @@ class CtlWaitMilestones:
                 and damage.get("target") == rat, f"observer damage {damage.get('damage')} != the named swing's")
         # Pair by order: this server logs a melee_hit per hit and none per miss, so the named swing is the
         # k-th of this attack's melee_hit lines, k counting the player's earlier hits (damage > 0) on the rat.
-        earlier = [r for r in self.wire_source.rows if r.get("opcode") == "0x6f15" and r["direction"] ==
-                   "server_to_client" and r.get("source") == self.player and r.get("target") == rat
-                   and (r.get("damage") or 0) > 0 and sent <= r["monotonic"] < damage["monotonic"]]
+        earlier = checks.earlier_hits(self.wire_source.rows, player=self.player, rat=rat, start=sent,
+                                      before=damage["monotonic"])
         require(swing["fields"]["damage"] > 0, "the named swing is a miss: no server melee_hit pairs with it")
         hits = [l for l in self.trace(self.server).lines[mark:] if l.kind == "gameplay" and l.outcome == "melee_hit"
                 and int(l.fields["source_entity"]) == self.player and int(l.fields["target_entity"]) == rat]
