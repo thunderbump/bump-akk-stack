@@ -41,7 +41,7 @@ ROOT = Path("/output/native")
 Endpoints = collections.namedtuple("Endpoints", "login world zone")
 ENDPOINTS = Endpoints(login=5999, world=9000, zone=7001)
 WORLD_LOGIN_PORT = 5998  # world's TCP link to loginserver
-WORLD_LONG_NAME = "Native Qeynos2"
+WORLD_LONG_NAME = F.WORLD_NAME
 DB_VERSION = "9328\t9055\t0"  # bump-EQEmu bf50825 common/version.h:41-43
 # A human monk of the Rust fixture's deity, created for zone 2 (world/worlddb.cpp GetStartZone, SoF+ query).
 CREATE = {"race": 1, "class": 7, "gender": 0, "deity": 396, "start_zone": F.ZONE_ID,

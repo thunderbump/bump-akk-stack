@@ -10,7 +10,8 @@ SERVER_MODE = "qeynos2-hunting"
 CHARACTER = "Clientab"
 ZONE_ID = 2
 ZONE_NAME = "qeynos2"
-WORLD_NAME = "Rust Qeynos2"
+# One world name for both servers (Brian, 2026-11-30): the native fixture's, which bump-eqemu-rust uses from PR 30.
+WORLD_NAME = "Native Qeynos2"
 WORLD_HOST = "127.0.0.1"
 
 # Server model-origin seed pose on an empty state directory.
