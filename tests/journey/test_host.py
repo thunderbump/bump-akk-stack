@@ -320,13 +320,13 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual((code, result["status"], result["first_failed_milestone"]),
                          (host.EXIT_FAIL, "FAIL", "attack_receipt"))
 
-    def test_attack_receipt_required_for_pinned_client(self):
+    def test_attack_receipt_on_request_even_for_a_pinned_client(self):
+        # central-yzof.5: the receipt check verifies the client, so a pin no longer turns it on.
         pin = {"revision": "f" * 40, "role": "routine", "attack_confirmation": True}
         self.argv += ["--variant", "kill-respawn"]
         with mock.patch.dict(F.VALIDATION_CLIENTS, {host.sha256(self.root / "client"): pin}):
             code, result = self.run_with(guest=self.kill_na())
-        self.assertEqual(result["attack_confirmation"], "required")
-        self.assertEqual((code, result["first_failed_milestone"]), (host.EXIT_FAIL, "attack_receipt"))
+        self.assertEqual((code, result["attack_confirmation"]), (0, "auto"))
 
     def test_server_area_from_revision_or_flag(self):
         self.argv += ["--server-revision", "4070fad4658ab938f99bf4c74fecde90902a1ea4"]

@@ -545,9 +545,8 @@ def command_run(args) -> int:
             if args.variant == "motion" and result["server_area"] is None:
                 raise UsageError("the motion variant needs the server's movement area: pass --server-area or a "
                                  "--server-revision listed in fixture.SERVER_REVISIONS")
-            # Likewise a pinned client whose attack-on receipt is confirmed by a swing.
-            result["attack_confirmation"] = ("required" if pin.get("attack_confirmation")
-                                             or args.attack_confirmation == "required" else "auto")
+            # The attack receipt check verifies the client, not the server: on request only (central-yzof.5).
+            result["attack_confirmation"] = "required" if args.attack_confirmation == "required" else "auto"
             if result["harness"].get("dirty"):
                 result["harness"]["warning"] = "harness files differ from the recorded commit"
             pre["inputs"] = {"name": "inputs", "status": "pass", "seconds": round(time.monotonic() - at, 3)}
@@ -892,7 +891,7 @@ def parser() -> argparse.ArgumentParser:
                           "unpinned candidate; pinned contract clients always require it")
     run.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto",
                      help="in kill-respawn, require the re-arm's receipt to be confirmed by an attributed swing "
-                          "(bump-eqoxide a297c1a+) even for an unpinned candidate; pinned such clients always do")
+                          "(bump-eqoxide a297c1a+): a client check, on request only; it reads the client's packet trace")
     run.add_argument("--server-area", choices=sorted(F.SERVER_AREAS),
                      help="the server's accepted movement area for the motion variant (default: from "
                           "--server-revision in fixture.SERVER_REVISIONS)")

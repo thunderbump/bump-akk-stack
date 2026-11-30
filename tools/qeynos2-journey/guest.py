@@ -623,11 +623,14 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
             require(self.wire_source.error is None, f"observer: {self.wire_source.error}")
 
     def start_client_evidence(self):
-        # The client's own packet trace: the wire source in client-api mode and a
-        # second, client-reported source in observer mode.
-        self.client_trace = W.ApiSource(self.api, F.CHARACTER)
+        # The client's own packet trace (GET /v2/player/packets) is the wire source in client-api mode only.
+        # In observer mode no milestone reads it (central-yzof.5): server evidence is the observer and the
+        # server trace, and the journey runs on clients without the route (d034b7e).
+        self.client_trace = None
         if self.evidence_mode == "client-api":
-            self.wire_source = self.client_trace
+            self.client_trace = self.wire_source = W.ApiSource(self.api, F.CHARACTER)
+        elif self.variant not in ("routine", "kill-respawn"):  # motion's drain check reads it (on request only)
+            self.client_trace = W.ApiSource(self.api, F.CHARACTER)
 
     def auto_attack_rows(self, start: float, end: float, *, trace: bool = True) -> dict:
         """Client OP_AutoAttack packets between two host-monotonic moments, per source.
@@ -715,6 +718,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         # Observation (bump-eqoxide PR 8): the client's own reason per outbound
         # update the move command drove, ending with the rest update.
         try:
+            require(self.client_trace is not None, "not read: no client packet trace in observer mode")
             updates = [r for r in self.client_trace.outbound("OP_CLIENT_UPDATE")
                        if r.get("command_id") == "journey-move-1"]
             ev["move_to_rest_reasons"] = [{"sequence": (r.get("fields") or {}).get("sequence"),
@@ -884,15 +888,16 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
             renewals.append(record)
             if not answer["accepted_by_client"]:
                 raise CheckFailed(f"client refused an attack command while the rat lived: {answer}")
-            if name != F.REARM_COMMAND:  # a renewal: it must settle as a lease extension
+            if name != F.REARM_COMMAND:  # a renewal: its receipt is the client's claim, recorded, not evidence
                 record["final_receipt"] = self.settle(name)
-                problem = checks.renewal_ok(record["final_receipt"], F.REARM_COMMAND)
-                require(problem is None, f"kill renewal {name}: {problem}")
+                record["renewal_problem"] = checks.renewal_ok(record["final_receipt"], F.REARM_COMMAND)
 
         # Re-arm, then renew only at fixed offsets after each observed hit, so a
         # renewal never races the next due swing (repeat 3.5 s, melee.rs:10).
-        self.client_trace.refresh()
-        self.rearm_mark = (attack_at, self.client_trace.after)  # host time, last API row before re-arm
+        if self.client_trace is not None:
+            self.client_trace.refresh()
+        # Host time, and in client-api mode the last API row before the re-arm.
+        self.rearm_mark = (attack_at, self.client_trace.after if self.client_trace is not None else None)
         renew()
         seen_hits, due = 0, []
         while True:
@@ -919,7 +924,8 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         ev["kill_seconds_after_rearm"] = round(time.monotonic() - attack_at, 3)
         ev["attack_renewals"] = len(renewals)
         ev["attack_renewals_refused"] = [r for r in renewals if not r["accepted_by_client"]]
-        ev["kill_renewal_receipts"] = [{"id": r["id"], "final": r.get("final_receipt")} for r in renewals]
+        ev["kill_renewal_receipts"] = [{"id": r["id"], "final": r.get("final_receipt"),
+                                        "renewal_problem": r.get("renewal_problem")} for r in renewals]
         watch_rearm(force=True)
         ev["rearm_receipt_states"] = self.rearm_states
         ev["rearm_receipt_read_errors"] = self.rearm_read_errors[:20]
@@ -992,6 +998,10 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         ev["timing_independent"] = self.evidence_mode == "observer"
         ev["receipt_states_during_kill"] = self.rearm_states
         ev["receipt_read_errors_during_kill"] = self.rearm_read_errors[:20]
+        if not required:  # client qualification, on request only: no client receipt or trace read
+            return "not_applicable"
+        # The receipt names client-trace rows: read them for this check only, never for later milestones.
+        self.receipt_trace = self.client_trace or W.ApiSource(self.api, F.CHARACTER)
         try:
             context = self.attack_receipt_record(ev)
         except (OSError, ValueError, obs.ObserverError) as error:
@@ -1010,9 +1020,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         ev["receipt"] = receipt
         evidence = receipt.get("evidence") if isinstance(receipt.get("evidence"), dict) else {}
         packets = evidence.get("packets") if isinstance(evidence.get("packets"), list) else []
-        self.client_trace.refresh()
-        outbound = self.client_trace.outbound("OP_AUTO_ATTACK")
-        rows = outbound + [r for r in self.client_trace.raw if r.get("opcode_name") != "OP_AUTO_ATTACK"]
+        self.receipt_trace.refresh()
+        outbound = self.receipt_trace.outbound("OP_AUTO_ATTACK")
+        rows = outbound + [r for r in self.receipt_trace.raw if r.get("opcode_name") != "OP_AUTO_ATTACK"]
         on_rows = [r for r in outbound if r.get("command_id") == F.REARM_COMMAND and r.get("first_byte") == 1]
         on = on_rows[0] if len(on_rows) == 1 else None
 
@@ -1023,7 +1033,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                     and f.get("spell") == F.NO_SPELL and type(f.get("damage")) is int and f["damage"] >= 0)
 
         # Client clock. `at_ms` is the arrival the client's own ACK-to-swing uses.
-        swings = [r for r in self.client_trace.raw if on is not None and r.get("n", -1) > on["n"] and self_swing(r)]
+        swings = [r for r in self.receipt_trace.raw if on is not None and r.get("n", -1) > on["n"] and self_swing(r)]
         ev["self_swings_after_on"] = [
             {"n": r["n"], "wire_seq": r.get("wire_seq"), "at_ms": r.get("at_ms"),
              "after_on_sent_ms": r["at_ms"] - on["at_ms"] if isinstance(r.get("at_ms"), int) else None,
@@ -1280,13 +1290,15 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         resumed_damage = [p["reply"] for p in proof if p["reply"]["opcode"] == "0x6f15"][0]
         ev["lease_renewals_after_kill"] = self.lease_keeper.answers
         require(len(self.lease_keeper.answers) >= 2, "the lease keeper made no renewal before the final one")
-        self.client_trace.refresh()
-        api_damage = [r for r in self.client_trace.raw if r.get("dir") == "in" and r.get("opcode_name") == "OP_DAMAGE"
-                      and r.get("wire_seq") == resumed_damage["sequence"]]
-        require(api_damage, "client trace lacks the resumed OP_Damage row")
-        self.api_window = (self.rearm_mark[1] + 1, api_damage[0]["n"])
+        api_damage = []
+        if self.client_trace is not None:  # client-api mode: the window is the client trace's own row index
+            self.client_trace.refresh()
+            api_damage = [r for r in self.client_trace.raw if r.get("dir") == "in"
+                          and r.get("opcode_name") == "OP_DAMAGE" and r.get("wire_seq") == resumed_damage["sequence"]]
+            require(api_damage, "client trace lacks the resumed OP_Damage row")
+            self.api_window = (self.rearm_mark[1] + 1, api_damage[0]["n"])
         end = resumed_damage["monotonic"] if self.evidence_mode == "observer" else time.monotonic()
-        attacks = self.auto_attack_rows(self.rearm_mark[0], end)
+        attacks = self.auto_attack_rows(self.rearm_mark[0], end, trace=self.client_trace is not None)
         ev["auto_attack_from_rearm_to_resumed_damage"] = attacks
         checks.auto_attack_window(attacks, died_at=self.died_seen_at, rearm_command=F.REARM_COMMAND)
         # Observation only: what the re-arm's receipt and the client trace say
@@ -1295,7 +1307,8 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
             ev["rearm_receipt_after_resume"] = self.api.receipt(F.REARM_COMMAND)
         except (OSError, ValueError) as error:
             ev["rearm_receipt_after_resume_error"] = repr(error)
-        ev["resumed_damage_trace_row"] = {k: api_damage[0].get(k) for k in ("n", "wire_seq", "command_id", "fields")}
+        if api_damage:
+            ev["resumed_damage_trace_row"] = {k: api_damage[0].get(k) for k in ("n", "wire_seq", "command_id", "fields")}
         target = self.settle("journey-target-respawned")
         ev["retarget_receipt"] = target
         if self.attack_confirmation == "required":
@@ -1322,11 +1335,13 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         if attack_on:
             # A settled renewal so the lease cannot lapse before the camp, then
             # confirm the client still holds attack on.
+            renew_at = time.monotonic()  # before the request: the lease cannot expire before renew_at + KILL_LEASE_MS
             with self.lease_keeper.lock:
                 self.lease_keeper.renew("journey-attack-hold-camp")
             require(self.api.state()["self"]["attack_on"], "client attack not on at camp")
         trace_cursor = None
-        if attack_on:  # older clients (d034b7e) have no packet trace endpoint
+        read_trace = attack_on and self.client_trace is not None  # client-api mode only
+        if read_trace:
             self.client_trace.refresh()
             trace_cursor = self.client_trace.after
         # End of session 1: no inventory transaction is blocked, read just before
@@ -1347,7 +1362,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         # Read the client's camp-time OP_AutoAttack throughout the camp: its
         # packet history dies with the process, so keep refreshing until exit.
         while True:
-            if attack_on:
+            if read_trace:
                 try:
                     self.client_trace.refresh()
                     trace_rows = [{"on": r["first_byte"], "n": r["n"], "wire_seq": r.get("wire_seq"),
@@ -1370,13 +1385,23 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                              observed="camp_timer_completed_logout_sent", check_reason=True)
         ev["attack_on_at_camp"] = attack_on
         if attack_on:
-            require(trace_rows is not None, "client trace was never read during the camp")
-            ev["client_trace_last_read_before_exit_s"] = round(exit_at - trace_last_read, 3)
-            sources = {"client_trace": trace_rows}
+            sources = {}
+            if read_trace:
+                require(trace_rows is not None, "client trace was never read during the camp")
+                ev["client_trace_last_read_before_exit_s"] = round(exit_at - trace_last_read, 3)
+                sources["client_trace"] = trace_rows
             if self.evidence_mode == "observer":
                 time.sleep(F.OBSERVER_SETTLE)  # let the capture thread drain what was queued at exit
                 require(self.wire_source.error is None, f"observer error during camp: {self.wire_source.error}")
                 sources["observer"] = self.auto_attack_rows(camp_at, time.monotonic(), trace=False)["observer"]
+                # Without the client trace's command attribution, time bounds it: the camp's attack-off comes
+                # promptly, while the lease renewed just before the camp cannot expire for KILL_LEASE_MS.
+                expiry = renew_at + F.KILL_LEASE_MS / 1000
+                late = [r for r in sources["observer"] if r["on"] == 0
+                        and (r["t"] - camp_at > F.CAMP_ATTACK_OFF_S or r["t"] >= expiry)]
+                if late:
+                    raise CheckFailed(f"camp attack-off {round(late[0]['t'] - camp_at, 3)} s after the camp command: "
+                                      f"not the camp's (a lease expiry?)")
             ev["auto_attack_during_camp"] = sources
             checks.camp_attack_off(sources, command_id="journey-camp-1")
         if self.variant == "motion" and self.evidence_mode == "observer" and F.SERVER_AREAS.get(
@@ -1451,10 +1476,11 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         ev["transactions_at_session_end"] = checks.transactions_unblocked(self.api.state())
         # Fast logout for a disposable fixture: SIGTERM -> exit 0, signal_logout.
         # Read the session-2 trace first: it is gone once the client exits.
-        try:
-            self.client_trace.refresh()
-        except (OSError, obs.ObserverError) as error:
-            ev["trace_refresh_before_sigterm_error"] = repr(error)
+        if self.client_trace is not None:
+            try:
+                self.client_trace.refresh()
+            except (OSError, obs.ObserverError) as error:
+                ev["trace_refresh_before_sigterm_error"] = repr(error)
         before_sigterm = len(self.trace(self.server).lines)
         self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
         ev["client2_sigterm_exit"] = self.client.exit
