@@ -235,7 +235,25 @@ class CompareTest(unittest.TestCase):
         self.assertEqual([d["kind"] for d in compare.differences(client, changed, client)], ["bytes"])  # not masked
         renamed = [spawn(b"rat000", 9, 0), spawn(b"rot001", 8, 1)]
         found = {(d["kind"], d.get("spawn")) for d in compare.differences(native, renamed, native)}
-        self.assertEqual(found, {("missing", "rat001"), ("extra", "rot001")})
+        self.assertEqual(found, {("missing", "rat"), ("extra", "rot")})  # names without the 3-digit suffix
+
+    def test_spawn_rows_select_by_spawn(self):
+        # The Rust owner's request after PR 27 review: a byte listed for the rats must not cover the player.
+        def spawn(name, filler):
+            body = name + b"\x00" + struct.pack("<I", 1) + bytes([filler]) * 270
+            return row("0x5089", body.hex(), 0.1)
+        native = [spawn(b"Clientab", 0), spawn(b"a_large_rat000", 0)]
+        rust = [spawn(b"Clientab", 0), spawn(b"a_large_rat000", 7)]
+        diffs = compare.differences(native, rust, native)
+        self.assertEqual([(d["kind"], d.get("spawn")) for d in diffs], [("bytes", "a_large_rat")])
+        rat_row = {"phases": ["entry"], "group": "zone/s2c/reliable", "opcode": "0x5089", "kind": "bytes",
+                   "spawn": "a_large_rat", "bytes": [[0, 400]], "rule": "ignored", "reason": "test"}
+        self.assertIsNotNone(compare.covering(diffs[0], [rat_row]))
+        rust[0] = spawn(b"Clientab", 9)  # the player's packet changes at the same offsets
+        player = [d for d in compare.differences(native, rust, native) if d.get("spawn") == "Clientab"]
+        self.assertIsNone(compare.covering(player[0], [rat_row]))
+        generic = {k: v for k, v in rat_row.items() if k != "spawn"}  # no selector: every packet of the opcode
+        self.assertIsNotNone(compare.covering(player[0], [generic]))
 
     def test_native_count_range(self):
         native = [row("0x0001", "00", 0.1)]

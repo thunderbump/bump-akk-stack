@@ -662,8 +662,11 @@ Every remaining difference must match a row of the Rust repository's
  "native_ref": "file:line or null", "way_back": "one line or null", "bead": "central-xxxx or null"}
 ```
 
-A spawn-name difference also needs the row's `spawn` to name the spawn. A
-`bytes` row must cover every differing byte. A `range` row bounds the Rust
+Spawn differences are reported per spawn, under its name without native's
+MakeNameUnique suffix (`Clientab`, `a_large_rat`), in the difference's
+`spawn` field. A row with an optional `"spawn"` key covers only that spawn;
+a row without it covers every packet of the opcode. A `bytes` row must cover
+every differing byte. A `range` row bounds the Rust
 count or length. A `deliberate` row needs `way_back`. Anything unlisted
 fails (exit 1), and so does a failed outcome. A malformed file exits 2.
 Unused rows are reported but do not fail. `--emit` writes the unlisted

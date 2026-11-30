@@ -198,6 +198,11 @@ def spawn_name(row: dict) -> bytes:
     return body[:body.index(0)] if 0 in body else body
 
 
+def spawn_base(row: dict) -> str:
+    """A spawn's name without native's MakeNameUnique suffix (a_large_rat000 -> a_large_rat): the row selector."""
+    return re.sub(rb"\d{3}$", b"", spawn_name(row)).decode("ascii", "replace")
+
+
 def spawn_volatile(row: dict) -> set[int]:
     """The spawn ID (ignored, the epic's rule) of a spawn body, and the self spawn's position words (compared by
     range in ``gameplay``). NPC positions stay exact, apart from the native noise floor."""
@@ -286,27 +291,38 @@ def differences(native: list[dict], rust: list[dict], native_b: list[dict]) -> l
             if order_a != order_b:
                 out.append({**base, "opcode": None, "kind": "order", "native": [op for op, _ in order_a],
                             "rust": [op for op, _ in order_b]})
-            floor = body_differences([pair for op in sorted(set(ca) & set(cc)) for pair in pairs_for(op, a, c)[0]])
+            def selector(op, row):  # spawns are compared per spawn (base name), everything else per opcode
+                return spawn_base(row) if is_spawn(op, [row]) else None
+
+            floor = collections.defaultdict(set)  # (opcode, spawn) -> bytes that differ between native runs
+            for op in sorted(set(ca) & set(cc)):
+                for x, y in pairs_for(op, a, c)[0]:
+                    if x["len"] == y["len"] and not (x.get("redacted") or y.get("redacted")):
+                        bx, by = bytes.fromhex(x["body"]), bytes.fromhex(y["body"])
+                        floor[(op, selector(op, x))] |= {i for i in range(len(bx)) if bx[i] != by[i]}
             for op in sorted(shared):
-                noisy = ranges_set((floor.get(op) or {}).get("differing_bytes"))
-                lengths, differing = [], set()
                 pairs, only_native, only_rust = pairs_for(op, a, b)
                 for kind, names in (("missing", only_native), ("extra", only_rust)):
                     for name in names:  # a spawn by a name the other server does not send
-                        out.append({**base, "opcode": op, "kind": kind, "spawn": name.decode("ascii", "replace"),
+                        spawn = re.sub(rb"\d{3}$", b"", name).decode("ascii", "replace")
+                        out.append({**base, "opcode": op, "kind": kind, "spawn": spawn,
                                     "native": 1 if kind == "missing" else 0, "rust": 0 if kind == "missing" else 1})
+                lengths, differing = collections.defaultdict(list), collections.defaultdict(set)
                 for x, y in pairs:
+                    key = selector(op, x)
                     if x["len"] != y["len"]:
-                        lengths.append([x["len"], y["len"]])
+                        lengths[key].append([x["len"], y["len"]])
                     elif not (x.get("redacted") or y.get("redacted")):
                         bx, by = bytes.fromhex(x["body"]), bytes.fromhex(y["body"])
-                        skip = noisy | (spawn_volatile(x) if is_spawn(op, [x]) else set())
-                        differing |= {i for i in range(len(bx)) if bx[i] != by[i]} - skip
-                if lengths:
-                    out.append({**base, "opcode": op, "kind": "length", "native": [n for n, _ in lengths],
-                                "rust": [r for _, r in lengths]})
-                if differing:
-                    out.append({**base, "opcode": op, "kind": "bytes", "bytes": byte_ranges(differing)})
+                        skip = floor[(op, key)] | (spawn_volatile(x) if key is not None else set())
+                        differing[key] |= {i for i in range(len(bx)) if bx[i] != by[i]} - skip
+                for key in sorted(set(lengths) | set(differing), key=lambda k: k or ""):
+                    who = {"spawn": key} if key is not None else {}
+                    if lengths[key]:
+                        out.append({**base, "opcode": op, "kind": "length", **who,
+                                    "native": [n for n, _ in lengths[key]], "rust": [r for _, r in lengths[key]]})
+                    if differing[key]:
+                        out.append({**base, "opcode": op, "kind": "bytes", **who, "bytes": byte_ranges(differing[key])})
     return out
 
 
@@ -391,6 +407,8 @@ def check_rows(rows) -> list[dict]:
             raise ValueError(f"{where}: kind must be one of {KINDS} and rule one of {RULES}")
         if not isinstance(row.get("group"), str) or not isinstance(row.get("opcode"), str):
             raise ValueError(f"{where}: group and opcode are strings")
+        if "spawn" in row and not isinstance(row["spawn"], str):
+            raise ValueError(f"{where}: spawn is a name")
         if not isinstance(row.get("reason"), str) or not row["reason"]:
             raise ValueError(f"{where}: reason is required")
         if row["kind"] == "bytes" and not row.get("bytes"):
@@ -412,7 +430,7 @@ def covering(difference: dict, rows: list[dict]) -> int | None:
     for i, row in enumerate(rows):
         if (difference["phase"] not in row["phases"] or row["group"] != difference["group"]
                 or row["opcode"] != difference["opcode"] or row["kind"] != difference["kind"]
-                or row.get("spawn") != difference.get("spawn")):
+                or ("spawn" in row and row["spawn"] != difference.get("spawn"))):
             continue
         if difference["kind"] == "bytes" and not ranges_set(difference["bytes"]) <= ranges_set(row["bytes"]):
             continue
