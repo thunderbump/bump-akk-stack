@@ -110,6 +110,14 @@ class TranscriptTest(unittest.TestCase):
         self.assertEqual([r["opcode"] for r in app_rows(transcript.decode(rows, PORTS))],
                          ["0x1111", "0x2222", "0x3333"])
 
+    def test_an_unencoded_packet_that_looks_compressed_is_parsed_as_is(self):
+        # The client's OP_SessionDisconnect at logout is unencoded; a connect code starting 0x5a looked compressed.
+        rows = session(True, [])
+        rows.append((1.0, CLIENT, ZONE, b"\x00\x05" + bytes([0x5a, 1, 2, 3]) + b"\xbe\xef"))
+        decoded = transcript.decode(rows, PORTS)
+        self.assertFalse([r for r in decoded if r["layer"] == "undecoded"])
+        self.assertIn("session_disconnect", [r.get("kind") for r in decoded])
+
     def test_a_bare_application_combined_packet_is_decoded(self):
         bundle = b"\x00\x19" + bytes([3]) + app(0x4444, b"x") + bytes([3]) + app(0x5555, b"y")
         rows = session(True, [(ZONE, CLIENT, bundle)])
