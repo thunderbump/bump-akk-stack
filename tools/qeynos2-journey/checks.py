@@ -86,20 +86,14 @@ def distinct_samples(moves: list) -> list:
     return out
 
 
-def wire_positions(updates: list[dict], moves: list, player: int) -> None:
-    """Each accepted sample has one matching 0x7dfc reply, in order.
+def no_self_updates(rows: list[dict], player: int) -> list[dict]:
+    """The server sends the player no reliable OP_ClientUpdate (0x7dfc) for accepted samples.
 
-    A ``moved``/``stopped`` pair from one rest sample has one reply.
+    Native sends none (bump-EQEmu bf50825 transcript 20261130T052210Z-4ddacb), and from
+    bump-eqemu-rust PR 22 neither does the Rust zone. Returns the offending rows' summaries, empty when none.
     """
-    samples = distinct_samples(moves)
-    require(len(updates) == len(samples), f"{len(updates)} position replies for {len(samples)} samples")
-    previous = None
-    for reply, line in zip(updates, samples):
-        require(reply["entity"] == player, f"position reply for entity {reply['entity']}")
-        require(reply["position"] == line.xyz(), f"wire {reply['position']} != trace {line.xyz()}")
-        if previous is not None:
-            require(forward(previous, reply["sequence"]), "wire sequence not forward")
-        previous = reply["sequence"]
+    return [{"sequence": r["sequence"], "position": r["position"]}
+            for r in unique_replies(rows, "0x7dfc") if r["entity"] == player]
 
 
 def parse_pose(raw: bytes) -> dict:
@@ -755,17 +749,14 @@ def align_model(expected: list[list[tuple]], actual: list[tuple]) -> list[list[t
 
 
 def expected_self_replies(produced: list[list[tuple]]) -> list[tuple]:
-    """The reliable self OP_ClientUpdate replies 98fc209 sends, in order, from ``align_model``'s lines.
+    """The reliable self OP_ClientUpdate replies the server sends, in order, from ``align_model``'s lines.
 
-    One echo for each sample that logged a moved or stopped line, at that
-    pose, and one correction for each ``corrected`` line, at its pose. Checked
-    against a live session: 86 replies, positions in order.
+    One correction for each ``corrected`` line, at its pose. Accepted samples
+    draw no echo (bump-eqemu-rust PR 22, as native); servers before it, such
+    as 98fc209, echoed each one and fail this check.
     """
     out = []
     for index, lines in enumerate(produced):
-        pose = [l for l in lines if l[0] in ("moved", "stopped")]
-        if pose:
-            out.append(("echo", index, list(pose[-1][-3:])))
         out.extend(("correction", index, list(l[-3:])) for l in lines if l[0] == "corrected")
     return out
 
@@ -776,13 +767,13 @@ def match_self_replies(expected: list[tuple], replies: list[dict], updates: list
     ``replies`` are the session's server-to-client ``0x7dfc`` rows for the
     player (first copy per sequence). With ``updates`` (same clock as the
     replies' ``monotonic``), each reply must also come at or after the sample
-    it answers, so an earlier echo at the same pose cannot pass as a later
-    correction. Returns (kind, update index, reply).
+    it answers, so an earlier self update at the same pose cannot pass as a
+    later correction. Returns (kind, update index, reply).
     """
     seqs = [r["sequence"] for r in replies]
     require(all(forward(a, b) for a, b in zip(seqs, seqs[1:])), f"self replies out of order: {seqs[:20]}")
     require(len(replies) == len(expected), f"{len(replies)} reliable self updates for {len(expected)} expected "
-                                           f"(echoes and corrections): an unsolicited or missing self update")
+                                           f"corrections: an unsolicited or missing self update")
     out = []
     for (kind, index, pose), reply in zip(expected, replies):
         require(list(reply["position"]) == pose, f"self update {reply['sequence']} at {reply['position']}, "

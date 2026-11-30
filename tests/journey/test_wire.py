@@ -376,8 +376,7 @@ class WrongServerReplyFailsBothModes(unittest.TestCase):
                 [api_row(1, "OP_CLIENT_UPDATE", {"entity": 1, "position": [-931.25, 1194.0, 3.125], "heading": 0}, 8),
                  api_row(2, "OP_CLIENT_UPDATE", {"entity": 1, "position": [-930.0, 1194.0, 3.125], "heading": 0}, 9)]
         ).items():
-            with self.assertRaises(checks.CheckFailed, msg=mode):
-                checks.wire_positions(checks.unique_replies(rows, "0x7dfc"), SAMPLES, 1)
+            self.assertEqual(len(checks.no_self_updates(rows, 1)), 2, msg=mode)  # any self update fails stop
 
     def test_missing_ack_fails_both(self):
         reply = observed(12, 0x37B1, struct.pack("<HB", 2, 81))

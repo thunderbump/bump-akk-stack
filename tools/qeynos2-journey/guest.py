@@ -690,16 +690,10 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         moves, stop = checks.ordered_movement(lines, self.attempt, F.SEED_XYZ)
         self.stop_line = stop
         self.stop_samples = [l.raw for l in lines]
-        player = self.player
-        count = len(checks.distinct_samples(lines))
-
-        def updates(rows):
-            found = [r for r in checks.unique_replies(rows, "0x7dfc") if r["entity"] == player]
-            return found if len(found) >= count else None
-
-        proof = self.wire(updates, "movement and stop replies ACKed")
-        checks.wire_positions([p["reply"] for p in proof], lines, player)
-        ev["wire"] = proof
+        # Accepted samples draw no reply (native, and bump-eqemu-rust from PR 22): none may be on the wire.
+        echoes = checks.no_self_updates(self.wire_source.rows, self.player)
+        ev["self_updates"] = echoes
+        require(not echoes, f"server sent the player {len(echoes)} reliable OP_ClientUpdate for accepted samples")
         state = self.api.state()
         ev["client_prediction"] = state["self"]
         require(not state["self"]["motion_active"], "client still moving after stop")
