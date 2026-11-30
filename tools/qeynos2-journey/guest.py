@@ -669,7 +669,8 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         spawn = self.self_spawn("first self spawn ACKed")
         ev["self_spawn"] = spawn
         require(spawn["reply"]["entity"] == state["self"]["id"], f"self spawn entity {spawn['reply']['entity']}")
-        require(spawn["reply"]["position"] == list(F.SEED_XYZ), f"spawn {spawn['reply']['position']}")
+        x, y, z = F.SEED_XYZ
+        require(spawn["reply"]["position"] == [x, y, z + F.SELF_SPAWN_Z_LIFT], f"spawn {spawn['reply']['position']}")
         require(spawn["reply"]["heading"] == F.SEED_HEADING, "spawn heading")
         self.start_state = state
 
@@ -1438,9 +1439,10 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         spawn = self.self_spawn("relog self spawn ACKed")
         ev["self_spawn"] = spawn
         require(spawn["reply"]["entity"] == state["self"]["id"], f"relog self spawn entity {spawn['reply']['entity']}")
-        require(spawn["reply"]["position"] == self.pose["xyz"] and spawn["reply"]["heading"] == self.pose["heading"],
-                f"relog spawn {spawn['reply']['position']} heading {spawn['reply']['heading']}")
         x, y, z = self.pose["xyz"]
+        require(spawn["reply"]["position"] == [x, y, z + F.SELF_SPAWN_Z_LIFT]
+                and spawn["reply"]["heading"] == self.pose["heading"],
+                f"relog spawn {spawn['reply']['position']} heading {spawn['reply']['heading']}")
         require(state["self"]["position"] == [x, y, z - F.CLIENT_FEET_OFFSET],
                 f"client feet {state['self']['position']}")
         require((self.state_dir / F.POSE_FILE).read_bytes() == self.pose_raw, "pose file changed after reload")

@@ -18,6 +18,9 @@ SEED_XYZ = (-925.0, 1194.0, 3.125)
 SEED_HEADING = 0
 # Headless subtracts this from wire Z to report its feet position.
 CLIENT_FEET_OFFSET = 3.125
+# Native lifts the player's own zone-entry spawn by 6/8 of a unit (bump-EQEmu client_packet.cpp:1757-1759), and
+# the Rust server does too from bump-eqemu-rust PR 28 (f2bed59): a 3.125 pose goes out as 3.875.
+SELF_SPAWN_Z_LIFT = 0.75
 
 RAT_NAME_PREFIX = "a_large_rat"
 RAT_SPAWN_ID = 10863
