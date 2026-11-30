@@ -60,8 +60,10 @@ opcode, then the application payload:
     {"direction", "sequence", "opcode": "0x7280", "entity": u16le[0:2],
      "payload_hex"}
 
-* ``0x6097`` new NPC spawn, with a NUL-terminated printable ASCII name of
-  1..64 bytes and exactly 266 bytes after the name (including its NUL)::
+* ``0x6097`` new NPC spawn, or a ``0x5089`` that is not the self spawn (a
+  respawn from bump-eqemu-rust PR 24, as native sends it), with a
+  NUL-terminated printable ASCII name of 1..64 bytes and exactly 266 bytes
+  after the name (including its NUL)::
 
     {"direction", "sequence", "opcode": "0x6097", "entity": u32le,
      "name": str, "npc": True, "hp_percent": int, "position": [x, y, z],
@@ -252,10 +254,8 @@ def decode_datagram(
     elif kind == (OPCODE_HEALTH, 3):
         entity, percent = struct.unpack("<HB", payload)
         fields = {"entity": entity, "percent": percent}
-    elif kind == (OPCODE_SELF_SPAWN, 430):
-        name = character.encode("utf-8") + b"\x00"
-        if not payload.startswith(name + struct.pack("<I", 1)):
-            return None
+    elif kind == (OPCODE_SELF_SPAWN, 430) and payload.startswith(character.encode("utf-8") + b"\x00"
+                                                                 + struct.pack("<I", 1)):
         words = struct.unpack_from("<5I", payload, 347)
         fields = {
             "entity": 1,
@@ -270,7 +270,9 @@ def decode_datagram(
             return None
         entity, = struct.unpack_from("<H", payload)
         fields = {"entity": entity}
-    elif opcode == OPCODE_NEW_SPAWN:
+    elif opcode in (OPCODE_NEW_SPAWN, OPCODE_SELF_SPAWN):
+        # An NPC spawn. From bump-eqemu-rust PR 24 a respawn goes out on 0x5089, as native sends it,
+        # with the body of OP_NewSpawn (the same spawn_packet).
         name_length = payload.find(b"\x00", 0, 65)
         # wire.rs at 75e8ffd, lines 54–57 and 152–188, defines offsets from the name.
         if name_length < 1 or len(payload) != name_length + 266:

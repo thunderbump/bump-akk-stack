@@ -454,9 +454,10 @@ class CtlWaitMilestones:
         receipt, sent = self.submit("target", {"entity_id": rat}, label="command target")
         rec = self.ctl_wait("target", {"all": [{"command": receipt["id"], "terminal": True},
                                                {"state": {"pointer": "/self/target_id", "eq": rat}}]})
-        row = self.needed_row("target", lambda r: r.get("opcode") == "0x58e2" and r["direction"] == "server_to_client"
-                              and r.get("entity") == rat, sent, "server target reply")
-        self.caused(rec, row["monotonic"], "observer: the server's target reply")
+        # The server sends no target reply (native, and bump-eqemu-rust PR 23): its trace shows the target.
+        self.wait(lambda: [l for l in self.trace(self.server).gameplay("targeted") if int(l.fields["entity_id"]) == rat],
+                  F.TARGET_TIMEOUT, "server targeted line", watch=[self.server])
+        self.caused(rec, None, "local: the client's own target; the server's trace logs it")
         waits.append(rec)
 
         mark = len(self.trace(self.server).lines)

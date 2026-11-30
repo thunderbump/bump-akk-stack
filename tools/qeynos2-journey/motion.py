@@ -255,7 +255,7 @@ class MotionMilestones:
         checks.server_matches_model(expected, actual)
         if self.area.get("corrected"):
             self.correction_check(ev)
-            # Every reliable self update of the session is an echo or a correction the trace implies.
+            # Every reliable self update of the session is a correction the trace implies.
             produced = checks.align_model(expected, actual)
             matched = checks.match_self_replies(checks.expected_self_replies(produced), self.self_replies(), updates)
             ev["self_replies_session"] = {"replies": len(matched),
@@ -768,7 +768,7 @@ class MotionMilestones:
         out["server_correction_reasons"] = sorted({l[1] for ls in window for l in ls if l[0] == "corrected"})
         out["client_adopted"] = me_after["corrections"]["count"] - adopted_before
         # Inferred: the client's counter also counts any self update more than 12 units away, so this
-        # assumes every adoption was one of the server's corrections (true when no echo is that far).
+        # assumes every adoption was one of the server's corrections (the server sends no other self update).
         out["client_ignored_inferred"] = out["server_corrections"] - out["client_adopted"]
         out["independent"] = self.evidence_mode == "observer"
         out["put_clock_ms"] = put_clock
@@ -785,10 +785,10 @@ class MotionMilestones:
         return rows
 
     def corrections_on_wire(self, ev, umark: int) -> list[dict]:
-        """Every reliable self update this session is an expected echo or correction; this run's are ACKed.
+        """Every reliable self update this session is an expected correction; this run's are ACKed.
 
         The wire is read after the trace snapshot: safe while the client rests (keepalives log no
-        line and draw no echo).
+        line and draw no reply).
         """
         updates, produced = self.last_model
         matched = checks.match_self_replies(checks.expected_self_replies(produced), self.self_replies(), updates)
@@ -797,7 +797,7 @@ class MotionMilestones:
         proof = self.wire(lambda rows: [r for r in checks.unique_replies(rows, "0x7dfc")
                                         if r["sequence"] in {m["sequence"] for m in mine}],
                           "the server's corrections ACKed")
-        ev["self_replies"] = {"session": len(matched), "echoes": sum(1 for k, _, _ in matched if k == "echo"),
+        ev["self_replies"] = {"session": len(matched),
                               "corrections": sum(1 for k, _, _ in matched if k == "correction"),
                               "independent": self.evidence_mode == "observer"}
         return [{"sequence": p["reply"]["sequence"], "position": p["reply"]["position"], "ack": p["ack"]["ACK"],

@@ -558,7 +558,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
 
     def self_spawn(self, message: str) -> dict:
         def spawn(rows):
-            return checks.unique_replies(rows, "0x5089")
+            return [r for r in checks.unique_replies(rows, "0x5089") if not r.get("npc")]  # not an NPC spawn
         proof = self.wire(spawn, message)
         require(len(proof) == 1, f"{len(proof)} self spawns")
         return proof[0]
@@ -723,16 +723,11 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         moves, stop = checks.ordered_movement(lines, self.attempt, F.SEED_XYZ)
         self.stop_line = stop
         self.stop_samples = [l.raw for l in lines]
-        player = self.player
-        count = len(checks.distinct_samples(lines))
-
-        def updates(rows):
-            found = [r for r in checks.unique_replies(rows, "0x7dfc") if r["entity"] == player]
-            return found if len(found) >= count else None
-
-        proof = self.wire(updates, "movement and stop replies ACKed")
-        checks.wire_positions([p["reply"] for p in proof], lines, player)
-        ev["wire"] = proof
+        # Accepted samples draw no reply (native, and bump-eqemu-rust from PR 22): none may be on the wire.
+        require(self.wire_source.error is None, f"observer: {self.wire_source.error}")
+        echoes = checks.no_self_updates(self.wire_source.rows, self.player)
+        ev["self_updates"] = echoes
+        require(not echoes, f"server sent the player {len(echoes)} reliable OP_ClientUpdate for accepted samples")
         state = self.api.state()
         ev["client_prediction"] = state["self"]
         require(not state["self"]["motion_active"], "client still moving after stop")
@@ -753,13 +748,24 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                 and int(line.fields["spawn_id"]) == F.RAT_SPAWN_ID
                 and int(line.fields["npc_type"]) == F.RAT_NPC_TYPE, f"target identity {line.raw}")
         rat_id = rat["id"]
-        proof = self.wire(lambda rows: checks.unique_replies(rows, "0x58e2"), "target reply ACKed")
-        require(all(p["reply"]["entity"] == rat_id for p in proof), "target reply for another entity")
-        ev["wire"] = proof
-        needle = f"server forced target to spawn {rat_id}"
-        applied = self.wait(lambda: [l for l in self.client.text().splitlines() if needle in l],
-                            F.TARGET_TIMEOUT, "client target application log")
-        ev["client_application"] = applied
+        # Native answers OP_TargetMouse without OP_TargetCommand (native run 052320Z-24e45f), and from
+        # bump-eqemu-rust PR 23 so does the Rust zone: the client keeps its own target.
+        self.wait(lambda: self.api.state()["self"]["target_id"] == rat_id, F.TARGET_TIMEOUT, "client target set",
+                  watch=[self.server, self.client])
+        self.require_no_target_command(ev)
+
+    def npc_spawns_after(self, sequence: int, rows=None) -> list[dict]:
+        """NPC spawn rows (0x5089, as native sends a respawn, or 0x6097) after a reliable sequence."""
+        rows = self.wire_source.rows if rows is None else rows
+        return [r for op in ("0x5089", "0x6097") for r in checks.unique_replies(rows, op)
+                if r.get("npc") and checks.forward(sequence, r["sequence"])]
+
+    def require_no_target_command(self, ev) -> None:
+        """The server sent no OP_TargetCommand (0x58e2) this session, by a healthy observer."""
+        require(self.wire_source.error is None, f"{self.wire_source.mode} evidence error: {self.wire_source.error}")
+        sent = [r["sequence"] for r in checks.unique_replies(self.wire_source.rows, "0x58e2")]
+        ev["target_commands"] = sent
+        require(not sent, f"server sent OP_TargetCommand (sequences {sent}); native sends none")
 
     def m_hit(self, ev):
         attack_at = time.monotonic()
@@ -802,6 +808,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         proof = self.wire(effects, "damage and health replies ACKed")
         checks.melee_wire(hits, proof, player=self.player, rat=self.rat, max_hp=F.RAT_MAX_HP)
         ev["wire"] = proof
+        self.first_damage_sequence = min(p["reply"]["sequence"] for p in proof if p["reply"]["opcode"] == "0x6f15")
+        # A target reply the server queued before its trace line is on the wire by the later ACKed swing.
+        self.require_no_target_command(ev)
         needle = f"EQ: combat: {F.CHARACTER} hits "
         applied = self.wait(lambda: [l for l in self.client.text().splitlines()
                                      if needle in l and f"for {damage} damage" in l],
@@ -1095,7 +1104,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         require(len(proof) == 1 and proof[0]["reply"]["entity"] == rat, f"delete spawn replies {proof}")
         ev["wire_delete"] = proof
         self.delete_row = proof[0]["reply"]
-        require(not checks.unique_replies(self.wire_source.rows, "0x6097"), "new spawn before respawn")
+        # No spawn of the rat between the first hit and its death (the zone-entry spawns come before the hit).
+        early = [r for r in self.npc_spawns_after(self.first_damage_sequence) if r["entity"] == rat]
+        require(not early, f"rat spawn before its respawn: {early}")
         def roster_without_rat():
             st = self.api.state()
             nearby = st["nearby"]
@@ -1196,8 +1207,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                 and int(line.fields["npc_type"]) == F.RAT_NPC_TYPE, f"respawn identity {line.raw}")
         ev["incarnation"] = incarnation
         rat = self.rat
-        proof = self.wire(lambda rows: checks.unique_replies(rows, "0x6097"), "new spawn ACKed")
-        require(len(proof) == 1, f"{len(proof)} new spawn replies")
+        after = self.delete_row["sequence"]
+        proof = self.wire(lambda rows: self.npc_spawns_after(after, rows), "respawn spawn ACKed")
+        require(len(proof) == 1, f"{len(proof)} NPC spawns after the delete")
         spawn = proof[0]["reply"]
         require(spawn["entity"] == rat and spawn["npc"] and spawn["hp_percent"] == 100
                 and spawn["name"].startswith(F.RAT_NAME_PREFIX), f"new spawn {spawn}")
@@ -1211,7 +1223,6 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         ev["respawn_seconds_basis"] = ("client-reported socket arrival (arrived_at_ms)"
                                        if self.evidence_mode == "client-api" else "observer capture time")
         self.wait(lambda: self.live_rat(self.api.state()), F.ROSTER_TIMEOUT, "client roster regains the rat")
-        before = len([l for l in self.client.text().splitlines() if f"server forced target to spawn {rat}" in l])
         # Stop the keeper (surfacing any failure), then one settled renewal so the
         # lease covers the re-target and the resumed swing, then the target.
         self.lease_keeper.stop()
@@ -1231,12 +1242,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                  and l.kind == "gameplay" and l.outcome in swings + ("targeted",)]
         require(not early, f"swing or target after the death and before the re-target: {early}")
         after_spawn = spawn["sequence"]
-        echo = self.wire(lambda rows: [r for r in checks.unique_replies(rows, "0x58e2")
-                                       if checks.forward(after_spawn, r["sequence"])], "retarget echo ACKed")
-        require(len(echo) == 1 and echo[0]["reply"]["entity"] == rat, f"retarget echo {echo}")
-        self.wait(lambda: len([l for l in self.client.text().splitlines()
-                               if f"server forced target to spawn {rat}" in l]) > before,
-                  F.TARGET_TIMEOUT, "client applies the retarget")
+        self.wait(lambda: self.api.state()["self"]["target_id"] == rat, F.TARGET_TIMEOUT, "client re-target set",
+                  watch=[self.server, self.client])
+        self.require_no_target_command(ev)
         # Swings resume on the new incarnation with no new attack-on: the client
         # held attack on through the kill (lease renewals send nothing), the
         # server kept auto-attack waiting (b395aee zone.rs `attack.wait`), and
@@ -1260,15 +1268,14 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                    and l.kind == "gameplay" and l.outcome in ("attack_armed", "melee_refused", "attack_off")]
         require(not between, f"server lines between the re-target and the resumed hit: {between}")
 
-        echo_seq = echo[0]["reply"]["sequence"]
-
-        def effects(rows):  # only replies after the ACKed re-target echo
-            d = [r for r in checks.unique_replies(rows, "0x6f15") if checks.forward(echo_seq, r["sequence"])]
-            h = [r for r in checks.unique_replies(rows, "0x37b1") if checks.forward(echo_seq, r["sequence"])]
+        def effects(rows):  # only replies after the respawn's OP_NewSpawn: no swing comes before the re-target
+            d = [r for r in checks.unique_replies(rows, "0x6f15") if checks.forward(after_spawn, r["sequence"])]
+            h = [r for r in checks.unique_replies(rows, "0x37b1") if checks.forward(after_spawn, r["sequence"])]
             return d + h if d and h else None
 
         proof = self.wire(effects, "resumed damage and health replies ACKed")
         checks.melee_wire([hit], proof, player=self.player, rat=rat, max_hp=F.RAT_MAX_HP)
+        self.require_no_target_command(ev)  # again after the ACKed resumed swing: the re-target's reply included
         resumed_damage = [p["reply"] for p in proof if p["reply"]["opcode"] == "0x6f15"][0]
         ev["lease_renewals_after_kill"] = self.lease_keeper.answers
         require(len(self.lease_keeper.answers) >= 2, "the lease keeper made no renewal before the final one")

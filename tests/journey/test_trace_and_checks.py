@@ -201,28 +201,10 @@ def reply(seq, entity, xyz, port=50000):
 
 
 class Wire(unittest.TestCase):
-    lines = samples(("moved", 8, -931.25, 1194, 3.125), ("stopped", 9, -931.25, 1194, 3.125))
-
-    def test_all_positions_green(self):
-        checks.wire_positions([reply(8, 1, (-931.25, 1194, 3.125)), reply(9, 1, (-931.25, 1194, 3.125))],
-                              self.lines, 1)
-
-    def test_missing_and_wrong(self):
-        with self.assertRaises(checks.CheckFailed):
-            checks.wire_positions([reply(8, 1, (-931.25, 1194, 3.125))], self.lines, 1)
-        with self.assertRaises(checks.CheckFailed):
-            checks.wire_positions([reply(8, 1, (-931.25, 1194, 3.125)), reply(9, 1, (-931.0, 1194, 3.125))],
-                                  self.lines, 1)
-        with self.assertRaises(checks.CheckFailed):
-            checks.wire_positions([reply(8, 1, (-931.25, 1194, 3.125)), reply(9, 2, (-931.25, 1194, 3.125))],
-                                  self.lines, 1)
-
-    def test_rest_pair_has_one_reply(self):
-        pair = samples(("moved", 0, -931.875, 1194, 3.125), ("stopped", 0, -931.875, 1194, 3.125))
-        checks.wire_positions([reply(8, 1, (-931.875, 1194, 3.125))], pair, 1)
-        with self.assertRaises(checks.CheckFailed):
-            checks.wire_positions([reply(8, 1, (-931.875, 1194, 3.125)), reply(9, 1, (-931.875, 1194, 3.125))],
-                                  pair, 1)
+    def test_no_self_update_for_accepted_samples(self):
+        self.assertEqual(checks.no_self_updates([reply(8, 2, (0, 0, 0))], 1), [])  # another entity's update
+        self.assertEqual(checks.no_self_updates([reply(8, 1, (-931.25, 1194, 3.125))], 1),
+                         [{"sequence": 8, "position": [-931.25, 1194, 3.125]}])
 
     def test_retransmission_deduplicated(self):
         rows = [reply(8, 1, (0, 0, 0)), reply(8, 1, (0, 0, 0)), reply(8, 1, (0, 0, 0), port=50001)]
@@ -731,24 +713,23 @@ class Corrections(unittest.TestCase):
 
 
 class SelfReplies(unittest.TestCase):
-    def test_echoes_and_corrections_in_order(self):
+    def test_corrections_only_in_order(self):
         mv = ("moved", 1, -980.0, 1194.0, 3.125)
         produced = [[mv], [("rejected", "outside_walkable_area"), ("corrected", "outside_walkable_area", -980.0, 1194.0, 3.125)],
                     [], [("moved", 3, -979.0, 1194.0, 3.125), ("stopped", 3, -979.0, 1194.0, 3.125)]]
         expected = checks.expected_self_replies(produced)
-        self.assertEqual([(k, i) for k, i, _ in expected], [("echo", 0), ("correction", 1), ("echo", 3)])
+        self.assertEqual([(k, i) for k, i, _ in expected], [("correction", 1)])  # accepted samples draw no echo
         r = lambda s, x: {"sequence": s, "position": [x, 1194.0, 3.125]}
-        matched = checks.match_self_replies(expected, [r(10, -980.0), r(11, -980.0), r(12, -979.0)])
-        self.assertEqual(matched[1][2]["sequence"], 11)
-        # Timed: each reply at or after the sample it answers. An echo before the rejection fails.
+        self.assertEqual(checks.match_self_replies(expected, [r(11, -980.0)])[0][2]["sequence"], 11)
+        # Timed: the correction at or after the rejected sample it answers.
         ups = [{"t": 1.0}, {"t": 2.0}, {"t": 3.0}, {"t": 4.0}]
         rt = lambda s, x, at: {**r(s, x), "monotonic": at}
-        checks.match_self_replies(expected, [rt(10, -980.0, 1.01), rt(11, -980.0, 2.01), rt(12, -979.0, 4.01)], ups)
-        with self.assertRaises(checks.CheckFailed):  # reply 11 (same pose) sent before rejected sample 1
-            checks.match_self_replies(expected, [rt(10, -980.0, 1.01), rt(11, -980.0, 1.7), rt(12, -979.0, 4.01)], ups)
-        for bad in ([r(10, -980.0), r(12, -979.0)],  # the correction missing: an echo cannot stand in for it
-                    [r(10, -980.0), r(11, -980.0), r(12, -979.0), r(13, -979.0)],  # an unsolicited self update
-                    [r(10, -980.0), r(11, -975.0), r(12, -979.0)]):  # the correction at the wrong pose
+        checks.match_self_replies(expected, [rt(11, -980.0, 2.01)], ups)
+        with self.assertRaises(checks.CheckFailed):
+            checks.match_self_replies(expected, [rt(11, -980.0, 1.7)], ups)
+        for bad in ([],  # the correction missing
+                    [r(10, -980.0), r(11, -980.0)],  # an echo of an accepted sample
+                    [r(11, -975.0)]):  # the correction at the wrong pose
             with self.assertRaises(checks.CheckFailed, msg=bad):
                 checks.match_self_replies(expected, bad)
 
