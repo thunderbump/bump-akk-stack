@@ -20,13 +20,15 @@ client-qualification variants (`ctl`, `ctl-short`, `ctl-wait`,
 `login-failure`) run on request only.
 
 ```sh
+rc=0
 for v in routine kill-respawn; do
   scripts/qeynos2-journey run --variant $v \
     --server /abs/bump-eqemu-rust --server-revision FULL_SERVER_SHA \
     --client /abs/eqoxide-headless-eb68b87 \
     --client-revision eb68b874a8cc2eb785511f712b4a572e23616e1c \
-    --maps /abs/dir-with-qeynos2.map-and-qeynos2.wtr
+    --maps /abs/dir-with-qeynos2.map-and-qeynos2.wtr || rc=1
 done
+test $rc = 0  # either journey failing fails the check
 ```
 
 ### The check can fail
