@@ -1396,8 +1396,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                 # Without the client trace's command attribution, time bounds it: the camp's attack-off comes
                 # promptly, while the lease renewed just before the camp cannot expire for KILL_LEASE_MS.
                 late = [r for r in sources["observer"] if r["on"] == 0 and r["t"] - camp_at > F.CAMP_ATTACK_OFF_S]
-                require(not late, f"camp attack-off {round(late[0]['t'] - camp_at, 3)} s after the camp command: "
-                                  f"not the camp's (a lease expiry?)")
+                if late:
+                    raise CheckFailed(f"camp attack-off {round(late[0]['t'] - camp_at, 3)} s after the camp command: "
+                                      f"not the camp's (a lease expiry?)")
             ev["auto_attack_during_camp"] = sources
             checks.camp_attack_off(sources, command_id="journey-camp-1")
         if self.variant == "motion" and self.evidence_mode == "observer" and F.SERVER_AREAS.get(
