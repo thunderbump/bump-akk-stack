@@ -29,7 +29,7 @@ import compare  # noqa: E402
 import fixture as F  # noqa: E402
 
 REPO = HERE.parent.parent
-HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "census.py", "wire.py", "launcher.py", "motion.py", "ctl.py", "waits.py",
+HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "census.py", "wire.py", "launcher.py", "ctl.py", "waits.py",
                  "transcript.py", "native.py")
 DEFAULT_STATE_ROOT = Path.home() / ".local/state/eqemu-rust-journey"
 DEFAULT_IMAGE = "sha256:630e294d6568c1b5f253f2967c5704b52ee3d0e5f73db0ba2ab01de77e71e873"
@@ -440,12 +440,12 @@ def read_guest_json(path: Path) -> dict | None:
 
 
 def milestone_table(guest_rows: list[dict] | None, pre: dict, cleanup_ok: bool | None,
-                    variant: str = "routine", area: str | None = None, native: bool = False) -> list[dict]:
+                    variant: str = "routine", native: bool = False) -> list[dict]:
     table = []
     for name in F.HOST_PRE:
         table.append(pre.get(name, {"name": name, "status": "not_run"}))
     rows = {m["name"]: m for m in (guest_rows or []) if isinstance(m, dict) and "name" in m}
-    for name in F.NATIVE_VARIANTS[variant] if native else F.variant_milestones(variant, area):
+    for name in F.NATIVE_VARIANTS[variant] if native else F.VARIANTS[variant]["milestones"]:
         table.append(rows.get(name, {"name": name, "status": "not_run"}))
     if cleanup_ok is None:
         table.append({"name": "cleanup", "status": "not_run"})
@@ -551,11 +551,10 @@ def command_run(args) -> int:
             result["launcher_contract"] = ("required" if pin.get("launcher_contract") or args.launcher_contract == "required"
                                            else "auto")
             known = F.SERVER_REVISIONS.get(args.server_revision or "")
-            result["server_area"] = args.server_area or (known or {}).get("area")
             result["server_pin"] = None if known is None else {
                 **known, "revision": args.server_revision,
                 "binary_matches": result["identity"]["server"].get("sha256") == known["binary_sha256"]}
-            result["server_mode"] = F.variant_server_mode(args.variant, result["server_area"])
+            result["server_mode"] = F.VARIANTS[args.variant]["server_mode"]
             if args.variant == "ctl-wait" and args.evidence != "observer":
                 raise UsageError("the ctl-wait variant times its waits against the observer: observer mode only")
             if parked not in (0, F.WAIT_LIMIT):
@@ -567,9 +566,6 @@ def command_run(args) -> int:
             if parked and args.variant in F.CTL_VARIANTS + ("login-failure",):
                 raise UsageError(f"--parked-waits needs the journey's own client; the {args.variant} variant has "
                                  "none to hold")
-            if args.variant == "motion" and result["server_area"] is None:
-                raise UsageError("the motion variant needs the server's movement area: pass --server-area or a "
-                                 "--server-revision listed in fixture.SERVER_REVISIONS")
             # The attack receipt check verifies the client, not the server: on request only (central-yzof.5).
             result["attack_confirmation"] = "required" if args.attack_confirmation == "required" else "auto"
             if result["harness"].get("dirty"):
@@ -605,8 +601,7 @@ def command_run(args) -> int:
                                      "--server", "/inputs/server", "--client", "/inputs/client", "--maps", "/inputs/maps",
                                      "--variant", args.variant, "--evidence", args.evidence,
                                      "--launcher-contract", result["launcher_contract"],
-                                     "--attack-confirmation", result["attack_confirmation"],
-                                     "--server-area", result.get("server_area") or "none"]
+                                     "--attack-confirmation", result["attack_confirmation"]]
                                     + (["--ctl", "/inputs/ctl/eqoxide-headless-ctl"] if getattr(args, "ctl", None) else [])
                                     + (["--parked-waits", str(args.parked_waits)] if parked else [])
                                     + (["--no-wait-route"] if (result["identity"]["client"].get("validation_pin")
@@ -672,8 +667,7 @@ def command_run(args) -> int:
             if guest is not None:
                 cleanup_ok = cleanup_ok and bool(guest.get("guest_processes_reaped"))
         result["cleanup"] = cleanup
-        table = milestone_table(guest_rows, pre, cleanup_ok, args.variant, result.get("server_area"),
-                                native=bool(args.native))
+        table = milestone_table(guest_rows, pre, cleanup_ok, args.variant, native=bool(args.native))
         if guest is not None:
             # Run-level guest checks (final leak scan, parked waits) and any guest FAIL the rows do not show.
             reasons = [str(r)[:300] for r in (guest.get("verdict_failures") or [])][:10]
@@ -958,8 +952,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--client", required=True, help="eqoxide-headless executable")
     run.add_argument("--maps", required=True, help="directory with qeynos2.map and qeynos2.wtr")
     run.add_argument("--server-revision", help="source revision the server was built from: recorded, and a revision "
-                                                "in fixture.SERVER_REVISIONS selects the default --server-area and is "
-                                                "compared with the binary's hash (a mismatch is recorded; the run "
+                                                "in fixture.SERVER_REVISIONS is compared with the binary's hash (a mismatch is recorded; the run "
                                                 "proceeds)")
     run.add_argument("--client-revision", help="source revision the client was built from (recorded only)")
     run.add_argument("--label", help="free-form label recorded in the result")
@@ -975,9 +968,6 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto",
                      help="in kill-respawn, require the re-arm's receipt to be confirmed by an attributed swing "
                           "(bump-eqoxide a297c1a+): a client check, on request only; it reads the client's packet trace")
-    run.add_argument("--server-area", choices=sorted(F.SERVER_AREAS),
-                     help="the server's accepted movement area for the motion variant (default: from "
-                          "--server-revision in fixture.SERVER_REVISIONS)")
     run.add_argument("--ctl", help="eqoxide-headless-ctl for the ctl variants (staged beside the client)")
     run.add_argument("--parked-waits", type=int, default=0, metavar="N",
                      help=f"hold N (only {F.WAIT_LIMIT}) predicate waits on the journey's client throughout "

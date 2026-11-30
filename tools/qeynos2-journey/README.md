@@ -16,7 +16,7 @@ For a Rust server change, run the routine journey and the kill-and-respawn
 variant, both with the default independent observer (`--evidence observer`),
 on the frozen client eb68b87. That is the whole default check. The
 client-qualification variants (`ctl`, `ctl-short`, `ctl-wait`,
-`--evidence client-api`, `--parked-waits`, `--census`, `motion` and
+`--evidence client-api`, `--parked-waits`, `--census` and
 `login-failure`) run on request only.
 
 ```sh
@@ -120,23 +120,15 @@ echo for an accepted sample and no `OP_TargetCommand`, sends a respawn on
 in z, and calls its world `Native Qeynos2` (`fixture.WORLD_NAME`, shared
 with the native fixture). Servers before PR 30 advertise `Rust Qeynos2` and
 no longer match. The previous pin 4070fad (PR 28, binary `6f26f9ed…`) has
-the same wire with the old world name. Its box reaches y 1339 (PR 21), but no goal goes past y 1244, so
-`box-corrected` models it. Servers before PR 28, a869a55 (binary
-`07135a76…`) included, send the unlifted spawn and now fail `entry`. The
-older server
-`98fc209e1e8e07bddf2d1a5d575319aa097b132b` (binary `05e6144d…`) accepts
-movement across a box over Qeynos2's flat field and answers a rejected
-position with its own pose (`box-corrected`); it echoes accepted samples and
-now fails `stop`. The historical
-`f44aee173cc9dde6c730018aac724f270507d17f` (binary `ca977b73…`) has the
-same box without corrections (`box`). The historical
-`b395aee6ac435a8c4e166b7add2557264125c4b1` (binary `c680d052…`) accepts
-movement only on a 10-unit strip (`strip`). `fixture.SERVER_REVISIONS` maps each
-revision to its area; `run --server-area strip|box|box-corrected` overrides it, and the
-motion variant refuses to run without one (exit 2). `result.json` records
-`server_area` and `server_pin` (with `binary_matches`). The other variants do
-not depend on the area: on f44aee1 their server lines match b395aee's apart
-from the move-to-rest timing variation (census record below).
+the same wire with the old world name. Servers before PR 28, a869a55 (binary
+`07135a76…`) included, send the unlifted spawn and now fail `entry`. Older
+pins in `fixture.SERVER_REVISIONS` (98fc209, f44aee1, b395aee) are kept as
+history; they echo accepted samples and now fail `stop`. `result.json`
+records `server_pin` (with `binary_matches`).
+
+The Rust server no longer limits movement to an area: from bump-eqemu-rust
+PR 33 (central-ly44.3) it commits x, y and z as the client sends them and
+rejects only non-finite values. The journeys do not depend on an area.
 
 ### Clients
 
@@ -148,7 +140,7 @@ with `eqoxide-headless-ctl` SHA-256
 working `ctl wait` (`wait_route: true`; the `ctl-wait` variant and
 `--parked-waits`). 4e01bd7 (binary `453b5413…`) was the first with
 `eqoxide-headless-ctl`, and fb883ca (binary `e95528a7…`) the first with
-`goto`, `face` and `jump` (the `motion` variant).
+`goto`, `face` and `jump`.
 This client implements the launcher contract below
 (`launcher_contract: true`) and confirms an attack-on by its first
 attributed swing (`attack_confirmation: true`; the kill-and-respawn
@@ -855,7 +847,7 @@ client pin move.
 * The milestones and every assertion are the same in both modes, except in
   `attack_receipt`, and except that client-api mode does not convert an NPC
   spawn on `0x5089`: from bump-eqemu-rust PR 24 (the routine pin a869a55) a
-  client-api kill-and-respawn or box motion run times out at `respawn`. In client-api mode its wire match compares the client's
+  client-api kill-and-respawn run times out at `respawn`. In client-api mode its wire match compares the client's
   trace with itself: only the pairing with the server `melee_hit` is
   independent, and its timing rests on the client's own clock
   (`timing_independent: false`). Observer mode adds the observer's own
@@ -918,209 +910,15 @@ Server facts at bump-eqemu-rust `75e8ffdf8393be1e6a38697c4798e13d7818073c`:
   renewal without a target, or re-send `OP_AutoAttack 1`, so they fail
   `respawn`.
 
-## Motion variant
+## Motion variant (retired)
 
-`run --variant motion` drives `goto`, `face` and `jump` (bump-eqoxide
-fb883ca, docs/headless-player.md "Completions", "goto", "No rest update in
-mid-air" and "face and jump") and checks every client claim against the
-client's own packet trace, the observer's capture of the client's
-`OP_ClientUpdate` datagrams, and the server trace. It needs fb883ca or later.
-
-**Server area profiles.** The goals and checks below follow the server's
-accepted movement area (`--server-area`, see Servers). Every motion check
-also compares the server's own lines with a model of its position rule
-(`checks.simulate_server`, mirroring `src/rof2/play.rs` at b395aee and
-f44aee1): each goto window, each jump window and, at camp, the whole
-session must match line for line, rejections included. On the box profile
-the model is what makes the arc assertions server-side.
-
-**On the strip profile (b395aee) the server limits distance and jump coverage.** It accepts a position
-only on the fixture's flat strip, x in [−934, −924], |y − 1194| ≤ 0.5 and z
-within 1 of 3.125 (bump-eqemu-rust b395aee `src/rof2/play.rs` `hunting_xy`),
-and rejects anything else as `outside_hunting_approach`. Every goal here is
-on the strip, so the longest goto is about 9 units, not 30–60
-(central-87y2.13 tracks taking the area from zone data). The server rejects a
-jump's arc above z 4.125, so the jump milestones' arc assertions are
-**client-wire-only** on this server (`arc_assertions` in their evidence). Only
-those two milestones allow that rejection reason. They account for it
-one-for-one: every update in their window is on the strip in x/y, and there are exactly
-as many rejection lines on the attempt as updates above the ceiling
-(`server_acceptance` lists which updates the rule accepts and rejects; the
-server's line names no packet). A rejection is tolerated only if it is first
-read during that window.
-
-The observer decodes the client's own 48-byte unreliable `OP_ClientUpdate`
-(`observer.decode_client_update`, the server's `position_sample` layout):
-its own `update_sequence` (the trace's `fields.sequence`), position, delta,
-heading (wire units, 2048 per circle, clockwise from north) and animation.
-Its self-check now includes a moving and a resting update. In client-api
-mode the client's trace stands in for the observer: those comparisons are
-labelled `independent: false`, and only the server trace is independent.
-
-Every packet check uses the command's own window: the updates captured
-after the last one before its PUT, in capture order, whose own sequences
-must advance by one. In observer mode each window is read only once the
-capture holds exactly the client trace's outbound sequences (waiting up to
-1 s for it to drain), so a dropped or undecoded update fails rather than
-passing a check vacuously. Before each later command, and 0.35 s after the last
-motion, every update captured after the previous rest must still be a rest.
-
-Every goto is checked the same way. Its receipt events from the PUT's cursor
-include `applied_local` with `completion_pending: true`.
-The completion has the documented keys, `corrections` 0 and `fell` false
-(except across a jump), and a `command_completed` event carries the same
-completion. Its `rest_update {n, seq}` names a client-trace
-`OP_CLIENT_UPDATE` row owned by the goto with that `fields.sequence`, reason
-`rest` or `rest_requested`, zero delta and animation 0. Exactly one observed
-update in the window has that sequence and the same position, delta, heading
-and animation, with heading delta 0 and, when grounded, wire z 3.125. The server's last `stopped` line
-after the goto is the only one and carries that sequence, at the rest
-position truncated to 1/8. Each milestone's distance thresholds are applied
-to the observed rest's x/y as well as the completion's `distance_2d`.
-Recorded for each: the overshoot (server stop minus goal, along the travel,
-positive past the goal) and the time from the last moving update to the rest.
-
-| Milestone | Passes when |
-| --- | --- |
-| `goto_stopped` | A goto 8.75 units west, and `stop` 0.1 s after the goto's claim was read. The completion is `stopped`, `by` the stop, short of the goal. Within 280 ms of the stop (the stop-flush figure from fea4596): the server's `stopped` line on the named rest's sequence, first seen by polling its log every 5 ms (an upper bound: the trace has no timestamps), the rest after the stop's acceptance on the client clock and, in observer mode, the rest after the stop's PUT on the observer's clock. |
-| `goto_arrived` | A goto to (−932.5, 1194), tolerance 1.0. The completion is `arrived` with `distance_2d` ≤ 1.0, the observed rest is within 1.0 of the goal, and the server stop within 1.125. |
-| `goto_timeout` | A goto 7–8 units east with `timeout_ms` 100. The completion is `timeout`, short of the goal, after at least 100 ms of physics time. |
-| `goto_z_mismatch` | A goto on the strip with a goal z 10 above the feet and `z_tolerance` 1. The completion is `arrived_z_mismatch` with `distance_2d` ≤ 1.0 and `dz` about −10. |
-| `face_heading` | `face` 180° (south). The completion is `heading_sent` and names a trace row with reason `heading`, zero delta and animation 0. The observed update carries wire heading 1024 (`trunc((360 − ccw) × 2048 / 360) & 0xfff`) at the previous update's position. The server logs no motion: it does not report a heading-only update. |
-| `face_entity` | `face` the rat. The completion's heading is within 1° of the rat's bearing from the player (west: 90°, wire 1536), with the same update checks. |
-| `jump` | A jump in place. The receipt is `applied_local` with `controller_jump` and owes no completion. Until 1 s after the landing rest (the next keepalive is 1.3 s after it), the window has at least one update above the ground z, each with vertical delta and none with zero delta, every update at the start x/y, and exactly one rest, on landing, at ground z with heading delta 0; its trace reason is `rest`. A server `stopped` on any sequence but the landing rest's is a finding. The landing rest is at the same x/y, so the server accepts it without logging (`landing_rest_logged`). |
-| `jump_stop` | A goto (strip: first to the east end, then toward the west end, about 9 units; box: 20 units west), a `jump`, and a `stop` once the client reports `on_ground: false`. The stop's receipt is `applied_local`, and the completion is `stopped` with its final feet z above the landing rest's: the goto ended in the air. The completion names the landing rest: this command's window has an airborne update (with vertical delta) before it and no rest-shaped update. On the client clock: jump ≤ off-ground report ≤ stop accepted < rest sent, the stop under 450 ms after the jump and the rest at least 450 ms after it (the documented arc is 0.52 s). The rest and server stop pass the goto checks. |
-
-Motion runs on the reviewed Stack 8107374 with client fb883ca: observer
-`20261129T165623Z-7e1fe6` and client-api `…165703Z-8b9b09`, 17/17 each.
-Observer figures:
-
-| Case | Figures |
-| --- | --- |
-| goto stopped | The server stop was first seen 48 ms after the stop. The rest went out 42 ms after it on the observer clock, 41 ms on the client clock. |
-| goto arrived | Rest 0.50 from the goal. Overshoot −0.5: the client stops on entering the tolerance. Last moving update to rest: 60 ms. |
-| goto timeout | `elapsed_ms` 100. |
-| goto z mismatch | `dz` −10. |
-| face | 180° is wire 1024, and the rat (due west) is 90°, wire 1536. |
-| jump | Updates 9 and 10 (z up to 6.32) are rejected by the rule, against 2 `outside_hunting_approach` lines. The landing rest (11) is accepted and not logged, since it is at the same x/y. Airborne 0.53 s. |
-| jump + stop | Update 12 (takeoff) was logged `moved`. Update 13 (airborne) was rejected. The landing rest 14 was logged `moved` plus one `stopped` on sequence 14. Client clock: jump at 4721 ms, stop at 4745 ms, first airborne update at 5046 ms, rest at 5272 ms. |
-
-The other five journeys also passed on 8107374:
-
-| Journey | Run |
-| --- | --- |
-| Observer, routine | `…165743Z-54bd63` |
-| Observer, kill-respawn | `…165821Z-cc7ec5` |
-| Client-api, routine | `…165921Z-7dedff` |
-| Client-api, kill-respawn | `…165959Z-217105` |
-| Login-failure | `…170058Z-eecd32` |
-
-**Box profile (f44aee1).** The jump milestones' arcs are accepted. Each
-airborne sample logs `moved` at its z truncated to 1/8 (a raw z just above the
-1-unit grounded band, such as 4.2158, logs 4.125). The milestones then also
-require (`checks.arc_on_server`) the airborne `moved` lines in one unbroken
-run before the only `stopped`, which is on the landing rest's sequence right
-after the grounded `moved` on it, with airborne z on the 1/8 grid within
-floor + 8. The path from the floor through the airborne z back to the floor
-must rise to one peak and fall. The client sends at most every 280 ms, so a
-0.53 s jump shows one or two airborne samples, and the floor ends are what
-make the rise and the fall visible. Each window first waits (up to 1 s) for
-the server to log what its rule predicts so far, so an update and its line
-cannot fall on opposite sides of the marks; rejection lines name no packet
-and are placed by order. In `jump_stop` the stop goes as soon as the client
-reports `on_ground: false` (client-reported). It must then be accepted
-before the documented landing (450 ms after the jump; the arc lasts 0.52 s),
-and the rest sent at or after it; on the box profile the goto walks 20 units,
-so it outlasts the stop. The variant then adds:
-
-| Milestone | Passes when |
-| --- | --- |
-| `goto_long` | A goto 50 units north on the field (then `jump_running`, then `goto_outside`, then the rat). The goto checks hold at distance: `arrived` within 1.0, the observed rest within 1.0, and the server stop within 1.125. Recorded: the client's moving updates against the server's `moved` lines. A `movement_too_fast` reject (planar budget 45 u/s against the goto's 35) would fail the model check. |
-| `jump_running` | A goto 40 units west with a `jump` 0.4 s in. It arrives within 1.0 (completion and observed rest), and its airborne updates have vertical and planar delta: the run did not stop for the jump. The server's arc assertions hold with the single stop on the goto's rest. |
-| `approach_rat` | A goto to the rat's north side (the old approach was from the east, along the strip). The server stop is north of the rat and within the 3-D melee reach of 8 (`melee.rs`); the rat's origin is at z 9.125. From there `target`, `hit` and the whole kill-and-respawn tail (`kill`, `attack_receipt`, `death`, `no_swing_after_death`, `respawn`, then a camp with attack on) run their usual checks, in the fast-respawn mode (`fixture.variant_server_mode`). |
-| `goto_outside` (`box`, f44aee1) | A goto to x −995, 10 past the box's west edge, then one back to −975. The server rejects at least one sample as `outside_walkable_area` and logs no stop outside the box, all per the model. An observed grounded update west of the edge, with y in range, proves the crossing. Any server stop must be inside the box. The client's completion and the server's last accepted sample are recorded as a finding (`finding`): with no server correction, the client reports `arrived` outside while the server holds the player at its last accepted sample, up to one 280 ms send inside the edge. The return goto passes the goto checks. |
-
-Acceptance on f44aee1 with client fb883ca, Stack acfd357, in the
-fast-respawn mode. The runs were `20261129T174439Z-1ac4e3` (observer) and
-`…174549Z-704ec0` (client-api), 28/28 each. Observer figures:
-
-| Case | Figures |
-| --- | --- |
-| goto 50 units | Arrived 0.996 from the goal in 1.4 s, overshoot −1.0. Last moving update to rest: 0.24 s. Client moving updates 5, server `moved` lines 6 (counting the rest's). No rejection. |
-| jump in place | `moved` z 4.125 and 6.5, then `moved` and one `stopped` on the landing rest, sequence 11. |
-| running jump | One airborne `moved` (z 6.625) between grounded ones, then the only stop, on the goto's rest. |
-| stop while airborne | The client reported off-ground at 4664 ms. The stop was accepted at 4665 (62 ms after the jump), with completion feet z 1.57. The rest went out at 5149. The server's arc z was 6.625, with one stop on the rest. |
-| goto outside | The client completed `arrived` at x −994.32 with 0 corrections. The server rejected 2 samples as `outside_walkable_area` and holds the player at x −983.75, its last accepted sample. That is a finding about the pair. |
-| rat from the north | Server stop 4.13 planar / 7.28 in 3-D from the rat. Hit for 2; killed in 5 hits (2, 2, 2, 3, 2); the attack receipt `confirmed`; the resumed hit came on the respawn. |
-| whole session | 58 updates and 47 server lines, including 3 rejections, match the rule model. |
-
-On b395aee the strip profile still passes: `…174658Z-e61484` (observer)
-and `…174738Z-9ccbfb` (client-api), 17/17. The five journeys pass on
-f44aee1 with this Stack: `…174818Z-d38817` (routine), `…174857Z-dd55fd`
-(kill-respawn), `…174956Z-8f712c` (client-api routine), `…175035Z-ddf783`
-(client-api kill-respawn) and `…175134Z-483ed0` (login-failure).
-
-**`box-corrected` profile (98fc209).** A rejected position
-(`outside_walkable_area`, `movement_too_fast`, or `camp_in_progress` for a
-move) is answered with a reliable self `OP_ClientUpdate` at the server's
-pose and a `position_corrected reason=… x= y= z=` line right after the
-rejection, at most once a second until a sample is accepted. The model
-(`checks.align_model`) expects an optional correction after each such
-rejection, at the server's stored pose. `checks.correction_schedule` then
-times them by the observed capture of the rejected samples (±20 ms; the
-trace has no timestamps, so a violation smaller than that is not detectable):
-corrections at least 1 s apart with no accepted sample between, and a
-rejection left uncorrected only within 1 s of the last correction. This runs
-over the whole session at camp and after `goto_outside`.
-
-| Milestone | Passes when |
-| --- | --- |
-| `goto_outside` (`box-corrected`) | **Near:** a goto 30 units past the west edge; its completion is recorded, not asserted (live: `arrived`, 0 corrections). Within 6 s the pair settles: the client at rest, its x/y equal to `server_position` and the server's last trace pose exactly, both feet z within 0.01 of the server's z − 3.125, re-checked after a 0.2 s settle. Then the client adopted at least one correction during this goto, its `corrections.last` is this adoption (to the server's pose, after the goto's PUT), and the server logged `position_corrected reason=outside_walkable_area`. **Wire:** every reliable self `0x7dfc` of the session is matched in order to what the trace implies, one per correction and none for accepted samples (bump-eqemu-rust PR 22), so an unsolicited or missing self update fails. This goto's corrections are identified by that match and must be ACKed (observer; client-reported in client-api mode). Recorded: the server's corrections, the client's adoptions and so the ignored ones (counted at one time after the settle), and the time from the first rejected sample to the successful convergence poll. **Far, five times:** a goto 80 units past the edge with a 4 s timeout; the completion (`timeout`), the counts and whether the pair converged are recorded, not asserted. Each near and far goto is followed by a return goto at least 5 units east, which must arrive with the goto checks. Outside the motion variant any `position_corrected` line fails the run. |
-
-Acceptance on 98fc209 with client fb883ca, Stack 7ed6985. The runs were
-`20261129T185004Z-c7afe8` and `…185329Z-e6dc8b` (observer) and
-`…185147Z-fa92b2` (client-api), 28/28 each.
-
-* **Near goal (30 out).** The completion was `arrived` with 0 corrections.
-  The server rejected 5 samples and sent 2 corrections; the client ignored 1
-  and adopted 1. The pair converged at rest on the server's pose (for
-  example x −983.625, y 1243.625; client feet z 0.0), 1.98–2.22 s after the
-  first rejected sample. The two corrections were matched to their reliable
-  self updates and ACKed. The whole session's 86 self updates matched the
-  trace (86/86 again on the final capture after the camp).
-* **Far goal (80 out, 4 s timeout).** 15 of 15 runs ended `timeout`. The
-  server sent 6 or 7 corrections and the client adopted 3 or 4, and every
-  run converged, after the settle too. Across all corrected runs on this
-  server, 45 of 45 converged. With this timeout every far goto ends 24–30
-  units out, beyond the client's 12-unit adoption window, so the
-  out-of-step ending the server's authors estimated at about 20% did not
-  occur. That is an observation of this timing, not a rate for others.
-* **Rate limit.** The smallest gap between corrections with no accepted
-  sample between was 1.123 s, and 45–46 rejections per run were held back
-  by the limit.
-* f44aee1 (`box`) `…185512Z-e2fdee` and b395aee (`strip`) `…185623Z-586a3b`
-  still pass. The five journeys pass on 98fc209: `…185703Z-fad8dd`,
-  `…185741Z-d92526`, `…185841Z-b983dc`, `…185919Z-94a937` and
-  `…190018Z-57921d`.
-* **Regression of the unchanged journeys on 98fc209** (Stack 81204c2,
-  `20261129T181618Z-acdefa` … `…182249Z-592f33`, against f44aee1): no
-  `position_corrected` line and no rejection appeared, and every
-  non-movement server line is identical. One new move/stop shape (`…78642f`)
-  matches f44aee1's rule model exactly for what the client sent, so it is
-  send timing. The census (`…182718Z-fb82bf` against `…182757Z-56fa4d`, and
-  `…182835Z-3c7783` against `…182935Z-a66c8c`) shows kill-and-respawn
-  identical. Routine differs only by one sample (13 against 12 server
-  packets: the echo of the extra accepted sample).
-
-A rest's wire z may differ from 3.125 by float noise of the client's
-collision floor (live 3.1249924); `GROUND_Z_NOISE` (0.01) bounds that.
-
-Not reachable on the strip profile: a 30–60 unit goto (the strip). Not reachable on either:
-`blocked` (no obstacle on the strip or the field's goto paths), `fell` and
-deep drops (flat ground), water, server corrections during a goto (the
-server never corrects), and death during a goto (nothing attacks the
-player). Not covered: a camp started mid-air (f44aee1 rejects samples as
-`camp_in_progress` until it ends); it was optional and is left out.
+The `motion` variant checked `goto`, `face` and `jump` against a model of
+the Rust server's accepted movement area (strip, box, box-corrected). From
+bump-eqemu-rust PR 33 (central-ly44.3) the server has no such area, so the
+variant and its model were removed (Brian, 2026-11-30: retire it or reduce
+it to plain movement, whichever is simpler). `ctl-wait` still drives goto,
+`move_for` and face on request. The last motion runs are in Stack's history
+before this change.
 
 ## Control CLI variants
 
@@ -1229,7 +1027,7 @@ Not covered: a `gap` result (it needs more than 65 536 events between two
 reads), and an evicted receipt.
 
 **`run --parked-waits 16`** (any variant with the journey's own client:
-`routine`, `kill-respawn`, `motion`; either evidence mode; only 16, the
+`routine`, `kill-respawn`; either evidence mode; only 16, the
 route's limit, since only a full set can be verified) holds 16 waits on the
 journey's own client for the whole run. Each waits up to 120 s on an `any` of
 state, event and unknown-command leaves that never decide. Each re-registers
