@@ -25,16 +25,24 @@ def ordered_movement(lines, attempt: str, start_xyz) -> tuple[list, object]:
 
     Requires one or more ``moved`` samples followed by exactly one ``stopped``
     sample, all on ``attempt``. Each ``moved`` sample must step strictly west
-    of the previous accepted pose with Y and Z unchanged, sequences must move
+    of the previous accepted pose with Y unchanged, sequences must move
     forward, and the stop must equal the *final* accepted sample (not the
     first). A rest sample at a new position (zero deltas, animation 0)
     makes the server log ``moved`` and then ``stopped`` for the same sample,
     with the same sequence and position; that final pair counts as one
-    sample. Returns ``(moved_lines, stopped_line)``.
+    sample. Z is the client's own (bump-eqemu-rust PR 33 commits it on the
+    1/8 grid, no floor snap), so it is not compared. The client's first,
+    still sample can land a grid step under the seed's z (3.12497 truncates
+    to 3.0): the server then logs a ``moved``/``stopped`` pair at the seed's
+    X/Y before the move, which is skipped. Returns ``(moved_lines, stopped_line)``.
     """
     moves = [l for l in lines if l.outcome in ("moved", "stopped")]
     require(moves, "no server moved/stopped samples")
     require(all(l.attempt == attempt for l in moves), "moved/stopped on another attempt")
+    if (len(moves) > 2 and [l.outcome for l in moves[:2]] == ["moved", "stopped"]
+            and moves[0].fields["sequence"] == moves[1].fields["sequence"]
+            and moves[0].xyz() == moves[1].xyz() and moves[0].xyz()[:2] == [float(v) for v in start_xyz[:2]]):
+        start_xyz, moves = moves[1].xyz(), moves[2:]  # the still first sample's settle, before the move
     require(len(moves) >= 2, "no server moved sample before stop")
     require(all(l.outcome == "moved" for l in moves[:-1]), "a sample followed the stop")
     require(moves[-1].outcome == "stopped", "server has not reported stopped")
@@ -52,7 +60,7 @@ def ordered_movement(lines, attempt: str, start_xyz) -> tuple[list, object]:
         previous_sequence = sequence
         if line.outcome == "moved":
             require(xyz[0] < last[0], f"moved sample not west of previous: {xyz} vs {last}")
-            require(xyz[1:] == last[1:], f"moved sample changed Y/Z: {xyz} vs {last}")
+            require(xyz[1] == last[1], f"moved sample changed Y: {xyz} vs {last}")
         else:
             require(xyz == last, f"stop {xyz} differs from final accepted sample {last}")
         last = xyz

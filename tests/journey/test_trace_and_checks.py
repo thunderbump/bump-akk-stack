@@ -177,6 +177,17 @@ class Movement(unittest.TestCase):
         self.bad(("moved", 0, -931.25, 1194, 3.125), ("moved", 0, -931.875, 1194, 3.125),
                  ("stopped", 1, -931.875, 1194, 3.125))  # repeated sequence between moves
 
+    def test_still_first_sample_under_the_grid(self):
+        # PR 33: the first, still sample at z 3.12497 (20261130T230144Z-e2b397) is committed as 3.0.
+        moves, stop = checks.ordered_movement(
+            samples(("moved", 0, -925, 1194, 3.0), ("stopped", 0, -925, 1194, 3.0),
+                    ("moved", 1, -931.875, 1194, 3.125), ("stopped", 1, -931.875, 1194, 3.125)), "1", self.seed)
+        self.assertEqual(stop.xyz(), [-931.875, 1194.0, 3.125])
+        self.assertEqual(len(moves), 1)
+        self.bad(("moved", 0, -926, 1194, 3.0), ("stopped", 0, -926, 1194, 3.0),  # not at the seed's X/Y
+                 ("moved", 1, -931.875, 1194, 3.125), ("stopped", 1, -931.875, 1194, 3.125))
+        self.bad(("moved", 0, -925, 1194, 3.0), ("stopped", 0, -925, 1194, 3.0))  # no move after it
+
     def bad(self, *rows, attempt="1"):
         with self.assertRaises(checks.CheckFailed):
             checks.ordered_movement(samples(*rows), attempt, self.seed)
