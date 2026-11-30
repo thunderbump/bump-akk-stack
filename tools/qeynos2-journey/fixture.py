@@ -203,11 +203,15 @@ def milestones(variant: str, area: str | None = None) -> tuple:
 SERVER_REVISIONS = {
     # bump-eqemu-rust PR 24 on PR 23 on PR 22: no self echo, no OP_TargetCommand, respawn on 0x5089.
     # Its box reaches y 1339 (PR 21); no goal goes past y 1244, so box-corrected still models it.
-    "a869a55018cf84916a5e2cbf6d22b441f9b4d58f": {
+    # bump-eqemu-rust main after PR 28 (tree of f2bed59): native's self-spawn z lift and spawn fields.
+    "4070fad4658ab938f99bf4c74fecde90902a1ea4": {
         "role": "routine", "area": "box-corrected",
+        "binary_sha256": "6f26f9ed8ab67fb6e529cf490c8211914698f406ade6fcd14d12b467b9b30400"},
+    "a869a55018cf84916a5e2cbf6d22b441f9b4d58f": {
+        "role": "previous", "area": "box-corrected",
         "binary_sha256": "07135a76ed81ecafac7c4239359b7ef483497c8df005e2bd520b526c04cc5b34"},
     "98fc209e1e8e07bddf2d1a5d575319aa097b132b": {
-        "role": "previous", "area": "box-corrected",
+        "role": "historical", "area": "box-corrected",
         "binary_sha256": "05e6144d393f956f24fe799d94dccabf679c0e9a07375ace52d5d4db2119f137"},
     "f44aee173cc9dde6c730018aac724f270507d17f": {
         "role": "historical", "area": "box",

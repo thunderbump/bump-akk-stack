@@ -37,12 +37,12 @@ test $rc = 0  # either journey failing fails the check
 building. The patch path and hash are recorded in `build.json`. The unit
 tests still run, but their exit is recorded as `test_exit` instead of
 withholding the binary. `mutants/no-respawn.patch` stops bump-eqemu-rust
-from ever scheduling a respawn (`src/rof2/zone.rs:569`, unchanged from
-4056f6e to a869a55):
+from ever scheduling a respawn (`src/rof2/zone.rs`, line 569 at 4056f6e and
+580 at 4070fad; `git apply` finds it):
 
 ```sh
 scripts/qeynos2-journey build-server --repo /abs/bump-eqemu-rust \
-  --commit a869a55018cf84916a5e2cbf6d22b441f9b4d58f \
+  --commit 4070fad4658ab938f99bf4c74fecde90902a1ea4 \
   --patch tools/qeynos2-journey/mutants/no-respawn.patch
 ```
 
@@ -104,13 +104,16 @@ Maps must match the pinned fixture hashes in `fixture.py` unless
 
 ### Servers
 
-The routine Rust server is bump-eqemu-rust
-`a869a55018cf84916a5e2cbf6d22b441f9b4d58f` (PR 24 on PR 23 on PR 22, binary
-`07135a76ed81ecafac7c4239359b7ef483497c8df005e2bd520b526c04cc5b34` from
-`build-server`). Like native, it sends no self echo for an accepted sample
-and no `OP_TargetCommand`, and it sends a respawn on `0x5089`. Its box
-reaches y 1339 (PR 21), but no goal goes past y 1244, so `box-corrected`
-models it. The previous server
+The routine Rust server is bump-eqemu-rust main
+`4070fad4658ab938f99bf4c74fecde90902a1ea4` (PR 28, binary
+`6f26f9ed8ab67fb6e529cf490c8211914698f406ade6fcd14d12b467b9b30400` from
+`build-server` at the same tree, f2bed59). Like native, it sends no self
+echo for an accepted sample and no `OP_TargetCommand`, sends a respawn on
+`0x5089`, names NPCs uniquely, and lifts the player's own zone-entry spawn
+0.75 in z. Its box reaches y 1339 (PR 21), but no goal goes past y 1244, so
+`box-corrected` models it. Servers before PR 28, a869a55 (binary
+`07135a76…`) included, send the unlifted spawn and now fail `entry`. The
+older server
 `98fc209e1e8e07bddf2d1a5d575319aa097b132b` (binary `05e6144d…`) accepts
 movement across a box over Qeynos2's flat field and answers a rejected
 position with its own pose (`box-corrected`); it echoes accepted samples and
@@ -660,7 +663,7 @@ checkpointed in `progress.json` fails instead.
 | --- | --- |
 | `observer_self_check` | Observer mode only (`not_applicable` with `--evidence client-api`): known loopback datagrams of all seven selected opcodes (eight replies), and their ACK, are captured and decoded exactly. This check found the real observer bug in the first movement run. |
 | `server_start` | The endpoint line is first, with `zone_id=2`. The empty state directory reports `load outcome=seeded` at the seed pose. |
-| `entry` | The client reports Ready in zone 2, with the pinned geometry digest and ready region data. The seven `entry` stages appear in order on one attempt, all `ok`. The ACKed self spawn is at the seed pose lifted 0.75 in z, as native lifts the player's own zone-entry spawn (bump-EQEmu client_packet.cpp:1757-1759; the Rust zone from bump-eqemu-rust PR 28). |
+| `entry` | The client reports Ready in zone 2, with the pinned geometry digest and ready region data. The seven `entry` stages appear in order on one attempt, all `ok`. The ACKed self spawn is at the seed pose lifted 0.75 in z, as native lifts the player's own zone-entry spawn (bump-EQEmu client_packet.cpp:1757-1759; the Rust zone from bump-eqemu-rust PR 28; servers before it fail here). |
 | `move` | One 200 ms westward `move_for` runs and the client's lease ends on its own. The server reports at least one `moved` sample. |
 | `stop` | After `stop`, the server reports exactly one `stopped`, within 8 s. All samples move strictly west on unchanged Y/Z, with sequences moving forward, and the stop equals the **final** accepted sample. The server sends the player no reliable `0x7dfc` for accepted samples, as native does (bump-eqemu-rust PR 22; servers before it, 98fc209 and df0c2b1 included, echoed each sample and fail here). A rest sample at a new position (server PR 14) logs `moved` then `stopped` with one sequence.  As an observation only, `stop.evidence.move_to_rest_reasons` records `{sequence, reason}` for each outbound update tagged with the move command (bump-eqoxide PR 8). The reasons are `[moving, rest]` or `[rest]` alone. An update the client leaves untagged is not listed. |
 | `target` | The rat is the live NPC named `a_large_rat` in the roster within 1 unit of spawn 10863's XY (`fixture.fixture_rats`); Qeynos2 may hold other rats. The server's `targeted` line matches its entity, incarnation, spawn and NPC type, and the client's state names the rat as its target. The server sends no `OP_TargetCommand` `0x58e2`, as native does (bump-eqemu-rust PR 23; servers before it fail here). |
@@ -668,7 +671,7 @@ checkpointed in `progress.json` fails instead.
 | (session end) | In `camp` just before the camp command and once more after it (a read error there is recorded, since the client may already be logging out), and in `relog` before its SIGTERM, the state must report `transactions_blocked_until_relog: false`. When the state has `transactions_blocked_by` (ca15a39 and later), it must be `null`; its absence is recorded (`by_present`), so older clients still run. Nothing in the journey sends an inventory-changing request. The check is recorded as `transactions_at_session_end` (and `transactions_during_camp`) in the evidence. Not checked in login-failure: its client never reaches Ready and has no session state. |
 | `camp` | The client exits 0 on its own within 60 s. The server logs `camp_started`, `camp_completed` and one `save outcome=ok`. The save line, the pose file and the stop pose agree. With a launcher-contract client, `EQOXIDE_EXIT` must be the last stdout line, with status `camped`, `command_id` `journey-camp-1`, and exit code 0. |
 | `restart` | `server1` stops on TERM. A new process on the same state directory reports `load outcome=ok` with the saved pose. |
-| `relog` | A fresh client reaches Ready. All entry stages pass again. The ACKed self spawn has the saved pose (lifted 0.75 in z) and heading. The ACKed self spawn is 0.75 above the saved pose (native's zone-entry lift, bump-eqemu-rust PR 28); the client then settles its feet on the ground, within a unit of Z − 3.125. The pose file is unchanged. The journey then sends SIGTERM. With a launcher-contract client this must exit 0 with `EQOXIDE_EXIT` status `signal_logout`. |
+| `relog` | A fresh client reaches Ready. All entry stages pass again. The ACKed self spawn has the saved pose, lifted 0.75 in z (native's zone-entry lift, bump-eqemu-rust PR 28), and heading. The client then settles its feet on the ground, within a unit of Z − 3.125. The pose file is unchanged. The journey then sends SIGTERM. With a launcher-contract client this must exit 0 with `EQOXIDE_EXIT` status `signal_logout`. |
 
 The older client d034b7e reports its resting position only at a 1300 ms
 keepalive, and its first stationary packet about 1300 ms after that. The
