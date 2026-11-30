@@ -714,13 +714,17 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                 and int(line.fields["spawn_id"]) == F.RAT_SPAWN_ID
                 and int(line.fields["npc_type"]) == F.RAT_NPC_TYPE, f"target identity {line.raw}")
         rat_id = rat["id"]
-        proof = self.wire(lambda rows: checks.unique_replies(rows, "0x58e2"), "target reply ACKed")
-        require(all(p["reply"]["entity"] == rat_id for p in proof), "target reply for another entity")
-        ev["wire"] = proof
-        needle = f"server forced target to spawn {rat_id}"
-        applied = self.wait(lambda: [l for l in self.client.text().splitlines() if needle in l],
-                            F.TARGET_TIMEOUT, "client target application log")
-        ev["client_application"] = applied
+        # Native answers OP_TargetMouse without OP_TargetCommand (native run 052320Z-24e45f), and from
+        # bump-eqemu-rust PR 23 so does the Rust zone: the client keeps its own target.
+        self.wait(lambda: self.api.state()["self"]["target_id"] == rat_id, F.TARGET_TIMEOUT, "client target set",
+                  watch=[self.server, self.client])
+        self.require_no_target_command(ev)
+
+    def require_no_target_command(self, ev) -> None:
+        """The server sent no OP_TargetCommand (0x58e2) this session."""
+        sent = [r["sequence"] for r in checks.unique_replies(self.wire_source.rows, "0x58e2")]
+        ev["target_commands"] = sent
+        require(not sent, f"server sent OP_TargetCommand (sequences {sent}); native sends none")
 
     def m_hit(self, ev):
         attack_at = time.monotonic()
@@ -1172,7 +1176,6 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         ev["respawn_seconds_basis"] = ("client-reported socket arrival (arrived_at_ms)"
                                        if self.evidence_mode == "client-api" else "observer capture time")
         self.wait(lambda: self.live_rat(self.api.state()), F.ROSTER_TIMEOUT, "client roster regains the rat")
-        before = len([l for l in self.client.text().splitlines() if f"server forced target to spawn {rat}" in l])
         # Stop the keeper (surfacing any failure), then one settled renewal so the
         # lease covers the re-target and the resumed swing, then the target.
         self.lease_keeper.stop()
@@ -1192,12 +1195,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                  and l.kind == "gameplay" and l.outcome in swings + ("targeted",)]
         require(not early, f"swing or target after the death and before the re-target: {early}")
         after_spawn = spawn["sequence"]
-        echo = self.wire(lambda rows: [r for r in checks.unique_replies(rows, "0x58e2")
-                                       if checks.forward(after_spawn, r["sequence"])], "retarget echo ACKed")
-        require(len(echo) == 1 and echo[0]["reply"]["entity"] == rat, f"retarget echo {echo}")
-        self.wait(lambda: len([l for l in self.client.text().splitlines()
-                               if f"server forced target to spawn {rat}" in l]) > before,
-                  F.TARGET_TIMEOUT, "client applies the retarget")
+        self.wait(lambda: self.api.state()["self"]["target_id"] == rat, F.TARGET_TIMEOUT, "client re-target set",
+                  watch=[self.server, self.client])
+        self.require_no_target_command(ev)
         # Swings resume on the new incarnation with no new attack-on: the client
         # held attack on through the kill (lease renewals send nothing), the
         # server kept auto-attack waiting (b395aee zone.rs `attack.wait`), and
@@ -1221,11 +1221,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                    and l.kind == "gameplay" and l.outcome in ("attack_armed", "melee_refused", "attack_off")]
         require(not between, f"server lines between the re-target and the resumed hit: {between}")
 
-        echo_seq = echo[0]["reply"]["sequence"]
-
-        def effects(rows):  # only replies after the ACKed re-target echo
-            d = [r for r in checks.unique_replies(rows, "0x6f15") if checks.forward(echo_seq, r["sequence"])]
-            h = [r for r in checks.unique_replies(rows, "0x37b1") if checks.forward(echo_seq, r["sequence"])]
+        def effects(rows):  # only replies after the respawn's OP_NewSpawn: no swing comes before the re-target
+            d = [r for r in checks.unique_replies(rows, "0x6f15") if checks.forward(after_spawn, r["sequence"])]
+            h = [r for r in checks.unique_replies(rows, "0x37b1") if checks.forward(after_spawn, r["sequence"])]
             return d + h if d and h else None
 
         proof = self.wire(effects, "resumed damage and health replies ACKed")
