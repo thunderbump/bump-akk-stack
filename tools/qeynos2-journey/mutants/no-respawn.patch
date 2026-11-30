@@ -1,0 +1,13 @@
+diff --git a/src/rof2/zone.rs b/src/rof2/zone.rs
+index 8638293..26a4bdc 100644
+--- a/src/rof2/zone.rs
++++ b/src/rof2/zone.rs
+@@ -566,7 +566,7 @@ impl Zone {
+             .iter()
+             .find(|npc| npc.spawn.entity_id == target.id)
+             .expect("NPC has content");
+-        self.respawns.push((now + content.respawn_delay, content));
++        let _ = (now, content); // mutant: never schedule a respawn
+     }
+ 
+     /// The content identity of a live NPC.

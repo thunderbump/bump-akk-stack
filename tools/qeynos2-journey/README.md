@@ -10,6 +10,72 @@ historical evidence.
 Routine runs do not seal artifacts and do not run the native C++ comparison.
 Those remain separate, explicit steps.
 
+## Default server check
+
+For a Rust server change, run the routine journey and the kill-and-respawn
+variant, both with the default independent observer (`--evidence observer`),
+on the frozen client eb68b87. That is the whole default check. The
+client-qualification variants (`ctl`, `ctl-short`, `ctl-wait`,
+`--evidence client-api`, `--parked-waits`, `--census`, `motion` and
+`login-failure`) run on request only.
+
+```sh
+rc=0
+for v in routine kill-respawn; do
+  scripts/qeynos2-journey run --variant $v \
+    --server /abs/bump-eqemu-rust --server-revision FULL_SERVER_SHA \
+    --client /abs/eqoxide-headless-eb68b87 \
+    --client-revision eb68b874a8cc2eb785511f712b4a572e23616e1c \
+    --maps /abs/dir-with-qeynos2.map-and-qeynos2.wtr || rc=1
+done
+test $rc = 0  # either journey failing fails the check
+```
+
+### The check can fail
+
+`build-server --patch FILE` applies a diff to the exported source before
+building. The patch path and hash are recorded in `build.json`. The unit
+tests still run, but their exit is recorded as `test_exit` instead of
+withholding the binary. `mutants/no-respawn.patch` stops bump-eqemu-rust
+4056f6e from ever scheduling a respawn (`src/rof2/zone.rs:569`):
+
+```sh
+scripts/qeynos2-journey build-server --repo /abs/bump-eqemu-rust \
+  --commit 4056f6edf4ee91492234f31ba76372f19c281d65 \
+  --patch tools/qeynos2-journey/mutants/no-respawn.patch
+```
+
+Record (2026-11-30, Stack branch `t3/journey-mutant-pins`). The control
+4056f6e built binary `05e6144d…`, the same as 98fc209: 4056f6e changes only
+the server README. The mutant built `477fbcce…` (patch `7b710e2f…`), and one
+server unit test failed (`test_exit` 101). With client eb68b87:
+
+| Server | Journey | Result | First failed milestone |
+| --- | --- | --- | --- |
+| mutant | kill-respawn | FAIL | `respawn`: no `npc_respawned` within 13.4 s |
+| control | kill-respawn | PASS | |
+| control | routine | PASS | |
+
+Runs: mutant `20261130T041657Z-55aa30`; control in the pin table below.
+
+### Older client pins
+
+The same day, the default check against 4056f6e (`05e6144d…`), observer
+evidence:
+
+| Client | routine | kill-respawn | First failed milestone |
+| --- | --- | --- | --- |
+| eb68b87 (routine pin) | PASS `041735Z-309ae1` | PASS `041815Z-ae5ec9` | |
+| 74394d3 | PASS `041915Z-6043b3` | PASS `041955Z-afc402` | |
+| d034b7e | PASS `042055Z-8108d6` | FAIL `042137Z-f1895d` | `kill`: `GET /v2/player/packets` returns 404 |
+
+What a newer client adds that the journeys need: kill-and-respawn reads the
+client's own packet trace during `kill`, even with observer evidence, and
+that route first appears in bump-eqoxide 9623e8a. The `respawn` milestone
+also needs 74394d3's lease renewal while attack is on (see
+[Kill-and-respawn variant](#kill-and-respawn-variant)); d034b7e stops before
+it. The routine journey needs nothing newer than d034b7e.
+
 ## Run
 
 ```sh
@@ -82,7 +148,8 @@ routine journey keeps the 200 ms move. In the stop-timing probes, a longer
 move with client fea4596 stopped past the fixture's accepted strip at
 X −934.1 (the strip is X −934 to −924).
 
-At every pin move, run the routine journey and the kill-and-respawn variant
+The client is frozen at eb68b87 as a test instrument (central-yzof.4), so no
+pin move is planned. If one is ever approved, run the routine journey and the kill-and-respawn variant
 with `--census` for both the previous and the new routine client, and compare
 the `transport-census.json` files. Do not take a "no wire change" claim on
 trust. The census compares ACK, keepalive and session datagrams by count only;
