@@ -346,20 +346,25 @@ def gameplay(native, rust, native_b, results) -> list[str]:
     range."""
     problems = []
 
-    def within(what, n, b, r, tolerance):
+    def within(what, n, b, r, tolerance, period=None):
+        """Each axis of r within tolerance of n, widened by |n - b|; on a circle of ``period`` when given."""
+        def distance(x, y):
+            d = abs(x - y)
+            return min(d, period - d) if period else d
+
         if n is None or r is None:
             if n != r:
                 problems.append(f"{what}: native {n}, rust {r}")
             return
-        spread = [abs(x - y) for x, y in zip(n, b)] if b is not None else [0.0] * len(n)
+        spread = [distance(x, y) for x, y in zip(n, b)] if b is not None else [0.0] * len(n)
         for axis, (x, y, s) in enumerate(zip(n, r, spread)):
-            if abs(x - y) > tolerance + s:
+            if distance(x, y) > tolerance + s:
                 problems.append(f"{what}: axis {axis} native {x} rust {y} (tolerance {tolerance + s})")
 
     for phase, what in (("entry", "entry spawn"), ("relog", "saved position (relog spawn)")):
         n, b, r = (self_spawn(rows, phase) for rows in (native, native_b, rust))
         within(what + " position", n and n[:3], b and b[:3], r and r[:3], POSITION_TOLERANCE)
-        within(what + " heading", n and n[3:], b and b[3:], r and r[3:], HEADING_TOLERANCE)
+        within(what + " heading", n and n[3:], b and b[3:], r and r[3:], HEADING_TOLERANCE, period=4096)
     within("client rest position", last_client_position(native), last_client_position(native_b),
            last_client_position(rust), POSITION_TOLERANCE)
     counts = sorted((client_updates(native), client_updates(native_b)))
@@ -471,6 +476,8 @@ def compare_table(report: dict, names: dict[str, str]) -> str:
         native = d.get("native", "")
         rust = d.get("rust", d.get("bytes", ""))
         op = f"{d['opcode']} {names.get(d['opcode'], '')}".strip() if d["opcode"] else ""
+        if d.get("spawn"):
+            op += f" ({d['spawn']})"
         lines.append(f"| {d['phase']} | {d['group']} | {op} | {d['kind']} | {native} | {rust} | {d['verdict']} |")
     for problem in report["outcome_problems"]:
         lines.append(f"| gameplay | | | outcome | | | FAIL: {problem} |")

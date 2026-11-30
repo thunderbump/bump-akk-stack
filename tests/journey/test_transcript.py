@@ -244,6 +244,18 @@ class CompareTest(unittest.TestCase):
         three = native_b + [row("0x0001", "00", 0.3)]
         self.assertEqual([d["kind"] for d in compare.differences(native, three, native_b)], ["count"])
 
+    def test_heading_is_circular(self):
+        # Sol, PR 62 round 3: 4095 and 0 are one tick apart, and a one-tick native spread is not 4095.
+        def self_spawn(heading):
+            body = bytearray(430)
+            body[:9] = b"Clientab\x00"
+            struct.pack_into("<I", body, 347 + 8, heading << 19)
+            return row("0x5089", bytes(body).hex(), 0.1)
+        native, rust = [self_spawn(4095)], [self_spawn(0)]
+        self.assertEqual(compare.gameplay(native, rust, native, self.results), [])
+        native_b, far = [self_spawn(0)], [self_spawn(1536)]
+        self.assertTrue(compare.gameplay(native, far, native_b, self.results))
+
     def test_gameplay_positions_against_native(self):
         def update(x, t):
             return row("0x7dfc", struct.pack("<18xf4xff12x", x, 3.125, 1194.0).hex(), t, reliable=False,
