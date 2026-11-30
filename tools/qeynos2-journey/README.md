@@ -506,6 +506,97 @@ This writes `build.json` with the commit, tree, source archive hash, test
 summaries and binary hash, plus the binary itself, under
 `~/.local/state/eqemu-rust-journey/builds/`.
 
+## Native baseline
+
+The pinned native server is the reference for the Rust port (central-yzof).
+Reviewed, pinned, non-candidate native binaries may run in this container.
+Candidate native builds run only in the disposable worker.
+
+```sh
+scripts/qeynos2-journey prepare-native \
+  --bin ~/.local/share/eqemu-login/releases/bf50825/bin \
+  --source-repo /abs/bump-EQEmu --source-commit bf50825db4d61a7b45026f5335975316615454f2 \
+  --db ~/.local/share/eqemu-upstream/private/production-source.sql.gz \
+  --quests ~/.local/share/eqemu-upstream/state/server/quests \
+  --perl-image sha256:567ab88c5e9fb6632b0b3d8fd94d71083deb72aa1d7896af510d48ff256e2090 \
+  --output ~/.local/state/runs/bump-akk-stack/<run>/bundle-bf50825
+scripts/qeynos2-journey run --native BUNDLE --variant routine|kill-respawn \
+  --client /abs/eqoxide-headless-eb68b87 --client-revision eb68b874… --maps /abs/maps
+```
+
+`prepare-native` copies `loginserver`, `world`, `zone` and `shared_memory`
+and the source's RoF2 and login opcode files and login schema at the named
+commit. It also copies the database dump and the quest tree. The zone refuses
+to start without the quest plugins (`zone/main.cpp`
+`CheckForCompatibleQuestPlugins`). The zone links Perl from
+`/opt/eqemu-perl`, so the bundle also takes that directory from the
+binaries' runtime image, the only use of the system Docker daemon. It writes
+`manifest.json` with every file's hash. `run --native` copies the bundle and
+refuses it unless every file matches the manifest and the four binaries
+match the release pinned in `fixture.NATIVE_RELEASES`. It mounts the
+bundle's Perl at `/opt/eqemu-perl` and records `identity.native`. A run
+whose transcript is incomplete (capture budget, decode or save error) fails
+its `guest_verdict`. bf50825 is
+bump-EQEmu master as released for the login service. Its four binaries match
+that release's manifest. The dump is the eqemu-upstream production export at
+schema 9328/9055/0, which matches bf50825's `common/version.h`. It holds
+player data, so it stays private: the guest imports it into a fresh MariaDB
+under `output/native/db` and deletes that directory when the run ends. The
+host then deletes the run's copy of the bundle (`inputs/native`) and, in
+case the guest was killed, the imported database (`artifacts.native_private_removed`).
+A transcript with undecoded datagrams also fails `guest_verdict`. The
+public PEQ seed used on 2026-11-24 is no longer on disk.
+
+`native.py` starts MariaDB, imports the dump, then runs loginserver, world
+and a static Qeynos2 zone on ports 5999, 9000 and 7001. The client creates a
+human monk on its first login. Content-only fixture rules:
+
+* Qeynos2 keeps only spawns 10863 (the journey's rat) and 10865.
+* A human monk created for zone 2 starts at the Rust seed pose (`start_zones`).
+* The rat (NPC type 2011) has `mindmg` and `maxdmg` 1. On the wire it hits for
+  0-2 (runs `050236Z-3e1af3`, `050410Z-3ecff5`). Native NPCs fight back. In run `20261130T044525Z-c96b1a` the rat hit for 7 and killed
+  the level 1 monk during the camp. The rat still swings, so its combat stays
+  in the transcript. The Rust server's NPCs never attack, and that is a
+  difference for the comparison.
+* The rat cannot flee (ability 21). Native NPCs flee when hurt. In run
+  `051727Z-e4c0c6` the rat fled at 9% and the client could not reach it. The
+  Rust rat never flees, and that is a difference for the comparison.
+* kill-respawn sets spawn 10863's respawn time to 10 s with no variance.
+
+Native has no typed trace, so its milestones check outcomes only
+(`fixture.NATIVE_VARIANTS`):
+
+| Milestone | Passes when |
+| --- | --- |
+| `server_start` | The dump imports at the expected schema. World connects to loginserver and the zone to world. |
+| `entry` | The client is Ready in Qeynos2 with the pinned geometry, spawned at the seed XY. |
+| `move`, `stop` | The client's update is on the wire, and it rests west of the seed. |
+| `target` | The client's target is the fixture rat. |
+| `hit` | A player `OP_Damage` on the rat is on the wire. A miss (damage 0) counts. |
+| `kill` | Attack is renewed every 2 s until `OP_Death` for the rat, within 120 s. |
+| `respawn` | A spawn packet for an `a_large_rat` arrives 5-30 s after the death. Native sends it as `0x5089`, the Rust server as `OP_NewSpawn` `0x6097`. |
+| `camp` | The client exits 0 with `camped`. Native closes the session when the camp completes, so `observed` is `server_disconnect`. |
+| `restart` | Zone and world stop and start again. |
+| `relog` | The client is Ready within 0.5 units of its camp position. SIGTERM ends it with `signal_logout`, `observed` `server_disconnect`, because native closes the session on `OP_Logout`. |
+
+## Transcripts
+
+Every observer-mode run, Rust or native, writes
+`output/evidence/transcript.jsonl` (`transcript.py`). It is one passive
+capture of every datagram on the server's login, world and zone ports, with
+the session layer undone: CRC stripped, compression undone, combined packets,
+fragments and retransmissions resolved. Each row is one application packet
+(`stream`, `dir`, `reliable`, `seq`, `opcode`, `len`, `body` in hex), a
+session row (ACK, keepalive and so on), or a mark where a milestone started.
+Login bodies and the first client world packet are redacted to their length.
+
+`scripts/qeynos2-journey noise RUN_A RUN_B [--opcodes FILE] [--output JSON]`
+prints what differs between two transcripts, in three phases: `entry`
+(before the `move` mark), `gameplay`, and `relog` (from the `relog` mark).
+In each phase, reliable and unreliable packets are aligned in order (apart),
+and the report lists order and count changes, length changes and the body
+bytes that differ.
+
 ## Environment
 
 Each command starts its own `dockerd-rootless.sh` as a transient user systemd
@@ -1116,6 +1207,8 @@ showed that).
 `<run-dir>/result.json`, schema `qeynos2-journey-result/v1`:
 
 * `status` is `PASS` or `FAIL`, and `exit_code` is the process exit code.
+* `argv` is the command's arguments, and `server_kind` is `rust` or `native`.
+* `guest.transcript` (in `output/guest-result.json`) gives the transcript's row and datagram counts.
 * `first_failed_milestone` and `failure` (`milestone`, `type`, `message`)
   name the first failure. `guest_traceback` holds the guest traceback.
 * `milestones` lists every milestone with its `status` (`pass`, `fail` or

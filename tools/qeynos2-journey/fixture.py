@@ -167,6 +167,27 @@ def variant_server_mode(variant: str, area: str | None = None) -> str:
     return VARIANTS[variant]["server_mode"]
 
 
+# The native baseline (native.py, central-92xq) checks outcomes only: it has
+# no typed server trace, so its milestones are its own.
+NATIVE_VARIANTS = {
+    "routine": ("observer_self_check", "server_start", "entry", "move", "stop", "target", "hit", "camp",
+                "restart", "relog"),
+    "kill-respawn": ("observer_self_check", "server_start", "entry", "move", "stop", "target", "hit", "kill",
+                     "respawn", "camp", "restart", "relog"),
+}
+# Native releases by source revision: the hash of each binary a native
+# bundle must carry to be recorded as that pin (a different bundle is
+# recorded, not refused). bf50825 is bump-EQEmu master as released in
+# ~/.local/share/eqemu-login/records/release-manifest.json.
+NATIVE_RELEASES = {
+    "bf50825db4d61a7b45026f5335975316615454f2": {
+        "loginserver": "9ac2883068a12325550d25866814d0fd5ce46acd0e2a4545920d986647a1386e",
+        "world": "537d2b3b7969cfe9f44d33624e175cf3ab31d7634a13f217a2ebae90ad863d55",
+        "zone": "14b2d696c349fdf27d225a9371660b1d87223d3fdd6869af230cc6b9557aa36a",
+        "shared_memory": "dafd16f3429517db3e2dba35868b59fcb917094a26ff0aec38f00132a8c95323"},
+}
+
+
 def milestones(variant: str, area: str | None = None) -> tuple:
     return HOST_PRE + variant_milestones(variant, area) + HOST_POST
 

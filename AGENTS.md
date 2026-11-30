@@ -112,3 +112,11 @@ Rust server's Qeynos2 journey with headless EQOxide in a per-command rootless
 Docker daemon and writes `result.json` naming the first failed milestone. See
 `tools/qeynos2-journey/README.md`. Routine runs neither seal nor run the native
 comparison. Run artifacts stay under `~/.local/state/eqemu-rust-journey/`.
+
+Reviewed, pinned, non-candidate native EQEmu binaries may run in the
+journey's rootless container (Brian's option B, central-92xq):
+`scripts/qeynos2-journey prepare-native` assembles a bundle and
+`run --native BUNDLE` runs it, refusing a bundle whose binaries do not match
+`fixture.NATIVE_RELEASES`.
+Candidate native execution stays in the disposable worker
+(`scripts/validate-worker-candidate`), never in the journey container.
