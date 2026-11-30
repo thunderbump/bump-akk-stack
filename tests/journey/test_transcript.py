@@ -112,15 +112,17 @@ class TranscriptTest(unittest.TestCase):
 
     def test_an_unencoded_packet_that_looks_compressed_is_parsed_as_is(self):
         # The client's OP_SessionDisconnect at logout is unencoded; a connect code starting 0x5a looked compressed.
-        rows = session(True, [])
-        rows.append((1.0, CLIENT, ZONE, b"\x00\x05" + bytes([0x5a, 1, 2, 3]) + b"\xbe\xef"))
-        decoded = transcript.decode(rows, PORTS)
+        code = bytes([0x5a, 1, 2, 3])
+        rows = [(0.0, CLIENT, ZONE, b"\x00\x01" + struct.pack(">I", 3) + code + bytes(4)),
+                (0.01, ZONE, CLIENT, response(2, (1, 0)))]
+        disconnect = (1.0, CLIENT, ZONE, b"\x00\x05" + code + b"\xbe\xef")
+        decoded = transcript.decode(rows + [disconnect], PORTS)
         self.assertFalse([r for r in decoded if r["layer"] == "undecoded"])
         self.assertIn("session_disconnect", [r.get("kind") for r in decoded])
-        # Any other packet whose 0x5a body will not inflate stays undecoded for the completeness check.
-        rows = session(True, [])
-        rows.append((1.0, ZONE, CLIENT, b"\x00\x09\x5a\x00\x01\x02\x03\xbe\xef"))
-        self.assertTrue([r for r in transcript.decode(rows, PORTS) if r["layer"] == "undecoded"])
+        # A disconnect with another code, or any other packet whose 0x5a body will not inflate, stays undecoded.
+        for bad in ((1.0, CLIENT, ZONE, b"\x00\x05" + bytes([0x5a, 9, 9, 9]) + b"\xbe\xef"),
+                    (1.0, ZONE, CLIENT, b"\x00\x09\x5a\x00\x01\x02\x03\xbe\xef")):
+            self.assertTrue([r for r in transcript.decode(rows + [bad], PORTS) if r["layer"] == "undecoded"], bad)
 
     def test_a_bare_application_combined_packet_is_decoded(self):
         bundle = b"\x00\x19" + bytes([3]) + app(0x4444, b"x") + bytes([3]) + app(0x5555, b"y")
