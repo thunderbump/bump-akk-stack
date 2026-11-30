@@ -706,8 +706,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         self.stopped_state = state
 
     def m_target(self, ev):
-        rats = [e for e in self.stopped_state["nearby"]["entities"]
-                if e["name"].startswith(F.RAT_NAME_PREFIX) and e["npc"] and not e["dead"]]
+        rats = F.fixture_rats(self.stopped_state["nearby"]["entities"])
         require(len(rats) == 1, f"{len(rats)} live rats in received roster")
         rat = rats[0]
         self.rat = rat["id"]

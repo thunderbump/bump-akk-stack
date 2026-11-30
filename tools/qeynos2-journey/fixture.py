@@ -320,6 +320,13 @@ GOTO_LONG_NORTH = 50.0  # units north of wherever jump_stop ended
 JUMP_RUN_WEST = 40.0
 JUMP_RUN_AFTER = 0.4  # seconds into the run before the jump
 RAT_XYZ = (-935.0, 1194.0, 9.125)  # content.rs LARGE_RAT; melee reach 8 in 3-D (melee.rs REACH)
+
+
+def fixture_rats(entities: list[dict], *, live: bool = True) -> list[dict]:
+    """Roster NPC rats at spawn 10863's XY. Qeynos2 can hold other rats (bump-eqemu-rust PR 21 adds
+    spawn 10865), so the journey's rat is chosen by its spawn point, not by being the only one."""
+    return [e for e in entities if e["name"].startswith(RAT_NAME_PREFIX) and e["npc"]
+            and not (live and e["dead"]) and all(abs(a - b) <= 1.0 for a, b in zip(e["position"][:2], RAT_XYZ[:2]))]
 APPROACH_RAT_GOAL = (-935.0, 1198.0)  # north of the rat: planar <= 5.29 keeps it in reach at dz 6
 OUTSIDE_GOAL_X = -995.0  # 10 units past the box's west edge
 RETURN_GOAL_X = -975.0

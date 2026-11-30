@@ -481,7 +481,7 @@ class MotionMilestones:
 
     def m_face_entity(self, ev):
         state = self.api.state()
-        rats = [e for e in state["nearby"]["entities"] if e["name"].startswith(F.RAT_NAME_PREFIX) and e["npc"]]
+        rats = F.fixture_rats(state["nearby"]["entities"], live=False)
         require(len(rats) == 1, f"{len(rats)} rats in the roster")
         rat, me = rats[0], state["self"]["position"]
         ev["rat"] = {k: rat.get(k) for k in ("id", "name", "position")}
