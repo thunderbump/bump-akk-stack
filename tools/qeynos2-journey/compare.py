@@ -302,8 +302,12 @@ def differences(native: list[dict], rust: list[dict], native_b: list[dict]) -> l
                         floor[(op, selector(op, x))] |= {i for i in range(len(bx)) if bx[i] != by[i]}
             for op in sorted(shared):
                 pairs, only_native, only_rust = pairs_for(op, a, b)
-                for kind, names in (("missing", only_native), ("extra", only_rust)):
+                _, native_a_only, native_b_only = pairs_for(op, a, c)
+                for kind, names, noisy in (("missing", only_native, set(native_a_only)),
+                                           ("extra", only_rust, set(native_b_only))):
                     for name in names:  # a spawn by a name the other server does not send
+                        if name in noisy:  # one native run sends it and the other does not: noise
+                            continue
                         spawn = re.sub(rb"\d{3}$", b"", name).decode("ascii", "replace")
                         out.append({**base, "opcode": op, "kind": kind, "spawn": spawn,
                                     "native": 1 if kind == "missing" else 0, "rust": 0 if kind == "missing" else 1})
@@ -411,6 +415,8 @@ def check_rows(rows) -> list[dict]:
             raise ValueError(f"{where}: spawn is a name")
         if not isinstance(row.get("reason"), str) or not row["reason"]:
             raise ValueError(f"{where}: reason is required")
+        if row["kind"] == "bytes" and row.get("rule") == "range":
+            raise ValueError(f"{where}: a bytes row cannot be a range (bytes are matched one by one)")
         if row["kind"] == "bytes" and not row.get("bytes"):
             raise ValueError(f"{where}: kind bytes needs bytes")
         if row["rule"] == "range" and not (isinstance(row.get("range"), list) and len(row["range"]) == 2):

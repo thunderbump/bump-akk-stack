@@ -223,6 +223,22 @@ class CompareTest(unittest.TestCase):
         self.assertIn("AMBIGUOUS", [d["verdict"] for d in report["differences"]])
         self.assertFalse(report["passed"])
 
+    def test_bytes_rows_cannot_be_ranges(self):  # central-smhg
+        row_ = {"phases": ["entry"], "group": "zone/s2c/reliable", "opcode": "0x00d2", "kind": "bytes",
+                "bytes": [[0, 0]], "rule": "range", "range": [0, 0], "reason": "test"}
+        with self.assertRaises(ValueError):
+            compare.check_rows([row_])
+
+    def test_spawn_names_one_native_run_lacks_are_noise(self):  # central-ztu9
+        def spawn(name):
+            return row("0x5089", (name + b"\x00" + struct.pack("<I", 1) + bytes(270)).hex(), 0.1)
+        native = [spawn(b"Clientab"), spawn(b"a_moth000")]
+        native_b = [spawn(b"Clientab")]  # a chance spawn native sent only once
+        rust = [spawn(b"Clientab")]
+        self.assertEqual(compare.differences(native, rust, native_b), [])
+        self.assertIn(("missing", "a_moth"),  # both native runs send it: a real difference
+                      [(d["kind"], d.get("spawn")) for d in compare.differences(native, rust, native)])
+
     def test_range_rule_checks_the_rust_value(self):
         rust = self.rust + [row("0x0002", "0099", 0.25)]  # Rust sends 0x0002 twice, native once
         rows = self.rows() + [{"phases": ["entry"], "group": "zone/s2c/reliable", "opcode": "0x0002",
