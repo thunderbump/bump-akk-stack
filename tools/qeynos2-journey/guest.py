@@ -669,7 +669,8 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         spawn = self.self_spawn("first self spawn ACKed")
         ev["self_spawn"] = spawn
         require(spawn["reply"]["entity"] == state["self"]["id"], f"self spawn entity {spawn['reply']['entity']}")
-        require(spawn["reply"]["position"] == list(F.SEED_XYZ), f"spawn {spawn['reply']['position']}")
+        x, y, z = F.SEED_XYZ
+        require(spawn["reply"]["position"] == [x, y, z + F.SELF_SPAWN_Z_LIFT], f"spawn {spawn['reply']['position']}")
         require(spawn["reply"]["heading"] == F.SEED_HEADING, "spawn heading")
         self.start_state = state
 
@@ -1438,11 +1439,14 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         spawn = self.self_spawn("relog self spawn ACKed")
         ev["self_spawn"] = spawn
         require(spawn["reply"]["entity"] == state["self"]["id"], f"relog self spawn entity {spawn['reply']['entity']}")
-        require(spawn["reply"]["position"] == self.pose["xyz"] and spawn["reply"]["heading"] == self.pose["heading"],
-                f"relog spawn {spawn['reply']['position']} heading {spawn['reply']['heading']}")
         x, y, z = self.pose["xyz"]
-        require(state["self"]["position"] == [x, y, z - F.CLIENT_FEET_OFFSET],
-                f"client feet {state['self']['position']}")
+        require(spawn["reply"]["position"] == [x, y, z + F.SELF_SPAWN_Z_LIFT]
+                and spawn["reply"]["heading"] == self.pose["heading"],
+                f"relog spawn {spawn['reply']['position']} heading {spawn['reply']['heading']}")
+        # With the lifted spawn the client settles on the ground itself: feet at 0.45 over Qeynos2's field, as on
+        # native (run 20261130T064844Z-592e84). X and Y are the saved pose exactly; z within a unit of its feet.
+        feet = state["self"]["position"]
+        require(feet[:2] == [x, y] and abs(feet[2] - (z - F.CLIENT_FEET_OFFSET)) <= 1.0, f"client feet {feet}")
         require((self.state_dir / F.POSE_FILE).read_bytes() == self.pose_raw, "pose file changed after reload")
         ev["transactions_at_session_end"] = checks.transactions_unblocked(self.api.state())
         # Fast logout for a disposable fixture: SIGTERM -> exit 0, signal_logout.
