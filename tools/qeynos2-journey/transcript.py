@@ -14,8 +14,9 @@ response carries ``crc_bytes`` trailing CRC bytes, which are stripped, not
 checked. Encode passes are undone in reverse order. Compression (pass 1)
 starts after the 2-byte header of a protocol packet, or after byte 0 of a raw
 application packet: ``5a`` means zlib data follows, ``a5`` means raw data
-follows. A packet whose ``5a`` does not inflate was sent unencoded (the
-client's session disconnect) and is parsed as is. XOR (pass 4) is not decoded; its datagrams become ``undecoded`` rows.
+follows. A session disconnect (``00 05``) whose ``5a`` does not inflate was
+sent unencoded by the client and is parsed as is; any other inflate failure
+becomes an ``undecoded`` row. XOR (pass 4) is not decoded; its datagrams become ``undecoded`` rows.
 
 Protocol packets: ``03`` combined (u8 length per subpacket), ``09``-``0c``
 reliable (u16 sequence), ``0d``-``10`` fragments (u16 sequence; the first
@@ -218,9 +219,11 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
                     try:
                         data = _decompress(data, 2 if data[:1] == b"\x00" else 1)
                     except zlib.error:
-                        # Sent unencoded, with a payload byte that only looks like the 0x5a flag: the client's
-                        # OP_SessionDisconnect at logout (native run 20261130T220352Z-5711b5). Parse it as is.
-                        pass
+                        # The client's OP_SessionDisconnect at logout is sent unencoded, and its connect code can
+                        # start with a byte that looks like the 0x5a flag (native run 20261130T220352Z-5711b5).
+                        # Only that packet is parsed as is; any other inflate failure stays undecoded.
+                        if data[:2] != b"\x00\x05":
+                            raise
                 elif encode == 4:
                     raise ValueError("xor encode pass")
             protocol(t, {**base, "_session": session}, direction, session, data)

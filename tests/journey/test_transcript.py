@@ -117,6 +117,10 @@ class TranscriptTest(unittest.TestCase):
         decoded = transcript.decode(rows, PORTS)
         self.assertFalse([r for r in decoded if r["layer"] == "undecoded"])
         self.assertIn("session_disconnect", [r.get("kind") for r in decoded])
+        # Any other packet whose 0x5a body will not inflate stays undecoded for the completeness check.
+        rows = session(True, [])
+        rows.append((1.0, ZONE, CLIENT, b"\x00\x09\x5a\x00\x01\x02\x03\xbe\xef"))
+        self.assertTrue([r for r in transcript.decode(rows, PORTS) if r["layer"] == "undecoded"])
 
     def test_a_bare_application_combined_packet_is_decoded(self):
         bundle = b"\x00\x19" + bytes([3]) + app(0x4444, b"x") + bytes([3]) + app(0x5555, b"y")
