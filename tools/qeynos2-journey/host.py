@@ -380,6 +380,8 @@ def stage_inputs(args, run_dir: Path) -> dict:
     harness.mkdir(mode=0o700)
     for name in HARNESS_FILES:
         store_input(HERE / name, harness / name, store, mode=0o400)
+        if sha256(harness / name) != sha256(HERE / name):  # the guest runs this copy: it must be the checkout's
+            raise UsageError(f"staged harness file {name} differs from the checkout")
     return identity
 
 
@@ -901,7 +903,7 @@ def command_dedupe_inputs(args) -> int:
     """
     state_root = Path(args.state_root).expanduser().resolve()
     runs = outside_repo(Path(args.runs) if args.runs else state_root / "runs")
-    store = runs.parent / "inputs-store"
+    store = state_root / "inputs-store"  # the same store `run` uses; on another filesystem the link fails
     store.mkdir(mode=0o700, exist_ok=True)
     out = Path(args.report).expanduser().resolve()
     if out.exists() or runs in out.parents or store in out.parents:
@@ -917,10 +919,7 @@ def command_dedupe_inputs(args) -> int:
             stored = store / before
             if not stored.exists():
                 os.link(path, stored)  # the store adopts this copy: no bytes move
-                stored.chmod(stored.stat().st_mode & ~0o222)  # read-only: every linked run shares it
                 adopted += 1
-            elif stored.stat().st_mode & 0o222:
-                stored.chmod(stored.stat().st_mode & ~0o222)
             elif not os.path.samefile(path, stored):
                 if sha256(stored) != before:
                     raise EnvironmentFailure(f"store file {stored} does not match its name")
@@ -928,13 +927,16 @@ def command_dedupe_inputs(args) -> int:
                 os.link(stored, tmp)
                 os.replace(tmp, path)
                 linked += 1
+            if stored.stat().st_mode & 0o222:  # read-only: every linked run shares the inode
+                stored.chmod(stored.stat().st_mode & ~0o222)
             files[str(path.relative_to(runs))] = {"before": before, "after": sha256(path)}
     changed = [p for p, h in files.items() if h["before"] != h["after"]]
     report.update(files=len(files), replaced_by_links=linked, adopted_into_store=adopted, changed=changed,
                   bytes_after={"runs": du_bytes(runs), "store": du_bytes(store),
                                "both": du_bytes_pair(runs, store)},
                   finished_utc=utc())
-    write_json(out, {**report, "hashes": files})
+    with out.open("x") as handle:  # a new file only: never replaces anything
+        json.dump({**report, "hashes": files}, handle, indent=2)
     print(json.dumps(report, indent=2))
     return EXIT_PASS if not changed else EXIT_FAIL
 
