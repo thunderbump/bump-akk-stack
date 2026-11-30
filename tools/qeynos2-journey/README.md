@@ -683,7 +683,9 @@ client pin move.
   late duplicate fails. `--census` opens a raw socket and is refused with
   `--evidence client-api`.
 * The milestones and every assertion are the same in both modes, except in
-  `attack_receipt`. In client-api mode its wire match compares the client's
+  `attack_receipt`, and except that client-api mode does not convert an NPC
+  spawn on `0x5089`: from bump-eqemu-rust PR 24 (the routine pin a869a55) a
+  client-api kill-and-respawn or box motion run times out at `respawn`. In client-api mode its wire match compares the client's
   trace with itself: only the pairing with the server `melee_hit` is
   independent, and its timing rests on the client's own clock
   (`timing_independent: false`). Observer mode adds the observer's own

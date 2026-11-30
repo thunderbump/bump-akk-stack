@@ -728,7 +728,8 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                 if r.get("npc") and checks.forward(sequence, r["sequence"])]
 
     def require_no_target_command(self, ev) -> None:
-        """The server sent no OP_TargetCommand (0x58e2) this session."""
+        """The server sent no OP_TargetCommand (0x58e2) this session, by a healthy observer."""
+        require(self.wire_source.error is None, f"{self.wire_source.mode} evidence error: {self.wire_source.error}")
         sent = [r["sequence"] for r in checks.unique_replies(self.wire_source.rows, "0x58e2")]
         ev["target_commands"] = sent
         require(not sent, f"server sent OP_TargetCommand (sequences {sent}); native sends none")
@@ -774,6 +775,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         proof = self.wire(effects, "damage and health replies ACKed")
         checks.melee_wire(hits, proof, player=self.player, rat=self.rat, max_hp=F.RAT_MAX_HP)
         ev["wire"] = proof
+        self.first_damage_sequence = min(p["reply"]["sequence"] for p in proof if p["reply"]["opcode"] == "0x6f15")
+        # A target reply the server queued before its trace line is on the wire by the later ACKed swing.
+        self.require_no_target_command(ev)
         needle = f"EQ: combat: {F.CHARACTER} hits "
         applied = self.wait(lambda: [l for l in self.client.text().splitlines()
                                      if needle in l and f"for {damage} damage" in l],
@@ -1067,7 +1071,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         require(len(proof) == 1 and proof[0]["reply"]["entity"] == rat, f"delete spawn replies {proof}")
         ev["wire_delete"] = proof
         self.delete_row = proof[0]["reply"]
-        require(not self.npc_spawns_after(self.delete_row["sequence"]), "new spawn before respawn")
+        # No spawn of the rat between the first hit and its death (the zone-entry spawns come before the hit).
+        early = [r for r in self.npc_spawns_after(self.first_damage_sequence) if r["entity"] == rat]
+        require(not early, f"rat spawn before its respawn: {early}")
         def roster_without_rat():
             st = self.api.state()
             nearby = st["nearby"]
@@ -1236,6 +1242,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
 
         proof = self.wire(effects, "resumed damage and health replies ACKed")
         checks.melee_wire([hit], proof, player=self.player, rat=rat, max_hp=F.RAT_MAX_HP)
+        self.require_no_target_command(ev)  # again after the ACKed resumed swing: the re-target's reply included
         resumed_damage = [p["reply"] for p in proof if p["reply"]["opcode"] == "0x6f15"][0]
         ev["lease_renewals_after_kill"] = self.lease_keeper.answers
         require(len(self.lease_keeper.answers) >= 2, "the lease keeper made no renewal before the final one")
