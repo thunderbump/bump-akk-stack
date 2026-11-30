@@ -37,11 +37,12 @@ test $rc = 0  # either journey failing fails the check
 building. The patch path and hash are recorded in `build.json`. The unit
 tests still run, but their exit is recorded as `test_exit` instead of
 withholding the binary. `mutants/no-respawn.patch` stops bump-eqemu-rust
-4056f6e from ever scheduling a respawn (`src/rof2/zone.rs:569`):
+from ever scheduling a respawn (`src/rof2/zone.rs:569`, unchanged from
+4056f6e to a869a55):
 
 ```sh
 scripts/qeynos2-journey build-server --repo /abs/bump-eqemu-rust \
-  --commit 4056f6edf4ee91492234f31ba76372f19c281d65 \
+  --commit a869a55018cf84916a5e2cbf6d22b441f9b4d58f \
   --patch tools/qeynos2-journey/mutants/no-respawn.patch
 ```
 
@@ -57,6 +58,13 @@ server unit test failed (`test_exit` 101). With client eb68b87:
 | control | routine | PASS | |
 
 Runs: mutant `20261130T041657Z-55aa30`; control in the pin table below.
+
+Again on the routine pin a869a55 (2026-11-30, Stack `a84a59b`): the mutant
+(`3d4149f0…`) FAILs at `respawn` (`055851Z-9f698b`), and the control
+(`07135a76…`) passes routine (`055506Z-6dd70e`) and kill-respawn
+(`055545Z-4c6344`). Servers before bump-eqemu-rust PR 22, 4056f6e included,
+now fail `stop` (they echo each accepted sample), so the record above is
+historical.
 
 ### Older client pins
 
@@ -97,11 +105,16 @@ Maps must match the pinned fixture hashes in `fixture.py` unless
 ### Servers
 
 The routine Rust server is bump-eqemu-rust
-`98fc209e1e8e07bddf2d1a5d575319aa097b132b` (binary
-`05e6144d393f956f24fe799d94dccabf679c0e9a07375ace52d5d4db2119f137` from
-`build-server`, matching the release build). It accepts movement across a
-box over Qeynos2's flat field and answers a rejected position with its own
-pose (`box-corrected`). The previous server
+`a869a55018cf84916a5e2cbf6d22b441f9b4d58f` (PR 24 on PR 23 on PR 22, binary
+`07135a76ed81ecafac7c4239359b7ef483497c8df005e2bd520b526c04cc5b34` from
+`build-server`). Like native, it sends no self echo for an accepted sample
+and no `OP_TargetCommand`, and it sends a respawn on `0x5089`. Its box
+reaches y 1339 (PR 21), but no goal goes past y 1244, so `box-corrected`
+models it. The previous server
+`98fc209e1e8e07bddf2d1a5d575319aa097b132b` (binary `05e6144d…`) accepts
+movement across a box over Qeynos2's flat field and answers a rejected
+position with its own pose (`box-corrected`); it echoes accepted samples and
+now fails `stop`. The historical
 `f44aee173cc9dde6c730018aac724f270507d17f` (binary `ca977b73…`) has the
 same box without corrections (`box`). The historical
 `b395aee6ac435a8c4e166b7add2557264125c4b1` (binary `c680d052…`) accepts
