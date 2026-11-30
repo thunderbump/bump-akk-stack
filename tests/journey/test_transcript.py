@@ -140,6 +140,164 @@ class NoiseTest(unittest.TestCase):
         self.assertEqual(entry["order_differences"][0]["change"], "replace")
         self.assertEqual(report["gameplay/zone/s2c/unreliable"]["counts"]["0x7dfc"], [1, 2])
 
+    def test_unreliable_bodies_are_diffed(self):
+        # central-8y0i: two runs with the same unreliable count but a different body byte (PR 60 review).
+        a = [{"layer": "mark", "t": 0.0, "milestone": "move"}, row("0x7dfc", "0011", 0.1, reliable=False)]
+        b = [{"layer": "mark", "t": 0.0, "milestone": "move"}, row("0x7dfc", "0022", 0.1, reliable=False)]
+        report = compare.noise(a, b)["gameplay/zone/s2c/unreliable"]
+        self.assertEqual(report["counts"]["0x7dfc"], [1, 1])
+        self.assertEqual(report["bodies"]["0x7dfc"]["differing_bytes"], [[1, 1]])
+
     def test_identical_runs_have_no_noise(self):
         a = [row("0x0001", "aabbcc", 0.1)]
         self.assertEqual(compare.table(compare.noise(a, a), {}).count("\n"), 2)
+
+
+class CompareTest(unittest.TestCase):
+    """central-yzof.2: native versus Rust under the central-yzof rules."""
+
+    native = [row("0x0001", "aabbcc", 0.1), row("0x0002", "0011", 0.2), row("0x0003", "ff", 0.3)]
+    native_b = [row("0x0001", "aaffcc", 0.1), row("0x0002", "0011", 0.2), row("0x0003", "ff", 0.3)]
+    rust = [row("0x0001", "aa00cc", 0.1), row("0x0002", "0099", 0.2), row("0x0004", "ee", 0.3)]
+    passed = {"status": "PASS", "variant": "routine"}
+    results = {"native": {**passed, "server_kind": "native"}, "native_b": {**passed, "server_kind": "native"},
+               "rust": {**passed, "server_kind": "rust"}}
+
+    def rows(self):
+        base = {"phases": ["entry"], "group": "zone/s2c/reliable", "reason": "test", "native_ref": None,
+                "way_back": "send it", "bead": None}
+        return [{**base, "opcode": "0x0002", "kind": "bytes", "bytes": [[1, 1]], "rule": "deliberate"},
+                {**base, "opcode": "0x0003", "kind": "missing", "rule": "deliberate"},
+                {**base, "opcode": "0x0004", "kind": "extra", "rule": "ignored"}]
+
+    def run_compare(self, rows, rust=None):
+        return compare.compare(self.native, rust or self.rust, self.native_b, compare.check_rows(rows),
+                               self.results)
+
+    def test_listed_differences_pass_and_noise_bytes_are_not_compared(self):
+        report = self.run_compare(self.rows())
+        self.assertTrue(report["passed"], report)
+        # Byte 1 of 0x0001 differs between the two native runs: noise, never a difference.
+        self.assertFalse([d for d in report["differences"] if d["opcode"] == "0x0001"])
+
+    def test_deleting_a_row_fails(self):
+        for i in range(3):
+            rows = self.rows()
+            del rows[i]
+            self.assertFalse(self.run_compare(rows)["passed"], i)
+
+    def test_an_injected_difference_fails(self):
+        rust = list(self.rust) + [row("0x0005", "01", 0.4)]
+        report = self.run_compare(self.rows(), rust)
+        self.assertEqual([d["opcode"] for d in report["differences"] if d["verdict"] == "UNLISTED"], ["0x0005"])
+        rust = [row("0x0001", "aa00cd", 0.1)] + self.rust[1:]  # a byte outside the noise floor
+        self.assertFalse(self.run_compare(self.rows(), rust)["passed"])
+
+    def test_bytes_match_row_by_row(self):
+        # The Rust owner's request: one packet with a deliberate part and an ignored part (char-select).
+        native = [row("0x00d2", "0000000000", 0.1)]
+        rust = [row("0x00d2", "0100000102", 0.1)]
+        base = {"phases": ["entry"], "group": "zone/s2c/reliable", "opcode": "0x00d2", "kind": "bytes",
+                "reason": "test", "way_back": "port it"}
+        rows = [{**base, "bytes": [[0, 0]], "rule": "deliberate"}, {**base, "bytes": [[3, 4]], "rule": "ignored"}]
+        report = compare.compare(native, rust, native, rows, self.results)
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(sorted(d["verdict"] for d in report["differences"]), ["deliberate", "ignored"])
+        self.assertFalse(compare.compare(native, rust, native, rows[:1], self.results)["passed"])  # 3-4 unlisted
+        overlap = rows + [{**base, "bytes": [[4, 4]], "rule": "ignored"}]
+        report = compare.compare(native, rust, native, overlap, self.results)
+        self.assertIn("AMBIGUOUS", [d["verdict"] for d in report["differences"]])
+        self.assertFalse(report["passed"])
+
+    def test_range_rule_checks_the_rust_value(self):
+        rust = self.rust + [row("0x0002", "0099", 0.25)]  # Rust sends 0x0002 twice, native once
+        rows = self.rows() + [{"phases": ["entry"], "group": "zone/s2c/reliable", "opcode": "0x0002",
+                               "kind": "count", "rule": "range", "range": [1, 2], "reason": "test"}]
+        self.assertTrue(self.run_compare(rows, rust)["passed"])
+        rows[-1]["range"] = [1, 1]
+        self.assertFalse(self.run_compare(rows, rust)["passed"])
+
+    def test_bad_rows_and_failed_outcome(self):
+        bad = self.rows()
+        del bad[0]["way_back"]
+        with self.assertRaises(ValueError):
+            compare.check_rows(bad)
+        failed = {**self.results, "rust": {"status": "FAIL", "variant": "routine", "server_kind": "rust",
+                                           "first_failed_milestone": "stop"}}
+        self.assertFalse(compare.compare(self.native, self.rust, self.native_b, self.rows(), failed)["passed"])
+        # The noise floor must be a second native run of the same journey (review of PR 62).
+        for wrong in ({"server_kind": "rust"}, {"variant": "kill-respawn"}):
+            results = {**self.results, "native_b": {**self.results["native_b"], **wrong}}
+            self.assertFalse(compare.compare(self.native, self.rust, self.native_b, self.rows(), results)["passed"])
+
+    def test_repeated_packets_keep_their_order(self):
+        native = [row("0x0001", "00", 0.1), row("0x0002", "00", 0.2), row("0x0001", "00", 0.3), row("0x0002", "00", 0.4)]
+        rust = [row("0x0001", "00", 0.1), row("0x0002", "00", 0.2), row("0x0002", "00", 0.3), row("0x0001", "00", 0.4)]
+        kinds = [d["kind"] for d in compare.differences(native, rust, native)]
+        self.assertEqual(kinds, ["order"])
+
+    def test_spawns_pair_by_name_and_ignore_ids(self):
+        def spawn(name, entity, filler):
+            body = name + b"\x00" + struct.pack("<I", entity) + bytes([filler]) * 270
+            return row("0x5089", body.hex(), 0.1)
+        native = [spawn(b"rat001", 3, 1), spawn(b"rat000", 2, 0)]
+        rust = [spawn(b"rat000", 9, 0), spawn(b"rat001", 8, 1)]  # other order, other IDs
+        self.assertEqual(compare.differences(native, rust, native), [])
+        rust[0] = spawn(b"rat000", 9, 5)
+        self.assertEqual([d["kind"] for d in compare.differences(native, rust, native)], ["bytes"])
+        # A renamed spawn is a difference of its own, not a silent skip (review of PR 62).
+        client = [row("0x5089", (b"\x00" * 4 + b"Clientab").hex(), 0.1, direction="c2s")]
+        changed = [row("0x5089", (b"\x00" * 4 + b"Clientac").hex(), 0.1, direction="c2s")]
+        self.assertEqual([d["kind"] for d in compare.differences(client, changed, client)], ["bytes"])  # not masked
+        renamed = [spawn(b"rat000", 9, 0), spawn(b"rot001", 8, 1)]
+        found = {(d["kind"], d.get("spawn")) for d in compare.differences(native, renamed, native)}
+        self.assertEqual(found, {("missing", "rat"), ("extra", "rot")})  # names without the 3-digit suffix
+
+    def test_spawn_rows_select_by_spawn(self):
+        # The Rust owner's request after PR 27 review: a byte listed for the rats must not cover the player.
+        def spawn(name, filler):
+            body = name + b"\x00" + struct.pack("<I", 1) + bytes([filler]) * 270
+            return row("0x5089", body.hex(), 0.1)
+        native = [spawn(b"Clientab", 0), spawn(b"a_large_rat000", 0)]
+        rust = [spawn(b"Clientab", 0), spawn(b"a_large_rat000", 7)]
+        diffs = compare.differences(native, rust, native)
+        self.assertEqual([(d["kind"], d.get("spawn")) for d in diffs], [("bytes", "a_large_rat")])
+        rat_row = {"phases": ["entry"], "group": "zone/s2c/reliable", "opcode": "0x5089", "kind": "bytes",
+                   "spawn": "a_large_rat", "bytes": [[0, 400]], "rule": "ignored", "reason": "test"}
+        self.assertIsNotNone(compare.covering(diffs[0], [rat_row]))
+        rust[0] = spawn(b"Clientab", 9)  # the player's packet changes at the same offsets
+        player = [d for d in compare.differences(native, rust, native) if d.get("spawn") == "Clientab"]
+        self.assertIsNone(compare.covering(player[0], [rat_row]))
+        generic = {k: v for k, v in rat_row.items() if k != "spawn"}  # no selector: every packet of the opcode
+        self.assertIsNotNone(compare.covering(player[0], [generic]))
+
+    def test_native_count_range(self):
+        native = [row("0x0001", "00", 0.1)]
+        native_b = [row("0x0001", "00", 0.1), row("0x0001", "00", 0.2)]
+        self.assertEqual(compare.differences(native, native_b, native_b), [])  # within native's 1-2
+        three = native_b + [row("0x0001", "00", 0.3)]
+        self.assertEqual([d["kind"] for d in compare.differences(native, three, native_b)], ["count"])
+
+    def test_heading_is_circular(self):
+        # Sol, PR 62 round 3: 4095 and 0 are one tick apart, and a one-tick native spread is not 4095.
+        def self_spawn(heading):
+            body = bytearray(430)
+            body[:9] = b"Clientab\x00"
+            struct.pack_into("<I", body, 347 + 8, heading << 19)
+            return row("0x5089", bytes(body).hex(), 0.1)
+        native, rust = [self_spawn(4095)], [self_spawn(0)]
+        self.assertEqual(compare.gameplay(native, rust, native, self.results), [])
+        native_b, far = [self_spawn(0)], [self_spawn(1536)]
+        self.assertTrue(compare.gameplay(native, far, native_b, self.results))
+
+    def test_gameplay_positions_against_native(self):
+        def update(x, t):
+            return row("0x7dfc", struct.pack("<18xf4xff12x", x, 3.125, 1194.0).hex(), t, reliable=False,
+                       direction="c2s")
+        mark = {"layer": "mark", "t": 0.0, "milestone": "move"}
+        native = [mark, update(-931.25, 0.1)]
+        self.assertEqual(compare.gameplay(native, native, native, self.results), [])
+        far = [mark, update(10000.0, 0.1)]
+        self.assertTrue(compare.gameplay(native, far, native, self.results))
+        many = [mark] + [update(-931.25, 0.1 + i / 100) for i in range(5)]
+        self.assertTrue(compare.gameplay(native, many, native, self.results))

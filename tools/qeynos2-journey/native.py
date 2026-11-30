@@ -247,8 +247,23 @@ class NativeJourney(guest.Journey):
         self.login = self.native_child("login", ["loginserver"])
         self.start_world_and_zone("1")
         self.endpoints = ENDPOINTS
+        self.seed_character(ev)
         self.start_transcript(ENDPOINTS)
         ev["endpoints"] = ENDPOINTS._asdict()
+
+    def seed_character(self, ev) -> None:
+        """Create the character in a first session before capture starts, as the Rust fixture has it already.
+
+        The journey's own first session then enters an existing character, like on the Rust server, so the
+        comparison holds no ApproveName/CharacterCreate rows (agreed with the bump-eqemu-rust owner).
+        """
+        seed = self.start_client("client0-seed", self.endpoints)
+        state = self.await_ready(self.zone, seed)
+        ev["seed_ready_position"] = state["self"]["server_position"]
+        seed.exit = seed.stop(F.CHILD_STOP_TIMEOUT)
+        ev["seed_exit"] = seed.exit
+        require(seed.exit["group_absent"], "seed client processes remain")
+        del self.profile["login"]["character_create"]
 
     def m_entry(self, ev):
         self.client = self.start_client("client1", self.endpoints)
@@ -331,18 +346,22 @@ class NativeJourney(guest.Journey):
 
         # The fixture holds a second rat: the respawn is spawn 10863's, back at its spawn point, and its
         # spawn packet is the one whose entity (the u32 after the name, as in the self spawn) is that rat.
-        back = self.wait(lambda: F.fixture_rats(self.api.state()["nearby"]["entities"]), RESPAWN_WINDOW[1] + 5,
-                         "client roster has the fixture rat again", interval=POLL, watch=[self.zone, self.client])
-        rat = back[0]["id"]
-        ev["roster_rat"] = back[0]
-
+        # One wait for both: the roster can still list the dead rat until native deletes its corpse
+        # (run 062323Z-06b3b6: roster read 1 s before the delete).
         def entity(r):
             body = bytes.fromhex(r["body"])
             end = body.index(0)
             return int.from_bytes(body[end + 1:end + 5], "little")
 
-        rows = self.wait(lambda: [r for r in spawned() if entity(r) == rat], F.ROSTER_TIMEOUT,
-                         "the fixture rat's spawn packet", interval=POLL, watch=[self.zone, self.client])
+        def respawned():
+            ids = {e["id"]: e for e in F.fixture_rats(self.api.state()["nearby"]["entities"])}
+            found = [(r, ids[entity(r)]) for r in spawned() if entity(r) in ids]
+            return found or None
+
+        found = self.wait(respawned, RESPAWN_WINDOW[1] + 5, "the fixture rat's spawn packet and roster entry",
+                          interval=POLL, watch=[self.zone, self.client])
+        rows = [found[0][0]]
+        ev["roster_rat"] = found[0][1]
         delay = rows[0]["t"] - self.death["t"]
         ev["respawn"] = {"seq": rows[0]["seq"], "opcode": rows[0]["opcode"], "seconds_after_death": round(delay, 3)}
         low, high = RESPAWN_WINDOW

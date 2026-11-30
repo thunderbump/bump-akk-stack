@@ -613,6 +613,70 @@ In each phase, reliable and unreliable packets are aligned in order (apart),
 and the report lists order and count changes, length changes and the body
 bytes that differ.
 
+## Native comparison
+
+```sh
+scripts/qeynos2-journey compare NATIVE_RUN RUST_RUN --native-b NATIVE_RUN_2 \
+  --differences /abs/bump-eqemu-rust/native-differences.json \
+  [--opcodes BUNDLE/opcodes/patch_RoF2.conf] [--output report.json] [--emit unlisted.json]
+```
+
+`compare` applies the central-yzof rules to two runs of the same journey,
+one native and one Rust (`compare.py`). `NATIVE_RUN_2` sets the noise floor:
+all three runs must PASS the same journey, and the first and third must be
+native runs. Then, by phase (`entry`, `gameplay` and `relog`, as in
+`noise`):
+
+* Reliable rows in `entry` and `relog` are exact. An opcode native sends and
+  Rust does not is `missing`, the reverse is `extra`. `count`, `length` and
+  `bytes` compare the k-th copy of each opcode. Spawns (`0x5089`, `0x6097`)
+  are paired by name instead, and their spawn ID is skipped (ignored), as
+  are the self spawn's position words (compared by range below). Only
+  server-to-client spawns count; the client's own `0x5089` is an ordinary
+  packet. A spawn
+  name only one server sends is `missing` or `extra`, with the name in the
+  difference's `spawn` field. Order covers every copy both servers
+  send (the first k of an opcode both send k times), and an order difference
+  cannot be listed. A body byte that differs between the two native runs is
+  never compared.
+* A count that differs between the two native runs is a range: Rust must
+  fall inside it (`missing` if Rust sends none).
+* Unreliable rows, and all of `gameplay`, are compared for `missing` and
+  `extra` only.
+* Ranges, which fail the run and cannot be listed: the self spawn's position
+  at entry and at relog (the saved position) and the client's last
+  position, each within 1 unit per axis of native, and the self spawn's
+  heading within 64 of 4096; the number of client
+  position updates within half to twice the native range; and, for
+  kill-and-respawn, the respawn delay within 3 s of native (native times it
+  from `OP_Death`, the Rust journey from the delete). Each tolerance
+  is widened by the two native runs' own spread.
+
+Every remaining difference must match a row of the Rust repository's
+`native-differences.json`, a JSON array agreed with its owner:
+
+```json
+{"phases": ["entry", "relog"], "group": "zone/s2c/reliable", "opcode": "0x6506",
+ "kind": "missing|extra|count|length|bytes", "bytes": [[0, 3]],
+ "rule": "deliberate|range|ignored", "range": [1, 2], "reason": "one line",
+ "native_ref": "file:line or null", "way_back": "one line or null", "bead": "central-xxxx or null"}
+```
+
+Spawn differences are reported per spawn, under its name without native's
+MakeNameUnique suffix (`Clientab`, `a_large_rat`), in the difference's
+`spawn` field. A row with an optional `"spawn"` key covers only that spawn;
+a row without it covers every packet of the opcode. `bytes` are matched byte
+by byte: each differing byte must be covered by exactly one matching row, so
+one packet can hold a `deliberate` and an `ignored` part. A byte no row
+covers is unlisted, and a byte two rows cover is `AMBIGUOUS`; both fail. A `range` row bounds the Rust
+count or length. A `deliberate` row needs `way_back`. Anything unlisted
+fails (exit 1), and so does a failed outcome. A malformed file exits 2.
+Unused rows are reported but do not fail. `--emit` writes the unlisted
+differences as rows to fill in.
+
+The native guest seeds the character in a first session before capture
+starts, so both servers' transcripts begin with an existing character.
+
 ## Environment
 
 Each command starts its own `dockerd-rootless.sh` as a transient user systemd
