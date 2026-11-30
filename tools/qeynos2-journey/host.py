@@ -891,7 +891,7 @@ def parser() -> argparse.ArgumentParser:
                           "unpinned candidate; pinned contract clients always require it")
     run.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto",
                      help="in kill-respawn, require the re-arm's receipt to be confirmed by an attributed swing "
-                          "(bump-eqoxide a297c1a+) even for an unpinned candidate; pinned such clients always do")
+                          "(bump-eqoxide a297c1a+): a client check, on request only; it reads the client's packet trace")
     run.add_argument("--server-area", choices=sorted(F.SERVER_AREAS),
                      help="the server's accepted movement area for the motion variant (default: from "
                           "--server-revision in fixture.SERVER_REVISIONS)")

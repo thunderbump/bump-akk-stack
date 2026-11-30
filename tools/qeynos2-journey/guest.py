@@ -629,6 +629,8 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         self.client_trace = None
         if self.evidence_mode == "client-api":
             self.client_trace = self.wire_source = W.ApiSource(self.api, F.CHARACTER)
+        elif self.variant not in ("routine", "kill-respawn"):  # motion's drain check reads it (on request only)
+            self.client_trace = W.ApiSource(self.api, F.CHARACTER)
 
     def auto_attack_rows(self, start: float, end: float, *, trace: bool = True) -> dict:
         """Client OP_AutoAttack packets between two host-monotonic moments, per source.
@@ -922,7 +924,8 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         ev["kill_seconds_after_rearm"] = round(time.monotonic() - attack_at, 3)
         ev["attack_renewals"] = len(renewals)
         ev["attack_renewals_refused"] = [r for r in renewals if not r["accepted_by_client"]]
-        ev["kill_renewal_receipts"] = [{"id": r["id"], "final": r.get("final_receipt")} for r in renewals]
+        ev["kill_renewal_receipts"] = [{"id": r["id"], "final": r.get("final_receipt"),
+                                        "renewal_problem": r.get("renewal_problem")} for r in renewals]
         watch_rearm(force=True)
         ev["rearm_receipt_states"] = self.rearm_states
         ev["rearm_receipt_read_errors"] = self.rearm_read_errors[:20]
@@ -997,8 +1000,8 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         ev["receipt_read_errors_during_kill"] = self.rearm_read_errors[:20]
         if not required:  # client qualification, on request only: no client receipt or trace read
             return "not_applicable"
-        if self.client_trace is None:  # the receipt names client-trace rows; read them for this check only
-            self.client_trace = W.ApiSource(self.api, F.CHARACTER)
+        # The receipt names client-trace rows: read them for this check only, never for later milestones.
+        self.receipt_trace = self.client_trace or W.ApiSource(self.api, F.CHARACTER)
         try:
             context = self.attack_receipt_record(ev)
         except (OSError, ValueError, obs.ObserverError) as error:
@@ -1017,9 +1020,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         ev["receipt"] = receipt
         evidence = receipt.get("evidence") if isinstance(receipt.get("evidence"), dict) else {}
         packets = evidence.get("packets") if isinstance(evidence.get("packets"), list) else []
-        self.client_trace.refresh()
-        outbound = self.client_trace.outbound("OP_AUTO_ATTACK")
-        rows = outbound + [r for r in self.client_trace.raw if r.get("opcode_name") != "OP_AUTO_ATTACK"]
+        self.receipt_trace.refresh()
+        outbound = self.receipt_trace.outbound("OP_AUTO_ATTACK")
+        rows = outbound + [r for r in self.receipt_trace.raw if r.get("opcode_name") != "OP_AUTO_ATTACK"]
         on_rows = [r for r in outbound if r.get("command_id") == F.REARM_COMMAND and r.get("first_byte") == 1]
         on = on_rows[0] if len(on_rows) == 1 else None
 
@@ -1030,7 +1033,7 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                     and f.get("spell") == F.NO_SPELL and type(f.get("damage")) is int and f["damage"] >= 0)
 
         # Client clock. `at_ms` is the arrival the client's own ACK-to-swing uses.
-        swings = [r for r in self.client_trace.raw if on is not None and r.get("n", -1) > on["n"] and self_swing(r)]
+        swings = [r for r in self.receipt_trace.raw if on is not None and r.get("n", -1) > on["n"] and self_swing(r)]
         ev["self_swings_after_on"] = [
             {"n": r["n"], "wire_seq": r.get("wire_seq"), "at_ms": r.get("at_ms"),
              "after_on_sent_ms": r["at_ms"] - on["at_ms"] if isinstance(r.get("at_ms"), int) else None,
@@ -1390,6 +1393,11 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
                 time.sleep(F.OBSERVER_SETTLE)  # let the capture thread drain what was queued at exit
                 require(self.wire_source.error is None, f"observer error during camp: {self.wire_source.error}")
                 sources["observer"] = self.auto_attack_rows(camp_at, time.monotonic(), trace=False)["observer"]
+                # Without the client trace's command attribution, time bounds it: the camp's attack-off comes
+                # promptly, while the lease renewed just before the camp cannot expire for KILL_LEASE_MS.
+                late = [r for r in sources["observer"] if r["on"] == 0 and r["t"] - camp_at > F.CAMP_ATTACK_OFF_S]
+                require(not late, f"camp attack-off {round(late[0]['t'] - camp_at, 3)} s after the camp command: "
+                                  f"not the camp's (a lease expiry?)")
             ev["auto_attack_during_camp"] = sources
             checks.camp_attack_off(sources, command_id="journey-camp-1")
         if self.variant == "motion" and self.evidence_mode == "observer" and F.SERVER_AREAS.get(
