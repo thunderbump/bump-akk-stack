@@ -532,26 +532,30 @@ to start without the quest plugins (`zone/main.cpp`
 `/opt/eqemu-perl`, so the bundle also takes that directory from the
 binaries' runtime image, the only use of the system Docker daemon. It writes
 `manifest.json` with every file's hash. `run --native` copies the bundle and
-refuses it unless every file matches the manifest. It mounts the bundle's
-Perl at `/opt/eqemu-perl` and records `identity.native`, including
-`release_pin_matches` against `fixture.NATIVE_RELEASES`. bf50825 is
+refuses it unless every file matches the manifest and the four binaries
+match the release pinned in `fixture.NATIVE_RELEASES`. It mounts the
+bundle's Perl at `/opt/eqemu-perl` and records `identity.native`. A run
+whose transcript is incomplete (capture budget, decode or save error) fails
+its `guest_verdict`. bf50825 is
 bump-EQEmu master as released for the login service. Its four binaries match
 that release's manifest. The dump is the eqemu-upstream production export at
 schema 9328/9055/0, which matches bf50825's `common/version.h`. It holds
 player data, so it stays private: the guest imports it into a fresh MariaDB
 under `output/native/db` and deletes that directory when the run ends. The
+host then deletes the run's copy of the bundle (`inputs/native`). The
 public PEQ seed used on 2026-11-24 is no longer on disk.
 
 `native.py` starts MariaDB, imports the dump, then runs loginserver, world
 and a static Qeynos2 zone on ports 5999, 9000 and 7001. The client creates a
-human monk on its first login. Content-only fixture rules, each mirroring
-the Rust fixture:
+human monk on its first login. Content-only fixture rules:
 
 * Qeynos2 keeps only spawns 10863 (the journey's rat) and 10865.
 * A human monk created for zone 2 starts at the Rust seed pose (`start_zones`).
-* The rat (NPC type 2011) has ability 24, immune to aggro. Native NPCs fight
-  back: in run `20261130T044525Z-c96b1a` the rat killed the monk during the
-  camp. The Rust server's NPCs never attack.
+* The rat (NPC type 2011) has `mindmg` and `maxdmg` 1. On the wire it hits for
+  0-2 (runs `050236Z-3e1af3`, `050410Z-3ecff5`). Native NPCs fight back. In run `20261130T044525Z-c96b1a` the rat hit for 7 and killed
+  the level 1 monk during the camp. The rat still swings, so its combat stays
+  in the transcript. The Rust server's NPCs never attack, and that is a
+  difference for the comparison.
 * kill-respawn sets spawn 10863's respawn time to 10 s with no variance.
 
 Native has no typed trace, so its milestones check outcomes only
@@ -582,10 +586,11 @@ session row (ACK, keepalive and so on), or a mark where a milestone started.
 Login bodies and the first client world packet are redacted to their length.
 
 `scripts/qeynos2-journey noise RUN_A RUN_B [--opcodes FILE] [--output JSON]`
-prints what differs between two transcripts. The `entry` phase is everything
-before the `move` mark. In it, reliable packets are aligned in order, and the
-report lists order changes and the body bytes that differ. Everything else is
-compared by count per opcode.
+prints what differs between two transcripts, in three phases: `entry`
+(before the `move` mark), `gameplay`, and `relog` (from the `relog` mark).
+In each phase, reliable packets are aligned in order, and the report lists
+order changes, length changes and the body bytes that differ. Unreliable
+packets are compared by count per opcode.
 
 ## Environment
 

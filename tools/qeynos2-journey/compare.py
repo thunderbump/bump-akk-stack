@@ -4,14 +4,16 @@
 journey on the same server: the noise floor (central-92xq). Each run's
 application rows are split into phases by the journey's milestone marks:
 ``entry`` is everything before the ``move`` mark (login, world and zone
-entry), ``gameplay`` the rest. Within a phase, rows are grouped by stream,
-direction and reliability.
+entry), ``relog`` everything from the ``relog`` mark (the second world and
+zone entry), and ``gameplay`` what lies between. Within a phase, rows are
+grouped by stream, direction and reliability.
 
-* Reliable rows in ``entry`` are aligned in order. The report lists order
-  differences and, for each aligned opcode, its count, lengths and the byte
-  ranges of the body that differ in any aligned pair.
-* Everything else (unreliable rows, and all of ``gameplay``) is compared by
-  count per opcode only, since timing decides how many there are.
+* Reliable rows are aligned in order in every phase. The report lists order
+  differences and, for each aligned opcode, its count, the pairs whose
+  lengths differ and the byte ranges of the body that differ in any aligned
+  pair of equal length.
+* Unreliable rows are compared by count per opcode only, since timing
+  decides how many there are.
 
 Session rows (ACK, keepalive, stats) are ignored, as are sequence numbers and
 times. Redacted bodies compare by length only, and bodies of different
@@ -46,11 +48,15 @@ def opcode_names(path: Path | None) -> dict[str, str]:
     return names
 
 
+PHASES = ("entry", "gameplay", "relog")
+PHASE_STARTS = {"move": "gameplay", "relog": "relog"}
+
+
 def phases(rows: list[dict]) -> dict[str, list[dict]]:
-    out, phase = {"entry": [], "gameplay": []}, "entry"
+    out, phase = {p: [] for p in PHASES}, "entry"
     for row in rows:
-        if row["layer"] == "mark" and row["milestone"] == "move":
-            phase = "gameplay"
+        if row["layer"] == "mark" and row["milestone"] in PHASE_STARTS:
+            phase = PHASE_STARTS[row["milestone"]]
         if row["layer"] == "app":
             out[phase].append(row)
     return out
@@ -108,7 +114,7 @@ def body_differences(pairs) -> dict[str, dict]:
 def noise(rows_a: list[dict], rows_b: list[dict]) -> dict:
     report = {}
     pa, pb = phases(rows_a), phases(rows_b)
-    for phase in ("entry", "gameplay"):
+    for phase in PHASES:
         ga, gb = groups(pa[phase]), groups(pb[phase])
         for key in sorted(set(ga) | set(gb)):
             a, b = ga.get(key, []), gb.get(key, [])
@@ -116,7 +122,7 @@ def noise(rows_a: list[dict], rows_b: list[dict]) -> dict:
             counts_a = collections.Counter(r["opcode"] for r in a)
             counts_b = collections.Counter(r["opcode"] for r in b)
             item = {"counts": {op: [counts_a[op], counts_b[op]] for op in sorted(set(counts_a) | set(counts_b))}}
-            if phase == "entry" and key[2] == "reliable":
+            if key[2] == "reliable":
                 pairs, order = aligned(a, b)
                 item["order_differences"] = order
                 item["bodies"] = body_differences(pairs)

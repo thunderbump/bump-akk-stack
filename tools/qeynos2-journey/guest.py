@@ -376,6 +376,9 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
             if self.result.get("ctl_leak"):
                 verdict.append("credential leak in the final scan after cleanup")
             verdict += (self.result.get("parked_waits") or {}).get("problems") or []
+            transcript = self.result.get("transcript") or {}
+            if self.result.get("transcript_error") or transcript.get("error"):
+                verdict.append(f"transcript incomplete: {self.result.get('transcript_error') or transcript['error']}")
             self.result["verdict_failures"] = verdict
             self.result["status"] = (
                 "PASS" if all(F.passing(m, self.evidence_mode, self.attack_confirmation)

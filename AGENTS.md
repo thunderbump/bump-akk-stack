@@ -116,7 +116,7 @@ comparison. Run artifacts stay under `~/.local/state/eqemu-rust-journey/`.
 Reviewed, pinned, non-candidate native EQEmu binaries may run in the
 journey's rootless container (Brian's option B, central-92xq):
 `scripts/qeynos2-journey prepare-native` assembles a bundle and
-`run --native BUNDLE` runs it. A bundle is the pin only when its binaries match
-`fixture.NATIVE_RELEASES`; `result.json` records `release_pin_matches`.
+`run --native BUNDLE` runs it, refusing a bundle whose binaries do not match
+`fixture.NATIVE_RELEASES`.
 Candidate native execution stays in the disposable worker
 (`scripts/validate-worker-candidate`), never in the journey container.

@@ -31,7 +31,7 @@ Rows (``transcript.jsonl``, one JSON object per line, in capture order):
 * ``{"layer": "session", "t", "stream", "dir", "kind", "len"}``;
 * ``{"layer": "app", "t", "stream", "dir", "reliable", "seq", "opcode",
   "len", "body"}``, where ``body`` is hex, or null with ``"redacted": true``
-  for login-stream packets and the world stream's first client packet
+  for login-stream packets and each world session's first client packet
   (credentials and session keys);
 * ``{"layer": "undecoded", "t", "stream", "dir", "len", "reason"}``.
 
@@ -40,7 +40,6 @@ Rows (``transcript.jsonl``, one JSON object per line, in capture order):
 """
 from __future__ import annotations
 
-import json
 import socket
 import threading
 import time
@@ -160,7 +159,12 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
                              **({"zero_prefix": True} if zero else {})})
             return
         op = data[1]
-        if op == 0x03:
+        if op == 0x19:  # an application combined packet sent outside a reliable one
+            for opcode, body, zero in _app(data):
+                rows.append({**base, "layer": "app", "t": t, "reliable": False, "seq": None,
+                             "opcode": f"0x{opcode:04x}", "len": len(body), "body": body.hex(),
+                             **({"zero_prefix": True} if zero else {})})
+        elif op == 0x03:
             at = 2
             while at < len(data):
                 size = data[at]
@@ -185,7 +189,7 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
         base = {"stream": stream, "dir": direction}
         key = (client, server)
         if payload[:2] == b"\x00\x01":
-            sessions[key] = _Session()
+            sessions.setdefault(key, _Session())  # a retried request keeps what the session already carried
             rows.append({**base, "layer": "session", "t": t, "kind": "session_request", "len": len(payload)})
             continue
         session = sessions.setdefault(key, _Session())
@@ -223,24 +227,19 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
                         continue
                     seq, data, pending = pending[0], bytes(pending[2]), None
                 for opcode, body, zero in _app(data):
-                    row = {"stream": stream, "dir": direction, "layer": "app", "t": t, "reliable": True,
+                    row = {"_session": key, "stream": stream, "dir": direction, "layer": "app", "t": t, "reliable": True,
                            "seq": seq, "opcode": f"0x{opcode:04x}", "len": len(body), "body": body.hex(),
                            **({"zero_prefix": True} if zero else {})}
                     rows.append(row)
     rows.sort(key=lambda r: (r["t"], r.get("seq") if r.get("seq") is not None else -1))
     for row in rows:
-        row.pop("_session", None)
+        session = row.pop("_session", None)
         if row["layer"] != "app":
             continue
-        world_first = row["stream"] == "world" and row["dir"] == "c2s" and "world" not in first_world_client
+        world_first = row["stream"] == "world" and row["dir"] == "c2s" and session not in first_world_client
         if world_first:
-            first_world_client.add("world")
+            first_world_client.add(session)
         if row["stream"] == "login" or world_first:
             row["body"], row["redacted"] = None, True
     return rows
 
-
-def write(path, rows: list[dict]) -> None:
-    with open(path, "w") as handle:
-        for row in rows:
-            handle.write(json.dumps(row, separators=(",", ":")) + "\n")

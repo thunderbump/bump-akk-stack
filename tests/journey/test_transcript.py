@@ -87,6 +87,16 @@ class TranscriptTest(unittest.TestCase):
         row = [r for r in transcript.decode(rows, PORTS) if r["layer"] == "app"][0]
         self.assertEqual((row["body"], row["redacted"], row["len"], row["opcode"]), (None, True, 12, "0x0002"))
 
+    def test_each_world_sessions_first_client_packet_is_redacted(self):
+        world = 9000
+        rows = []
+        for i, client in enumerate((40001, 40002)):  # first entry and relog
+            rows += [(i, client, world, b"\x00\x01" + bytes(12)), (i + .01, world, client, response(0)),
+                     (i + .1, client, world, reliable(0, app(0x7a09, b"session-key"))),
+                     (i + .2, client, world, reliable(1, app(0x7a0a, b"plain")))]
+        app_rows = [r for r in transcript.decode(rows, {world: "world"}) if r["layer"] == "app"]
+        self.assertEqual([r.get("redacted", False) for r in app_rows], [True, False, True, False])
+
 
 if __name__ == "__main__":
     unittest.main()

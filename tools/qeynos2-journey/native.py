@@ -9,8 +9,8 @@ loopback. The client creates the fixture character on first login.
 Content-only fixture changes, mirroring the Rust fixture: Qeynos2 keeps only
 spawns 10863 (the journey's rat) and 10865, a human monk created for zone 2 starts at the Rust
 seed pose, and the kill-respawn variant sets that spawn's respawn time to
-10 s with no variance (the Rust ``qeynos2-hunting-fast`` mode). The rat is immune
-to aggro, so it never fights back (native NPCs do; the Rust server's never do).
+10 s with no variance (the Rust ``qeynos2-hunting-fast`` mode). The rat still fights
+back, as native NPCs do, but with min/max damage 1, so the monk survives the journey.
 
 Native has no typed trace, so milestones check outcomes only: the client's
 state and the application-layer transcript (``transcript.py``), which is the
@@ -67,12 +67,11 @@ def content_sql(variant: str) -> str:
         "start_zone,bind_x,bind_y,bind_z) VALUES ({0},{1},{2},{3},{4},{4},0,{5},{6},{7},{4},{0},{1},{2})".format(
             *F.SEED_XYZ, F.SEED_HEADING, F.ZONE_ID, CREATE["class"], CREATE["deity"], CREATE["race"]),
     ]
-    # Native NPCs fight back, and the rat kills a level 1 monk within about 21 s of the routine hit
-    # (2026-11-30 run 044525Z-c96b1a: seven 7-damage hits, then OP_Death for the player during camp).
-    # The Rust server's NPCs never attack. Ability 24 (AggroImmunity) keeps the rat off any hate list
-    # (bump-EQEmu bf50825 zone/attack.cpp:3136), so it never swings. This is a fixture rule.
-    sql.append(f"UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
-               f"'24,1', CONCAT(special_abilities, '^24,1')) WHERE id={F.RAT_NPC_TYPE}")
+    # Native NPCs fight back: the rat (7 per hit) killed a level 1 monk about 21 s after the routine hit
+    # (run 044525Z-c96b1a), during the camp. The Rust server's NPCs never attack; that is a difference
+    # for the comparison, not something to hide. A rat with min/max damage 1 (0-2 a hit on the wire) keeps native combat (hate list, swings,
+    # experience and loot) while the monk survives the journey. This is a fixture rule.
+    sql.append(f"UPDATE npc_types SET mindmg=1, maxdmg=1 WHERE id={F.RAT_NPC_TYPE}")
     if variant == "kill-respawn":
         sql.append(f"UPDATE spawn2 SET respawntime=10, variance=0 WHERE id={F.RAT_SPAWN_ID}")
     return ";\n".join(sql) + ";\n"
@@ -327,6 +326,10 @@ class NativeJourney(guest.Journey):
 
         rows = self.wait(spawned, RESPAWN_WINDOW[1] + 5, "rat OP_NewSpawn after death", interval=POLL,
                          watch=[self.zone, self.client])
+        # The fixture holds a second rat: the respawn must be spawn 10863's, back at its spawn point.
+        back = self.wait(lambda: F.fixture_rats(self.api.state()["nearby"]["entities"]), F.ROSTER_TIMEOUT,
+                         "client roster has the fixture rat again", interval=POLL, watch=[self.zone, self.client])
+        ev["roster_rat"] = back[0]
         delay = rows[0]["t"] - self.death["t"]
         ev["respawn"] = {"seq": rows[0]["seq"], "opcode": rows[0]["opcode"], "seconds_after_death": round(delay, 3)}
         low, high = RESPAWN_WINDOW

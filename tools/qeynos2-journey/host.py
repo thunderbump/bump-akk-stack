@@ -379,9 +379,12 @@ def stage_native(bundle: Path, target: Path) -> dict:
         raise UsageError(f"native bundle differs from its manifest: {changed[:5]}")
     pinned = F.NATIVE_RELEASES.get(manifest["source"]["commit"])
     binaries = {name: files[f"bin/{name}"] for name in NATIVE_BINARIES}
+    if pinned != binaries:
+        raise UsageError(f"native bundle binaries are not the pinned release for {manifest['source']['commit'][:12]} "
+                         "(fixture.NATIVE_RELEASES)")
     return {"bundle": str(bundle), "manifest_sha256": sha256(manifest_path), "source": manifest["source"],
             "binaries": binaries, "perl_image": manifest.get("perl_image"), "db_sha256": files["db.sql.gz"],
-            "release_pin_matches": None if pinned is None else pinned == binaries}
+            "release_pin_matches": True}
 
 
 def fixture_identity() -> dict:
@@ -636,7 +639,8 @@ def command_run(args) -> int:
         if guest:
             result["guest"] = {k: guest.get(k) for k in ("started_utc", "finished_utc", "processes",
                                                          "guest_processes_reaped", "log_redactions",
-                                                         "trace_contract_violations", "command_receipts")}
+                                                         "trace_contract_violations", "command_receipts",
+                                                         "transcript", "transcript_error")}
         cleanup_ok = None
         if pre.get("inputs", {}).get("status") == "pass":
             cleanup_ok = "error" not in cleanup and all(
@@ -686,6 +690,10 @@ def command_run(args) -> int:
         result["exit_code"] = exit_code
         result["finished_utc"] = utc()
         result["seconds"] = round(time.monotonic() - started, 3)
+        if run_dir and (run_dir / "inputs/native").exists():
+            # The bundle copy holds the private dump; the bundle itself remains the source.
+            shutil.rmtree(run_dir / "inputs/native", ignore_errors=True)
+            result.setdefault("artifacts", {})["native_inputs_removed"] = not (run_dir / "inputs/native").exists()
         if run_dir and run_dir.exists():
             logs = run_dir / "output" / "logs"
             artifacts = result.setdefault("artifacts", {})
