@@ -39,15 +39,19 @@ def ordered_movement(lines, attempt: str, start_xyz) -> tuple[list, object]:
     moves = [l for l in lines if l.outcome in ("moved", "stopped")]
     require(moves, "no server moved/stopped samples")
     require(all(l.attempt == attempt for l in moves), "moved/stopped on another attempt")
+    previous_sequence = None
     if (len(moves) > 2 and [l.outcome for l in moves[:2]] == ["moved", "stopped"]
             and moves[0].fields["sequence"] == moves[1].fields["sequence"]
             and moves[0].xyz() == moves[1].xyz() and moves[0].xyz()[:2] == [float(v) for v in start_xyz[:2]]):
-        start_xyz, moves = moves[1].xyz(), moves[2:]  # the still first sample's settle, before the move
+        # The still first sample's settle, before the move: the move's samples continue from it.
+        require(all(math.isfinite(v) for v in moves[0].xyz()), "non-finite server pose")
+        previous_sequence = int(moves[0].fields["sequence"])
+        require(0 <= previous_sequence <= 0xFFFF, "sequence outside u16")
+        start_xyz, moves = moves[1].xyz(), moves[2:]
     require(len(moves) >= 2, "no server moved sample before stop")
     require(all(l.outcome == "moved" for l in moves[:-1]), "a sample followed the stop")
     require(moves[-1].outcome == "stopped", "server has not reported stopped")
     last = [float(v) for v in start_xyz]
-    previous_sequence = None
     for line in moves:
         xyz = line.xyz()
         require(all(math.isfinite(v) for v in xyz), "non-finite server pose")

@@ -187,6 +187,8 @@ class Movement(unittest.TestCase):
         self.bad(("moved", 0, -926, 1194, 3.0), ("stopped", 0, -926, 1194, 3.0),  # not at the seed's X/Y
                  ("moved", 1, -931.875, 1194, 3.125), ("stopped", 1, -931.875, 1194, 3.125))
         self.bad(("moved", 0, -925, 1194, 3.0), ("stopped", 0, -925, 1194, 3.0))  # no move after it
+        self.bad(("moved", 0, -925, 1194, 3.0), ("stopped", 0, -925, 1194, 3.0),  # the move reuses its sequence
+                 ("moved", 0, -931.875, 1194, 3.125), ("stopped", 0, -931.875, 1194, 3.125))
 
     def bad(self, *rows, attempt="1"):
         with self.assertRaises(checks.CheckFailed):
