@@ -558,6 +558,9 @@ human monk on its first login. Content-only fixture rules:
   the level 1 monk during the camp. The rat still swings, so its combat stays
   in the transcript. The Rust server's NPCs never attack, and that is a
   difference for the comparison.
+* The rat cannot flee (ability 21). Native NPCs flee when hurt. In run
+  `051727Z-e4c0c6` the rat fled at 9% and the client could not reach it. The
+  Rust rat never flees, and that is a difference for the comparison.
 * kill-respawn sets spawn 10863's respawn time to 10 s with no variance.
 
 Native has no typed trace, so its milestones check outcomes only

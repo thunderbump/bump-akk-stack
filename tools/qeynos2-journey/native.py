@@ -72,6 +72,11 @@ def content_sql(variant: str) -> str:
     # for the comparison, not something to hide. A rat with min/max damage 1 (0-2 a hit on the wire) keeps native combat (hate list, swings,
     # experience and loot) while the monk survives the journey. This is a fixture rule.
     sql.append(f"UPDATE npc_types SET mindmg=1, maxdmg=1 WHERE id={F.RAT_NPC_TYPE}")
+    # Native NPCs also flee when hurt: at 9% the rat ran out of reach and the client got 37
+    # TARGET_TOO_FAR messages (string 124) in 120 s (run 051727Z-e4c0c6). The Rust rat never flees, and
+    # this client cannot chase. Ability 21 (FleeingImmunity, zone/fearpath.cpp:78) keeps it in reach.
+    sql.append(f"UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
+               f"'21,1', CONCAT(special_abilities, '^21,1')) WHERE id={F.RAT_NPC_TYPE}")
     if variant == "kill-respawn":
         sql.append(f"UPDATE spawn2 SET respawntime=10, variance=0 WHERE id={F.RAT_SPAWN_ID}")
     return ";\n".join(sql) + ";\n"
