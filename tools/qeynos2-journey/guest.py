@@ -1348,6 +1348,10 @@ class Journey(motion.MotionMilestones, C.CtlMilestones, WT.CtlWaitMilestones):
         # the camp and again once the camp has started.
         ev["transactions_at_session_end"] = checks.transactions_unblocked(self.api.state())
         camp_at = time.monotonic()
+        if attack_on:  # keep the camp command close to the renewal, so the attack-off bound below has margin
+            ev["camp_command_after_renewal_s"] = round(camp_at - renew_at, 3)
+            require(camp_at - renew_at <= F.CAMP_COMMAND_AFTER_RENEWAL_S,
+                    f"camp command {camp_at - renew_at:.3f} s after the lease renewal: the attack-off bound has no margin")
         self.api.command("journey-camp-1", {"kind": "camp"})
         try:
             during = self.api.state()

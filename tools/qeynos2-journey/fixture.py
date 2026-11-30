@@ -254,6 +254,9 @@ KILL_LEASE_MS = 5000
 # The camp command's own OP_AutoAttack 0 comes within this of the command; a lease expiry cannot
 # (the lease is renewed just before the camp and lasts KILL_LEASE_MS).
 CAMP_ATTACK_OFF_S = 2.0
+# The camp command must follow the renewal within this, so 1 + 2 s stays well inside the 5 s lease even if the
+# client starts the lease slightly before the renewal request (central-lo29).
+CAMP_COMMAND_AFTER_RENEWAL_S = 1.0
 RENEW_AFTER_HIT = (1.0, 2.0, 3.0)  # seconds after each observed hit; the next swing is due at 3.5
 KILL_TIMEOUT = 60.0
 REPEAT_DELAY = 3.5  # server swing interval, src/rof2/melee.rs:10
