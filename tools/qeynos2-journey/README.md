@@ -630,8 +630,10 @@ native runs. Then, by phase (`entry`, `gameplay` and `relog`, as in
 * Reliable rows in `entry` and `relog` are exact. An opcode native sends and
   Rust does not is `missing`, the reverse is `extra`. `count`, `length` and
   `bytes` compare the k-th copy of each opcode. Spawns (`0x5089`, `0x6097`)
-  are paired by name instead, and their spawn ID (ignored) and position words
-  (compared by range below) are skipped. Order covers every copy both servers
+  are paired by name instead, and their spawn ID is skipped (ignored), as
+  are the self spawn's position words (compared by range below). A spawn
+  name only one server sends is `missing` or `extra`, with the name in the
+  difference's `spawn` field. Order covers every copy both servers
   send (the first k of an opcode both send k times), and an order difference
   cannot be listed. A body byte that differs between the two native runs is
   never compared.
@@ -643,7 +645,8 @@ native runs. Then, by phase (`entry`, `gameplay` and `relog`, as in
   at entry and at relog (the saved position) and the client's last
   position, each within 1 unit per axis of native; the number of client
   position updates within half to twice the native range; and, for
-  kill-and-respawn, the respawn delay within 3 s of native. Each tolerance
+  kill-and-respawn, the respawn delay within 3 s of native (native times it
+  from `OP_Death`, the Rust journey from the delete). Each tolerance
   is widened by the two native runs' own spread.
 
 Every remaining difference must match a row of the Rust repository's
@@ -656,7 +659,8 @@ Every remaining difference must match a row of the Rust repository's
  "native_ref": "file:line or null", "way_back": "one line or null", "bead": "central-xxxx or null"}
 ```
 
-A `bytes` row must cover every differing byte. A `range` row bounds the Rust
+A spawn-name difference also needs the row's `spawn` to name the spawn. A
+`bytes` row must cover every differing byte. A `range` row bounds the Rust
 count or length. A `deliberate` row needs `way_back`. Anything unlisted
 fails (exit 1), and so does a failed outcome. A malformed file exits 2.
 Unused rows are reported but do not fail. `--emit` writes the unlisted

@@ -162,24 +162,15 @@ def command_noise(args) -> int:
 # ---- native versus Rust (central-yzof.2) -----------------------------------
 #
 # ``compare NATIVE RUST --native-b NATIVE_B --differences FILE`` applies the
-# central-yzof rules. The native noise floor (``noise NATIVE NATIVE_B``) is
-# removed first: a count or a byte that differs between two native runs is
-# never compared. Then:
-#
-# * entry and relog, reliable rows: exact. An opcode native sends and Rust
-#   does not is ``missing``, the reverse ``extra``; ``count``, ``length`` and
-#   ``bytes`` compare the k-th copy of each opcode on both sides. Order is
-#   compared on the first copies of the opcodes both send; an order
-#   difference cannot be listed.
-# * entry and relog, unreliable rows, and all of gameplay: ``missing`` and
-#   ``extra`` only. Gameplay is otherwise judged by outcome: both runs PASS
-#   the same journey's milestones.
-#
-# Every remaining difference must match a row of the Rust repo's
-# ``native-differences.json`` (format agreed with its owner): ``phases``,
-# ``group``, ``opcode``, ``kind`` (and ``bytes`` covering every differing
-# byte), with ``rule`` ``deliberate`` or ``ignored``, or ``range`` with
-# ``range`` holding the Rust value. Anything unlisted fails.
+# central-yzof rules; README "Native comparison" is the full statement. In
+# short: the native noise floor (NATIVE against NATIVE_B) is removed; entry and
+# relog reliable rows are exact, with spawns paired by name, spawn IDs
+# skipped and order compared over every shared copy; a count the native runs
+# disagree on is a range; unreliable rows and gameplay are checked for
+# missing and extra opcodes; positions, the client update count and the
+# respawn delay are ranges against native (``gameplay``). Every remaining
+# difference must match a row of the Rust repo's ``native-differences.json``,
+# and anything unlisted fails.
 
 EXACT_PHASES = ("entry", "relog")
 KINDS = ("missing", "extra", "count", "length", "bytes")
@@ -202,10 +193,13 @@ def spawn_name(row: dict) -> bytes:
 
 
 def spawn_volatile(row: dict) -> set[int]:
-    """The spawn ID (ignored, the epic's rule) and position words (compared by range) of one spawn body."""
+    """The spawn ID (ignored, the epic's rule) of a spawn body, and the self spawn's position words (compared by
+    range in ``gameplay``). NPC positions stay exact, apart from the native noise floor."""
     n = len(spawn_name(row))
-    at = 347 if row["len"] == SELF_SPAWN_LENGTH else n + 183
-    return set(range(n + 1, n + 5)) | set(range(at, at + 20))
+    out = set(range(n + 1, n + 5))
+    if row["len"] == SELF_SPAWN_LENGTH:
+        out |= set(range(347, 367))
+    return out
 
 
 def spawn_position(row: dict) -> list[float]:
@@ -234,19 +228,23 @@ def occurrences(rows: list[dict], keep: dict[str, int]) -> list[tuple[str, int]]
     return out
 
 
-def pairs_for(op: str, a: list[dict], b: list[dict]) -> list[tuple[dict, dict]]:
-    """Copies to compare: spawns by name (the epic's rule), everything else by order."""
+def pairs_for(op: str, a: list[dict], b: list[dict]) -> tuple[list[tuple[dict, dict]], list[bytes], list[bytes]]:
+    """Copies to compare: spawns by name (the epic's rule), everything else by order. Also returns the spawn
+    names only ``a`` sends and only ``b`` sends, which are differences of their own."""
     xs, ys = [r for r in a if r["opcode"] == op], [r for r in b if r["opcode"] == op]
     if op not in SPAWN_OPCODES:
-        return list(zip(xs, ys))
+        return list(zip(xs, ys)), [], []
     by_name = collections.defaultdict(list)
     for y in ys:
         by_name[spawn_name(y)].append(y)
-    out = []
+    out, only_a = [], []
     for x in xs:
         if by_name.get(spawn_name(x)):
             out.append((x, by_name[spawn_name(x)].pop(0)))
-    return out
+        else:
+            only_a.append(spawn_name(x))
+    only_b = [name for name, rows in by_name.items() for _ in rows]
+    return out, only_a, only_b
 
 
 def differences(native: list[dict], rust: list[dict], native_b: list[dict]) -> list[dict]:
@@ -281,11 +279,16 @@ def differences(native: list[dict], rust: list[dict], native_b: list[dict]) -> l
             if order_a != order_b:
                 out.append({**base, "opcode": None, "kind": "order", "native": [op for op, _ in order_a],
                             "rust": [op for op, _ in order_b]})
-            floor = body_differences(aligned(a, c)[0])
+            floor = body_differences([pair for op in sorted(set(ca) & set(cc)) for pair in pairs_for(op, a, c)[0]])
             for op in sorted(shared):
                 noisy = ranges_set((floor.get(op) or {}).get("differing_bytes"))
                 lengths, differing = [], set()
-                for x, y in pairs_for(op, a, b):
+                pairs, only_native, only_rust = pairs_for(op, a, b)
+                for kind, names in (("missing", only_native), ("extra", only_rust)):
+                    for name in names:  # a spawn by a name the other server does not send
+                        out.append({**base, "opcode": op, "kind": kind, "spawn": name.decode("ascii", "replace"),
+                                    "native": 1 if kind == "missing" else 0, "rust": 0 if kind == "missing" else 1})
+                for x, y in pairs:
                     if x["len"] != y["len"]:
                         lengths.append([x["len"], y["len"]])
                     elif not (x.get("redacted") or y.get("redacted")):
@@ -315,7 +318,8 @@ def last_client_position(rows: list[dict]) -> list[float] | None:
 
 
 def client_updates(rows: list[dict]) -> int:
-    return sum(1 for r in phases(rows)["gameplay"] if r["opcode"] == "0x7dfc" and r["dir"] == "c2s")
+    return sum(1 for r in phases(rows)["gameplay"] if r["opcode"] == "0x7dfc" and r["dir"] == "c2s"
+               and r["len"] == 46)
 
 
 def respawn_seconds(result: dict) -> float | None:
@@ -324,7 +328,8 @@ def respawn_seconds(result: dict) -> float | None:
     for m in guest.get("milestones", []):
         ev = m.get("evidence") or {}
         if m.get("name") == "respawn":
-            return (ev.get("respawn") or {}).get("seconds_after_death") or ev.get("respawn_seconds_on_wire")
+            native = (ev.get("respawn") or {}).get("seconds_after_death")
+            return native if native is not None else ev.get("respawn_seconds_on_wire")
     return None
 
 
@@ -393,7 +398,8 @@ def covering(difference: dict, rows: list[dict]) -> int | None:
     """Index of the first row that accepts this difference, or None."""
     for i, row in enumerate(rows):
         if (difference["phase"] not in row["phases"] or row["group"] != difference["group"]
-                or row["opcode"] != difference["opcode"] or row["kind"] != difference["kind"]):
+                or row["opcode"] != difference["opcode"] or row["kind"] != difference["kind"]
+                or row.get("spawn") != difference.get("spawn")):
             continue
         if difference["kind"] == "bytes" and not ranges_set(difference["bytes"]) <= ranges_set(row["bytes"]):
             continue
@@ -479,6 +485,8 @@ def unlisted_rows(report: dict) -> list[dict]:
                "native": d.get("native"), "rust": d.get("rust")}
         if d["kind"] == "bytes":
             row["bytes"] = d["bytes"]
+        if "spawn" in d:
+            row["spawn"] = d["spawn"]
         out.append(row)
     return out
 

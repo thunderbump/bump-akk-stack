@@ -229,6 +229,10 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(compare.differences(native, rust, native), [])
         rust[0] = spawn(b"rat000", 9, 5)
         self.assertEqual([d["kind"] for d in compare.differences(native, rust, native)], ["bytes"])
+        # A renamed spawn is a difference of its own, not a silent skip (review of PR 62).
+        renamed = [spawn(b"rat000", 9, 0), spawn(b"rot001", 8, 1)]
+        found = {(d["kind"], d.get("spawn")) for d in compare.differences(native, renamed, native)}
+        self.assertEqual(found, {("missing", "rat001"), ("extra", "rot001")})
 
     def test_native_count_range(self):
         native = [row("0x0001", "00", 0.1)]
