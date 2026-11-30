@@ -590,9 +590,9 @@ Login bodies and the first client world packet are redacted to their length.
 `scripts/qeynos2-journey noise RUN_A RUN_B [--opcodes FILE] [--output JSON]`
 prints what differs between two transcripts, in three phases: `entry`
 (before the `move` mark), `gameplay`, and `relog` (from the `relog` mark).
-In each phase, reliable packets are aligned in order, and the report lists
-order changes, length changes and the body bytes that differ. Unreliable
-packets are compared by count per opcode.
+In each phase, reliable and unreliable packets are aligned in order (apart),
+and the report lists order and count changes, length changes and the body
+bytes that differ.
 
 ## Environment
 

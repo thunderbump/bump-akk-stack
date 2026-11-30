@@ -8,12 +8,11 @@ entry), ``relog`` everything from the ``relog`` mark (the second world and
 zone entry), and ``gameplay`` what lies between. Within a phase, rows are
 grouped by stream, direction and reliability.
 
-* Reliable rows are aligned in order in every phase. The report lists order
-  differences and, for each aligned opcode, its count, the pairs whose
-  lengths differ and the byte ranges of the body that differ in any aligned
-  pair of equal length.
-* Unreliable rows are compared by count per opcode only, since timing
-  decides how many there are.
+* Rows are aligned in order in every phase, reliable and unreliable apart.
+  The report lists order differences and per-opcode count differences, and,
+  for each aligned opcode, the pairs whose lengths differ and the byte ranges
+  of the body that differ in any aligned pair of equal length. Unreliable
+  counts depend on timing, so their order differences are expected.
 
 Session rows (ACK, keepalive, stats) are ignored, as are sequence numbers and
 times. Redacted bodies compare by length only, and bodies of different
@@ -122,10 +121,9 @@ def noise(rows_a: list[dict], rows_b: list[dict]) -> dict:
             counts_a = collections.Counter(r["opcode"] for r in a)
             counts_b = collections.Counter(r["opcode"] for r in b)
             item = {"counts": {op: [counts_a[op], counts_b[op]] for op in sorted(set(counts_a) | set(counts_b))}}
-            if key[2] == "reliable":
-                pairs, order = aligned(a, b)
-                item["order_differences"] = order
-                item["bodies"] = body_differences(pairs)
+            pairs, order = aligned(a, b)
+            item["order_differences"] = order
+            item["bodies"] = body_differences(pairs)
             report[name] = item
     return report
 
