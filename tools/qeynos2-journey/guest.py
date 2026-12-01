@@ -213,8 +213,8 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         self.client_bin = args.client
         self.maps = Path(args.maps)
         self.variant = getattr(args, "variant", "routine")
-        self.server_mode = F.VARIANTS[self.variant]["server_mode"]
-        self.milestones = F.VARIANTS[self.variant]["milestones"]
+        self.server_mode = F.VARIANTS.get(self.variant, {}).get("server_mode")  # None for native-only variants
+        self.milestones = F.VARIANTS.get(self.variant, {}).get("milestones")  # native.py sets its own
         # Exact `entry ... stage=gameplay outcome=rejected <detail>` texts a
         # milestone currently expects; any other rejection still fails.
         self.allowed_rejections: set[str] = set()

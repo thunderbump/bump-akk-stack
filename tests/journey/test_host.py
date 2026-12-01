@@ -529,3 +529,16 @@ class InputStore(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NativeVariants(unittest.TestCase):
+    def test_every_native_variant_builds_its_journey(self):
+        import native  # noqa: E402 (tools/qeynos2-journey is on sys.path)
+        for variant in F.NATIVE_VARIANTS:
+            args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m", variant=variant,
+                                      launcher_contract="auto", server=None, evidence="observer",
+                                      attack_confirmation="auto", publish="192.168.1.230" if variant == "hold" else None)
+            journey = native.NativeJourney(args)
+            self.assertEqual(journey.milestones, F.NATIVE_VARIANTS[variant])
+            self.assertEqual(journey.address, args.publish or "127.0.0.1")
+            self.assertEqual(journey.undecoded_fails, variant != "hold")
