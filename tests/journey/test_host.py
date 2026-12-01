@@ -231,9 +231,9 @@ class RunVerdict(unittest.TestCase):
 
     def test_hold_options_only_together_and_native_only(self):
         client_dir = self.root / "stock"
-        for extra in (["--variant", "hold"],  # Rust server, no --publish
-                      ["--publish", "192.168.1.230"],  # routine
-                      ["--variant", "hold", "--publish", "192.168.1.230", "--stock-client", str(client_dir)]):
+        for extra in (["--variant", "hold"],  # Rust server, no --stock-client
+                      ["--stock-client", str(client_dir)],  # routine
+                      ["--variant", "hold", "--stock-client", str(client_dir)]):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(quiet(host.main, self.argv + extra), host.EXIT_USAGE, extra)
 
@@ -527,9 +527,6 @@ class InputStore(unittest.TestCase):
                 host.command_dedupe_inputs(argparse.Namespace(state_root=str(self.root), runs=str(runs), report=str(bad)))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class NativeVariants(unittest.TestCase):
     def test_every_native_variant_builds_its_journey(self):
@@ -537,8 +534,13 @@ class NativeVariants(unittest.TestCase):
         for variant in F.NATIVE_VARIANTS:
             args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m", variant=variant,
                                       launcher_contract="auto", server=None, evidence="observer",
-                                      attack_confirmation="auto", publish="192.168.1.230" if variant == "hold" else None)
+                                      attack_confirmation="auto")
             journey = native.NativeJourney(args)
             self.assertEqual(journey.milestones, F.NATIVE_VARIANTS[variant])
-            self.assertEqual(journey.address, args.publish or "127.0.0.1")
+            self.assertEqual(journey.address, F.HOLD_ADDRESS if variant == "hold" else "127.0.0.1")
             self.assertEqual(journey.undecoded_fails, variant != "hold")
+
+
+if __name__ == "__main__":
+    unittest.main()
+

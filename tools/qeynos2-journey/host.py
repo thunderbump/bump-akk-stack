@@ -5,7 +5,7 @@ command, the one container it runs, result assembly and cleanup. Candidate
 binaries run only inside that container (no network, private loopback).
 The native ``hold`` variant (central-9lwd) is the one exception: its container
 shares RootlessKit's private network namespace, and only native's three UDP
-game ports are forwarded into it from one host address.
+game ports are forwarded into it from ``fixture.HOLD_ADDRESS``.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ import datetime
 import fcntl
 import hashlib
 import http.client
-import ipaddress
 import json
 import os
 import secrets
@@ -600,13 +599,8 @@ def command_run(args) -> int:
                                 or args.ctl or parked):
                 raise UsageError(f"--native runs {sorted(F.NATIVE_VARIANTS)} with observer evidence only")
             hold = args.variant == "hold"
-            if hold != bool(args.publish) or hold != bool(args.stock_client) or (hold and not args.native):
-                raise UsageError("the hold variant is native only and needs --publish and --stock-client; "
-                                 "the others take neither")
-            if hold:
-                address = ipaddress.ip_address(args.publish)
-                if address.version != 4 or address.is_unspecified or address.is_loopback:
-                    raise UsageError(f"--publish {args.publish}: give one host IPv4 address")
+            if hold != bool(args.stock_client) or (hold and not args.native):
+                raise UsageError("the hold variant is native only and needs --stock-client; the others do not take it")
             server = Path(args.native or args.server).expanduser()
             server = server / "bin/zone" if args.native else server
             short = sha256(server)[:8] if server.is_file() else "missing"
@@ -675,8 +669,7 @@ def command_run(args) -> int:
                                     "--maps", "/inputs/maps", "--variant", args.variant,
                                     "--launcher-contract", result["launcher_contract"]]
                             if hold:
-                                argv += ["--publish", args.publish]
-                                daemon.publish_udp(args.publish, F.NATIVE_PORTS)
+                                daemon.publish_udp(F.HOLD_ADDRESS, F.NATIVE_PORTS)
                                 print(json.dumps({"hold": str(run_dir / "inputs/hold.json"),
                                                   "ready_when": str(out / "progress.json") + " shows hold running",
                                                   "stop": f"touch {out / 'hold-stop'}"}), flush=True)
@@ -1066,7 +1059,6 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--variant", choices=sorted(set(F.VARIANTS) | set(F.NATIVE_VARIANTS)), default="routine",
                      help="routine (default, ~40 s) or kill-respawn (fast-respawn mode, ~60 s); native hold waits "
                           "for a hand-played stock client")
-    run.add_argument("--publish", help="hold only: the host IPv4 address to publish native's UDP ports on")
     run.add_argument("--stock-client", help="hold only: the stock RoF2 client directory, hashed for the manifest")
     run.set_defaults(func=command_run)
     prep = sub.add_parser("prepare-image", help="load the runtime image into the harness data root")

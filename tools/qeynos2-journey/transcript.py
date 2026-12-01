@@ -37,11 +37,21 @@ Rows (``transcript.jsonl``, one JSON object per line, in capture order):
   "len", "body"}``, where ``body`` is hex, or null with ``"redacted": true``
   for login-stream packets and each world session's first client packet
   (credentials and session keys);
-* ``{"layer": "undecoded", "t", "stream", "dir", "len", "reason"}``.
+* ``{"layer": "undecoded", "t", "stream", "dir", "len", "reason", "payload"}``,
+  where ``payload`` is the whole datagram in hex (null with ``"redacted":
+  true`` on the login stream and for client world datagrams). A fragment
+  whose pieces never complete is one undecoded row, ``reason`` ``incomplete
+  fragment``, at its first piece, whose ``payload`` is the pieces' data so far.
 
-Every session, app and undecoded row after the session response also has
-``crc`` (``ok``, ``bad``, or null when the session has no CRC) and
-``framing``, the layers it came through, outermost first: ``zlib`` or
+Every row but a mark names ``client``, the client's UDP port, so sessions
+can be told apart (in a hold run, the seed client's sessions outlive the
+seed). Every session, app and undecoded row after the session request and
+response also has ``crc`` and ``framing``. ``crc`` is ``ok``, ``bad``, or
+null when there is none to check: the session has no CRC, its session
+response was not captured (sessions that began before the capture), or the
+datagram is a server ``00 1d`` out-of-session reply, which native sends
+without one. ``framing`` lists the layers it came through, outermost first:
+``zlib`` or
 ``uncompressed`` (the compression flag), ``combined`` (``00 03``),
 ``reliable`` or ``fragment`` (``00 09``-``00 10``), and ``app_combined``
 (``00 19``). An assembled fragment's ``crc`` is ``bad`` if any piece's is,
@@ -165,6 +175,13 @@ def _app(data: bytes) -> list[tuple[int, bytes, bool]]:
     return [(int.from_bytes(data[0:2], "little"), data[2:], False)]
 
 
+def undecoded(base: dict, t: float, payload: bytes, reason: str, framing: list) -> dict:
+    """An undecoded row keeps its bytes, except where credentials or session keys can be (login, client world)."""
+    private = base["stream"] == "login" or (base["stream"] == "world" and base["dir"] == "c2s")
+    return {**base, "layer": "undecoded", "t": t, "len": len(payload), "reason": reason, "framing": framing,
+            "payload": None if private else payload.hex(), **({"redacted": True} if private else {})}
+
+
 class _Session:
     def __init__(self, key, connect_code: bytes = b""):
         self.key = key
@@ -219,7 +236,7 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
         else:
             client, server, direction = dst, src, "s2c"
         stream = ports.get(server)
-        base = {"stream": stream, "dir": direction}
+        base = {"stream": stream, "dir": direction, "client": client}
         key = (client, server)
         if payload[:2] == b"\x00\x01":
             # A retried request (same connect code) keeps its session; a new code on a reused port starts one.
@@ -236,8 +253,9 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
             rows.append({**base, "layer": "session", "t": t, "kind": "session_response", "len": len(payload),
                          "crc_bytes": session.crc, "encode_passes": list(session.passes)})
             continue
-        data = payload[:len(payload) - session.crc] if session.crc else payload
-        base["crc"] = crc_check(payload, session.crc, session.encode_key)
+        size = 0 if payload[:2] == b"\x00\x1d" else session.crc  # out of session: sent raw, no CRC
+        data = payload[:len(payload) - size] if size else payload
+        base["crc"] = crc_check(payload, size, session.encode_key)
         framing: list[str] = []
         try:
             for encode in reversed(session.passes):
@@ -255,7 +273,7 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
                     raise ValueError("xor encode pass")
             protocol(t, {**base, "_session": session}, direction, session, data, framing)
         except (ValueError, zlib.error, IndexError) as error:
-            rows.append({**base, "layer": "undecoded", "t": t, "len": len(payload), "reason": str(error)})
+            rows.append(undecoded(base, t, payload, str(error), framing))
 
     # Reliable data in sequence order, first copy of each sequence, fragments assembled.
     first_world_client = set()
@@ -264,6 +282,7 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
         stream = ports.get(key[1])
         for (direction, channel), by_seq in session.reliable.items():
             pending = None
+            base = {"stream": stream, "dir": direction, "client": key[0]}
             for seq in sorted(by_seq):
                 t, kind, data, framing, crc = by_seq[seq]
                 extra = {}
@@ -281,10 +300,14 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
                 if data[:2] == b"\x00\x19":
                     framing = framing + ["app_combined"]
                 for opcode, body, zero in _app(data):
-                    row = {"_session": session, "stream": stream, "dir": direction, "layer": "app", "t": t, "reliable": True,
+                    row = {"_session": session, **base, "layer": "app", "t": t, "reliable": True,
                            "seq": seq, "opcode": f"0x{opcode:04x}", "len": len(body), "body": body.hex(),
                            **({"zero_prefix": True} if zero else {}), "crc": crc, "framing": framing, **extra}
                     rows.append(row)
+            if pending is not None:
+                first = by_seq[pending[0]]
+                rows.append(undecoded({**base, "crc": "bad" if "bad" in pending[4] else pending[4][0]}, first[0],
+                                      bytes(pending[2]), "incomplete fragment", pending[3]))
     rows.sort(key=lambda r: (r["t"], r.get("seq") if r.get("seq") is not None else -1))
     for row in rows:
         session = row.pop("_session", None)

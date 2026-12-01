@@ -388,3 +388,24 @@ class FramingAndCrcTest(unittest.TestCase):
                 if r["layer"] == "app"]
         self.assertEqual([(r["opcode"], r["len"], r["crc"], r["fragments"], r["framing"]) for r in rows],
                          [("0x5555", 60, "bad", 2, ["uncompressed", "fragment"])])
+
+    def test_undecoded_rows_keep_their_bytes_and_framing(self):
+        broken = self.signed(b"\x00\x09\x5a" + b"not zlib")
+        rows = [r for r in self.rows([(ZONE, CLIENT, broken)]) if r["layer"] == "undecoded"]
+        self.assertEqual([(r["payload"], r["framing"], r["crc"], r["client"]) for r in rows],
+                         [(broken.hex(), [], "ok", CLIENT)])
+        login = [(0.0, CLIENT, LOGIN, b"\x00\x01" + bytes(12)), (0.01, LOGIN, CLIENT, response(0, (4, 0))),
+                 (0.1, CLIENT, LOGIN, reliable(0, b"secret"))]
+        row = [r for r in transcript.decode(login, PORTS) if r["layer"] == "undecoded"][0]
+        self.assertEqual((row["payload"], row["redacted"]), (None, True))
+
+    def test_an_incomplete_fragment_is_one_undecoded_row(self):
+        piece = self.signed(b"\x00\x0d\xa5\x00\x07" + struct.pack(">I", 100) + b"partial")
+        rows = [r for r in self.rows([(ZONE, CLIENT, piece)]) if r["layer"] in ("app", "undecoded")]
+        self.assertEqual([(r["layer"], r["reason"], r["payload"], r["framing"], r["crc"]) for r in rows],
+                         [("undecoded", "incomplete fragment", b"partial".hex(), ["uncompressed", "fragment"], "ok")])
+
+    def test_a_server_out_of_session_reply_has_no_crc(self):
+        reply = b"\x00\x1d\x00\x00\x00\x01"
+        row = [r for r in self.rows([(ZONE, CLIENT, reply)]) if r["layer"] == "session"][-1]
+        self.assertEqual((row["kind"], row["len"], row["crc"]), ("out_of_session", 6, None))

@@ -17,7 +17,7 @@ state and the application-layer transcript (``transcript.py``), which is the
 evidence. Client receipts are never evidence.
 
 The ``hold`` variant (central-9lwd) runs no headless journey. Native
-advertises the host's ``--publish`` address, the host publishes the UDP login,
+advertises ``fixture.HOLD_ADDRESS``, the host publishes the UDP login,
 world and zone ports there, and the guest seeds the character on the account
 in ``/inputs/hold.json``, then captures until the host creates
 ``/output/hold-stop``, while someone plays the stock RoF2 client by hand.
@@ -128,9 +128,8 @@ class NativeJourney(guest.Journey):
         self.milestones = F.NATIVE_VARIANTS[self.variant]
         self.db = None
         # The address native gives clients for world and zone. Loopback, except in a hold run.
-        self.address = args.publish or "127.0.0.1"
+        self.address = F.HOLD_ADDRESS if self.variant == "hold" else "127.0.0.1"
         if self.variant == "hold":
-            require(args.publish, "the hold variant needs --publish")
             self.max_datagrams = HOLD_MAX_DATAGRAMS
             self.undecoded_fails = False
 
@@ -288,7 +287,7 @@ class NativeJourney(guest.Journey):
 
     def m_hold(self, ev):
         """Capture a hand-played session until the host creates the stop file (central-9lwd)."""
-        ev["address"], ev["endpoints"] = self.address, ENDPOINTS._asdict()
+        ev["address"] = self.address
         ev["ready_utc"] = guest.utc()
         self.wait(HOLD_STOP.exists, HOLD_TIMEOUT, "the host's hold-stop file", interval=1.0,
                   watch=[self.login, self.world, self.zone])
@@ -450,7 +449,6 @@ def main(argv=None) -> int:
     parser.add_argument("--maps", required=True)
     parser.add_argument("--variant", choices=sorted(F.NATIVE_VARIANTS), default="routine")
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
-    parser.add_argument("--publish", help="hold only: the host address native gives clients")
     args = parser.parse_args(argv)
     args.server, args.evidence, args.attack_confirmation = None, "observer", "auto"
     os.umask(0o077)
