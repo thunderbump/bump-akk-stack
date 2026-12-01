@@ -393,7 +393,7 @@ class FramingAndCrcTest(unittest.TestCase):
         broken = self.signed(b"\x00\x09\x5a" + b"not zlib")
         rows = [r for r in self.rows([(ZONE, CLIENT, broken)]) if r["layer"] == "undecoded"]
         self.assertEqual([(r["payload"], r["framing"], r["crc"], r["client"]) for r in rows],
-                         [(broken.hex(), [], "ok", CLIENT)])
+                         [(broken.hex(), ["zlib"], "ok", CLIENT)])
         login = [(0.0, CLIENT, LOGIN, b"\x00\x01" + bytes(12)), (0.01, LOGIN, CLIENT, response(0, (4, 0))),
                  (0.1, CLIENT, LOGIN, reliable(0, b"secret"))]
         row = [r for r in transcript.decode(login, PORTS) if r["layer"] == "undecoded"][0]
@@ -409,3 +409,13 @@ class FramingAndCrcTest(unittest.TestCase):
         reply = b"\x00\x1d\x00\x00\x00\x01"
         row = [r for r in self.rows([(ZONE, CLIENT, reply)]) if r["layer"] == "session"][-1]
         self.assertEqual((row["kind"], row["len"], row["crc"]), ("out_of_session", 6, None))
+
+    def test_a_missing_piece_never_splices_two_fragments(self):
+        def piece(seq, data):
+            return (ZONE, CLIENT, self.signed(b"\x00\x0d\xa5" + struct.pack(">H", seq) + data))
+        a, b = app(0x1111, bytes(20)), app(0x2222, bytes(20))
+        packets = [piece(7, struct.pack(">I", len(a)) + a[:10]),  # seq 8 (a's rest) never captured
+                   piece(9, struct.pack(">I", len(b)) + b[:10]), piece(10, b[10:])]
+        rows = [r for r in self.rows(packets) if r["layer"] in ("app", "undecoded")]
+        self.assertEqual([(r["layer"], r.get("opcode"), r.get("reason")) for r in rows],
+                         [("undecoded", None, "incomplete fragment"), ("app", "0x2222", None)])

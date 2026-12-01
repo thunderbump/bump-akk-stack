@@ -41,7 +41,8 @@ Rows (``transcript.jsonl``, one JSON object per line, in capture order):
   where ``payload`` is the whole datagram in hex (null with ``"redacted":
   true`` on the login stream and for client world datagrams). A fragment
   whose pieces never complete is one undecoded row, ``reason`` ``incomplete
-  fragment``, at its first piece, whose ``payload`` is the pieces' data so far.
+  fragment``, at its first piece, whose ``payload`` and ``len`` are the
+  pieces' data so far; a sequence gap or a non-fragment inside one ends it.
 
 Every row but a mark names ``client``, the client's UDP port, so sessions
 can be told apart (in a hold run, the seed client's sessions outlive the
@@ -138,9 +139,8 @@ class Capture:
 def _decompress(data: bytes, offset: int, framing: list) -> bytes:
     flag = data[offset:offset + 1]
     if flag == b"\x5a":
-        out = data[:offset] + zlib.decompress(data[offset + 1:])
-        framing.append("zlib")
-        return out
+        framing.append("zlib")  # kept on an undecoded row when the inflate fails
+        return data[:offset] + zlib.decompress(data[offset + 1:])
     if flag == b"\xa5":
         framing.append("uncompressed")
         return data[:offset] + data[offset + 1:]
@@ -283,8 +283,18 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
         for (direction, channel), by_seq in session.reliable.items():
             pending = None
             base = {"stream": stream, "dir": direction, "client": key[0]}
+            def incomplete(pending):
+                first = by_seq[pending[0]]
+                rows.append(undecoded({**base, "crc": "bad" if "bad" in pending[4] else pending[4][0]}, first[0],
+                                      bytes(pending[2]), "incomplete fragment", pending[3]))
+
+            last = None
             for seq in sorted(by_seq):
                 t, kind, data, framing, crc = by_seq[seq]
+                gap, last = last is not None and seq != last + 1, seq
+                if pending is not None and (gap or kind != "fragment"):
+                    incomplete(pending)  # a piece was never captured: never splice the next packet onto it
+                    pending = None
                 extra = {}
                 if kind == "fragment":
                     if pending is None:
@@ -305,9 +315,7 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
                            **({"zero_prefix": True} if zero else {}), "crc": crc, "framing": framing, **extra}
                     rows.append(row)
             if pending is not None:
-                first = by_seq[pending[0]]
-                rows.append(undecoded({**base, "crc": "bad" if "bad" in pending[4] else pending[4][0]}, first[0],
-                                      bytes(pending[2]), "incomplete fragment", pending[3]))
+                incomplete(pending)
     rows.sort(key=lambda r: (r["t"], r.get("seq") if r.get("seq") is not None else -1))
     for row in rows:
         session = row.pop("_session", None)

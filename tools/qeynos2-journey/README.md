@@ -633,7 +633,9 @@ The guest waits up to 45 minutes for `output/hold-stop`, with a 400,000
 datagram capture budget. Undecoded datagrams stay in the transcript as
 findings, with their bytes, and do not fail the run. Each row names its
 `client` port: the seed client's sessions outlive the seed, so their late
-keepalives and disconnects are in the transcript too, with `crc` null. `manifest.json` beside `result.json`
+traffic is in the transcript too. Their session request was not captured,
+so their rows (`crc` null) are not decoded reliably and are not the stock
+client's. `manifest.json` beside `result.json`
 names the stock client's `eqgame.exe`, `eqmain.dll` and `EQGraphicsDX9.dll`
 hashes (`--stock-client`, never copied), the native release and dump, the
 published ports, the hold's start and stop, and the Stack commit.
