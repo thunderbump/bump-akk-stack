@@ -111,15 +111,19 @@ Maps must match the pinned fixture hashes in `fixture.py` unless
 
 ### Servers
 
-The routine Rust server is bump-eqemu-rust PR 30's merge commit
-`78f2d4505acf54c42fdf421a30b170571e9c3a7a` (binary
-`6c95f5381e70c2766ed2343858a19ba0b8434048b1b0c0a3069e1c777af8cdd8` from
-`build-server` at the same tree, 23b46f3). Like native, it sends no self
-echo for an accepted sample and no `OP_TargetCommand`, sends a respawn on
-`0x5089`, names NPCs uniquely, lifts the player's own zone-entry spawn 0.75
-in z, and calls its world `Native Qeynos2` (`fixture.WORLD_NAME`, shared
+The routine Rust server is bump-eqemu-rust main
+`27e1fe2ad1126808b8a0a928fdb36fe09bf1b0bc`, after PR 37 (binary
+`69d2aefb26cdd1004fe6f4cd5f49fe9c3f81ee9c7d38bbf3abbec7a8c026b182` from
+`build-server`). Like native, its zone closes the session right after
+`OP_Logout`, so the client records `server_disconnect` at camp and relog.
+Servers before PR 37 report `camp_timer_completed_logout_sent` and now fail
+`camp`. The previous pin is PR 30's merge `78f2d45` (binary `6c95f538…`).
+Like native, both send no self
+echo for an accepted sample and no `OP_TargetCommand`, send a respawn on
+`0x5089`, name NPCs uniquely, lift the player's own zone-entry spawn 0.75
+in z, and call their world `Native Qeynos2` (`fixture.WORLD_NAME`, shared
 with the native fixture). Servers before PR 30 advertise `Rust Qeynos2` and
-no longer match. The previous pin 4070fad (PR 28, binary `6f26f9ed…`) has
+no longer match. The earlier pin 4070fad (PR 28, binary `6f26f9ed…`) has
 the same wire with the old world name. Servers before PR 28, a869a55 (binary
 `07135a76…`) included, send the unlifted spawn and now fail `entry`. Older
 pins in `fixture.SERVER_REVISIONS` (98fc209, f44aee1, b395aee) are kept as

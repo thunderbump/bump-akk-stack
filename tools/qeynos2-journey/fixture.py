@@ -185,14 +185,19 @@ def milestones(variant: str) -> tuple:
 # Stack's `build-server` produced for that revision; a different binary is
 # recorded, not refused.
 SERVER_REVISIONS = {
+    # bump-eqemu-rust main after PR 37 (central-ojv4.1): the zone closes the session after OP_Logout, as native does,
+    # so the client records server_disconnect at camp and relog; with PR 36's opt-in public host.
+    "27e1fe2ad1126808b8a0a928fdb36fe09bf1b0bc": {
+        "role": "routine",
+        "binary_sha256": "69d2aefb26cdd1004fe6f4cd5f49fe9c3f81ee9c7d38bbf3abbec7a8c026b182"},
     # bump-eqemu-rust PR 24 on PR 23 on PR 22: no self echo, no OP_TargetCommand, respawn on 0x5089.
     # bump-eqemu-rust PR 30's merge (tree of 23b46f3): the world name Native Qeynos2, on PRs 27-29.
     "78f2d4505acf54c42fdf421a30b170571e9c3a7a": {
-        "role": "routine",
+        "role": "previous",
         "binary_sha256": "6c95f5381e70c2766ed2343858a19ba0b8434048b1b0c0a3069e1c777af8cdd8"},
     # bump-eqemu-rust main after PR 28 (tree of f2bed59): native's self-spawn z lift and spawn fields.
     "4070fad4658ab938f99bf4c74fecde90902a1ea4": {
-        "role": "previous",
+        "role": "historical",
         "binary_sha256": "6f26f9ed8ab67fb6e529cf490c8211914698f406ade6fcd14d12b467b9b30400"},
     "a869a55018cf84916a5e2cbf6d22b441f9b4d58f": {
         "role": "historical",
