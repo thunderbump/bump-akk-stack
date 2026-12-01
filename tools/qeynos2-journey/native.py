@@ -389,8 +389,8 @@ class NativeJourney(guest.Journey):
         self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
         ev["client_exit"] = {"exit": code, "seconds": round(time.monotonic() - camp_at, 3)}
         require(code == 0, f"client exited {code} after camp")
-        # Native ends a completed camp by closing the session (2026-11-30 run 044338Z-e22fa5), where the
-        # Rust server waits for the client's logout: the client reports it as `server_disconnect`.
+        # Native ends a completed camp by closing the session (2026-11-30 run 044338Z-e22fa5): the client
+        # reports it as `server_disconnect`. The Rust server does the same from bump-eqemu-rust PR 37.
         self.check_exit_line(self.client, code, status="camped", command_id="journey-camp-1",
                              observed="server_disconnect", check_reason=True)
 
@@ -413,7 +413,7 @@ class NativeJourney(guest.Journey):
         self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
         ev["client2_sigterm_exit"] = self.client.exit
         # Native answers OP_Logout by closing the session first (run 044813Z-dc3896), so the client
-        # records server_disconnect where the Rust server lets it finish with logout_sent.
+        # records server_disconnect, as with the Rust server from bump-eqemu-rust PR 37.
         self.check_exit_line(self.client, self.client.exit["exit"], status="signal_logout",
                              observed="server_disconnect", check_reason=True)
 
