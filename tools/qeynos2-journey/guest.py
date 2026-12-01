@@ -1510,8 +1510,9 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
         ev["client2_sigterm_exit"] = self.client.exit
         require(self.client.exit["signal_sent"] == "SIGTERM", f"client2 needed {self.client.exit['signal_sent']}")
+        # OP_Logout closes the session at once, as native's Handle_OP_Logout does (bump-eqemu-rust PR 37).
         self.check_exit_line(self.client, self.client.exit["exit"], status="signal_logout",
-                             observed="logout_sent", check_reason=True)
+                             observed="server_disconnect", check_reason=True)
         if self.contract_required():
             require(self.client.exit["exit"] == 0, f"client2 SIGTERM exit {self.client.exit['exit']}")
             # The server saw the logout the client says it sent.

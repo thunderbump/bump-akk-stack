@@ -856,7 +856,7 @@ unpinned candidate. Expected EXIT records are:
 * camp: `camped`, `reason` null, `observed` `server_disconnect` (the server closes
   the session after `OP_Logout`, as native does, from bump-eqemu-rust PR 37);
 * SIGTERM after Ready: `signal_logout`, `reason` null, `observed`
-  `logout_sent`, corroborated by the server's `logout_without_camp`;
+  `server_disconnect` (likewise), corroborated by the server's `logout_without_camp`;
 * wrong password: `login_failed` with `reason` and `observed` null, preceded
   only by `API_PORT` (no READY).
 
