@@ -161,7 +161,7 @@ def guest_result(status="PASS", fail_at=None, reaped=True, names=F.GUEST, status
 class FakeDaemon:
     stop_complete = True
 
-    def __init__(self, state_root, run_id):
+    def __init__(self, state_root, run_id, network=False):
         self.started = False
         self.record = {}
 
@@ -183,7 +183,7 @@ class FakeContainer:
         self.created = False
         self.argv = ["fake"]
 
-    def create(self, image, mounts, argv, workdir="/"):
+    def create(self, image, mounts, argv, workdir="/", network="none"):
         self.created = True
         type(self).last_argv = argv
         self.out = mounts[2][0]
@@ -228,6 +228,28 @@ class RunVerdict(unittest.TestCase):
         code = quiet(host.main, self.argv)
         result = json.loads(next((self.root / "runs").glob("*/result.json")).read_text())
         return code, result
+
+    def test_hold_options_only_together_and_native_only(self):
+        client_dir = self.root / "stock"
+        for extra in (["--variant", "hold"],  # Rust server, no --stock-client
+                      ["--stock-client", str(client_dir)],  # routine
+                      ["--variant", "hold", "--stock-client", str(client_dir)]):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(quiet(host.main, self.argv + extra), host.EXIT_USAGE, extra)
+
+    def test_hold_manifest_copies_the_result(self):
+        result = {"run_id": "r", "status": "PASS", "stock_client": {"files": {"eqgame.exe": {"sha256": "a"}}},
+                  "identity": {"native": {"source": {"commit": "bf5"}, "binaries": {"zone": "z"}, "db_sha256": "d",
+                                          "manifest_sha256": "m", "perl_image": "p"}},
+                  "harness": {"commit": "c", "dirty": False},
+                  "environment": {"daemon": {"published": [{"parentPort": 5999}]}},
+                  "guest": {"transcript": {"rows": 3}}}
+        rows = [{"name": "hold", "evidence": {"address": "192.168.1.230", "ready_utc": "t0", "stop_utc": "t1"}}]
+        manifest = host.hold_manifest(result, rows)
+        self.assertEqual((manifest["dump_sha256"], manifest["native"]["source"], manifest["stack"]["commit"]),
+                         ("d", {"commit": "bf5"}, "c"))
+        self.assertEqual(manifest["hold"], {"address": "192.168.1.230", "ready_utc": "t0", "stop_utc": "t1"})
+        self.assertEqual(manifest["stock_client"], result["stock_client"])
 
     def test_pass(self):
         code, result = self.run_with(guest=guest_result())
@@ -505,5 +527,20 @@ class InputStore(unittest.TestCase):
                 host.command_dedupe_inputs(argparse.Namespace(state_root=str(self.root), runs=str(runs), report=str(bad)))
 
 
+
+class NativeVariants(unittest.TestCase):
+    def test_every_native_variant_builds_its_journey(self):
+        import native  # noqa: E402 (tools/qeynos2-journey is on sys.path)
+        for variant in F.NATIVE_VARIANTS:
+            args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m", variant=variant,
+                                      launcher_contract="auto", server=None, evidence="observer",
+                                      attack_confirmation="auto")
+            journey = native.NativeJourney(args)
+            self.assertEqual(journey.milestones, F.NATIVE_VARIANTS[variant])
+            self.assertEqual(journey.address, F.HOLD_ADDRESS if variant == "hold" else "127.0.0.1")
+            self.assertEqual(journey.undecoded_fails, variant != "hold")
+
+
 if __name__ == "__main__":
     unittest.main()
+

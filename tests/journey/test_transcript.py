@@ -118,6 +118,7 @@ class TranscriptTest(unittest.TestCase):
         disconnect = (1.0, CLIENT, ZONE, b"\x00\x05" + code + b"\xbe\xef")
         decoded = transcript.decode(rows + [disconnect], PORTS)
         self.assertFalse([r for r in decoded if r["layer"] == "undecoded"])
+        self.assertEqual([r["framing"] for r in decoded if r.get("kind") == "session_disconnect"], [[]])
         self.assertIn("session_disconnect", [r.get("kind") for r in decoded])
         # A disconnect with another code, or any other packet whose 0x5a body will not inflate, stays undecoded.
         for bad in ((1.0, CLIENT, ZONE, b"\x00\x05" + bytes([0x5a, 9, 9, 9]) + b"\xbe\xef"),
@@ -331,3 +332,105 @@ class CompareTest(unittest.TestCase):
         self.assertTrue(compare.gameplay(native, far, native, self.results))
         many = [mark] + [update(-931.25, 0.1 + i / 100) for i in range(5)]
         self.assertTrue(compare.gameplay(native, many, native, self.results))
+
+
+def native_crc(data: bytes, key: int) -> int:
+    """common/net/crc32.cpp Crc32(data, size, key), ported loop for loop (table built from the reflected polynomial)."""
+    table = []
+    for n in range(256):
+        c = n
+        for _ in range(8):
+            c = (c >> 1) ^ 0xEDB88320 if c & 1 else c >> 1
+        table.append(c)
+    crc = 0xffffffff
+    for byte in [(key >> (i * 8)) & 0xff for i in range(4)] + list(data):
+        crc = (crc >> 8) ^ table[(crc ^ byte) & 0xff]
+    return ~crc & 0xffffffff
+
+
+class FramingAndCrcTest(unittest.TestCase):
+    KEY = 0x12345678
+
+    def signed(self, packet: bytes) -> bytes:
+        return packet + struct.pack(">H", native_crc(packet, self.KEY) & 0xffff)
+
+    def rows(self, packets):
+        head = [(0.0, CLIENT, ZONE, b"\x00\x01" + bytes(12)),
+                (0.01, ZONE, CLIENT, b"\x00\x02" + struct.pack(">II", 1, self.KEY) + bytes([2, 1, 0])
+                 + struct.pack(">I", 512))]
+        return transcript.decode(head + [(0.1 + i / 100, s, d, p) for i, (s, d, p) in enumerate(packets)], PORTS)
+
+    def test_crc_is_checked_with_the_encode_key(self):
+        good = self.signed(b"\x00\x09\xa5\x00\x00" + app(0x1111, b"a"))
+        bad = good[:-1] + bytes([good[-1] ^ 1])
+        rows = [r for r in self.rows([(ZONE, CLIENT, good), (CLIENT, ZONE, bad)]) if r["layer"] == "app"]
+        self.assertEqual([(r["opcode"], r["crc"]) for r in rows], [("0x1111", "ok"), ("0x1111", "bad")])
+
+    def test_framing_names_each_layer(self):
+        inner = reliable(0, b"\x00\x19" + bytes([3]) + app(0x2222, b"b") + bytes([3]) + app(0x3333, b"c"))
+        combined = b"\x00\x03" + bytes([len(inner)]) + inner + bytes([4]) + b"\x00\x15\x00\x00"
+        body = zlib.compress(combined[2:])
+        packets = [(ZONE, CLIENT, self.signed(b"\x00\x03\x5a" + body)),
+                   (CLIENT, ZONE, self.signed(b"\x44\xa5\x44d"))]  # raw app data: the flag follows byte 0
+        rows = self.rows(packets)
+        app_framing = [(r["opcode"], r["framing"], r["crc"]) for r in rows if r["layer"] == "app"]
+        self.assertEqual(app_framing, [
+            ("0x2222", ["zlib", "combined", "reliable", "app_combined"], "ok"),
+            ("0x3333", ["zlib", "combined", "reliable", "app_combined"], "ok"),
+            ("0x4444", ["uncompressed"], "ok")])
+        ack = [r for r in rows if r.get("kind") == "ack"][0]
+        self.assertEqual((ack["framing"], ack["crc"]), (["zlib", "combined"], "ok"))
+
+    def test_a_fragment_with_a_bad_piece_is_bad(self):
+        whole = app(0x5555, bytes(range(60)))
+        first = self.signed(b"\x00\x0d\xa5\x00\x00" + struct.pack(">I", len(whole)) + whole[:30])
+        second = self.signed(b"\x00\x0d\xa5\x00\x01" + whole[30:])
+        rows = [r for r in self.rows([(ZONE, CLIENT, first), (ZONE, CLIENT, second[:-1] + b"\x00")])
+                if r["layer"] == "app"]
+        self.assertEqual([(r["opcode"], r["len"], r["crc"], r["fragments"], r["framing"]) for r in rows],
+                         [("0x5555", 60, "bad", 2, ["uncompressed", "fragment"])])
+
+    def test_undecoded_rows_keep_their_bytes_and_framing(self):
+        broken = self.signed(b"\x00\x09\x5a" + b"not zlib")
+        rows = [r for r in self.rows([(ZONE, CLIENT, broken)]) if r["layer"] == "undecoded"]
+        self.assertEqual([(r["payload"], r["framing"], r["crc"], r["client"]) for r in rows],
+                         [(broken.hex(), ["zlib"], "ok", CLIENT)])
+        login = [(0.0, CLIENT, LOGIN, b"\x00\x01" + bytes(12)), (0.01, LOGIN, CLIENT, response(0, (4, 0))),
+                 (0.1, CLIENT, LOGIN, reliable(0, b"secret"))]
+        row = [r for r in transcript.decode(login, PORTS) if r["layer"] == "undecoded"][0]
+        self.assertEqual((row["payload"], row["redacted"]), (None, True))
+
+    def test_an_incomplete_fragment_is_one_undecoded_row(self):
+        piece = self.signed(b"\x00\x0d\xa5\x00\x07" + struct.pack(">I", 100) + b"partial")
+        rows = [r for r in self.rows([(ZONE, CLIENT, piece)]) if r["layer"] in ("app", "undecoded")]
+        self.assertEqual([(r["layer"], r["reason"], r["payload"], r["framing"], r["crc"]) for r in rows],
+                         [("undecoded", "incomplete fragment", b"partial".hex(), ["uncompressed", "fragment"], "ok")])
+
+    def test_a_server_out_of_session_reply_has_no_crc(self):
+        reply = b"\x00\x1d\x00\x00\x00\x01"
+        row = [r for r in self.rows([(ZONE, CLIENT, reply)]) if r["layer"] == "session"][-1]
+        self.assertEqual((row["kind"], row["len"], row["crc"]), ("out_of_session", 6, None))
+
+    def test_a_missing_piece_never_splices_two_fragments(self):
+        def piece(seq, data):
+            return (ZONE, CLIENT, self.signed(b"\x00\x0d\xa5" + struct.pack(">H", seq) + data))
+        a, b = app(0x1111, bytes(20)), app(0x2222, bytes(20))
+        packets = [piece(7, struct.pack(">I", len(a)) + a[:10]),  # seq 8 (a's rest) never captured
+                   piece(9, struct.pack(">I", len(b)) + b[:10]), piece(10, b[10:])]
+        rows = [r for r in self.rows(packets) if r["layer"] in ("app", "undecoded")]
+        self.assertEqual([(r["layer"], r.get("reason")) for r in rows],
+                         [("undecoded", "incomplete fragment"), ("undecoded", "fragment after a gap"),
+                          ("undecoded", "fragment after a gap")])
+
+    def test_a_tail_after_a_gap_is_never_read_as_a_first_piece(self):
+        def piece(seq, data):
+            return (ZONE, CLIENT, self.signed(b"\x00\x0d\xa5" + struct.pack(">H", seq) + data))
+        a, b = app(0x1111, bytes(30)), app(0x2222, bytes(20))
+        packets = [piece(7, struct.pack(">I", len(a)) + a[:10]),  # seq 8, a's middle, never captured
+                   piece(9, b"\x00\x00\x00\x14" + a[24:]),  # a's tail, which reads like a length of 20
+                   piece(10, struct.pack(">I", len(b)) + b[:10]), piece(11, b[10:]),
+                   (ZONE, CLIENT, self.signed(b"\x00\x09\xa5\x00\x0c" + app(0x3333, b"c")))]
+        rows = [r for r in self.rows(packets) if r["layer"] in ("app", "undecoded")]
+        self.assertEqual([(r["layer"], r.get("opcode"), r.get("reason")) for r in rows],
+                         [("undecoded", None, "incomplete fragment")] + [("undecoded", None, "fragment after a gap")] * 3
+                         + [("app", "0x3333", None)])

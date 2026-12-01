@@ -3,6 +3,9 @@
 Owns input identity, a disposable rootless Docker daemon started for one
 command, the one container it runs, result assembly and cleanup. Candidate
 binaries run only inside that container (no network, private loopback).
+The native ``hold`` variant (central-9lwd) is the one exception: its container
+shares RootlessKit's private network namespace, and only native's three UDP
+game ports are forwarded into it from ``fixture.HOLD_ADDRESS``.
 """
 
 from __future__ import annotations
@@ -12,11 +15,13 @@ import contextlib
 import datetime
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import secrets
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -45,6 +50,9 @@ EXIT_CLEANUP = 4
 
 GUEST_TIMEOUT = 900
 NATIVE_GUEST_TIMEOUT = 1800  # the native database import takes minutes
+HOLD_GUEST_TIMEOUT = 3300  # native.HOLD_TIMEOUT plus startup, inside DAEMON_RUNTIME_MAX
+HOLD_ACCOUNT = "stockcap"
+STOCK_CLIENT_FILES = ("eqgame.exe", "eqmain.dll", "EQGraphicsDX9.dll")
 NATIVE_BINARIES = ("loginserver", "world", "zone", "shared_memory")
 DAEMON_START_TIMEOUT = 60
 DAEMON_RUNTIME_MAX = 3600
@@ -137,8 +145,12 @@ class Daemon:
     while the unit is being created still leads to a stop attempt.
     """
 
-    def __init__(self, state_root: Path, run_id: str):
+    def __init__(self, state_root: Path, run_id: str, network: bool = False):
         uid = os.getuid()
+        # With RootlessKit's default --detach-netns, `--network host` is the real host namespace. Without it,
+        # dockerd and a host-network container share RootlessKit's own namespace (loopback plus a slirp4netns
+        # tap), and only ports added through its API reach it; they arrive from 127.0.0.1 (builtin port driver).
+        self.network = network
         self.unit = f"{UNIT_PREFIX}{run_id}.service"
         runtime = Path(f"/run/user/{uid}")
         self.data_root = state_root / "docker-data"
@@ -168,6 +180,7 @@ class Daemon:
             "--property=Delegate=yes", "--property=MemoryMax=4G", "--property=TasksMax=1024",
             f"--property=RuntimeMaxSec={DAEMON_RUNTIME_MAX}", "--property=TimeoutStopSec=60",
             f"--setenv=DOCKERD_ROOTLESS_ROOTLESSKIT_STATE_DIR={self.rootlesskit_dir}",
+            *(["--setenv=DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false"] if self.network else []),
             "/usr/bin/dockerd-rootless.sh", f"--data-root={self.data_root}", f"--exec-root={self.exec_root}",
             f"--pidfile={self.pidfile}", f"--host=unix://{self.socket}", "--storage-driver=overlay2",
             "--feature=containerd-snapshotter=false", "--bridge=none", "--iptables=false", "--ip6tables=false",
@@ -199,6 +212,36 @@ class Daemon:
         others = self.docker("ps", "-aq").stdout.split()
         if others:
             raise EnvironmentFailure(f"harness data root holds unexpected containers: {others}")
+
+    def rootlesskit(self, method: str, path: str, body=None):
+        """One call to RootlessKit's API socket (the daemon's port forwarding)."""
+        connection = http.client.HTTPConnection("rootlesskit", timeout=30)
+        sock = socket.socket(socket.AF_UNIX)
+        sock.settimeout(30)
+        sock.connect(str(self.rootlesskit_dir / "api.sock"))
+        connection.sock = sock
+        try:
+            connection.request(method, path, None if body is None else json.dumps(body),
+                               {"Content-Type": "application/json"})
+            response = connection.getresponse()
+            data = response.read()
+        finally:
+            connection.close()
+        if response.status >= 300:
+            raise EnvironmentFailure(f"rootlesskit {method} {path}: {response.status} {data[:300]!r}")
+        return json.loads(data)
+
+    def publish_udp(self, address: str, ports) -> list:
+        """Forward ``address:port`` UDP on the host to the same port in the daemon's namespace; verify the list."""
+        for port in ports:
+            self.rootlesskit("POST", "/v1/ports", {"proto": "udp", "parentIP": address, "parentPort": port,
+                                                   "childPort": port})
+        published = self.rootlesskit("GET", "/v1/ports")
+        specs = sorted((p["spec"]["parentIP"], p["spec"]["parentPort"], p["spec"]["proto"]) for p in published)
+        if specs != sorted((address, port, "udp") for port in ports):
+            raise EnvironmentFailure(f"rootlesskit forwards {specs}")
+        self.record["published"] = [p["spec"] for p in published]
+        return published
 
     def stop(self) -> dict:
         out = {"unit": self.unit, "started": self.started}
@@ -236,8 +279,9 @@ class Container:
         self.created = False
         self.argv = None
 
-    def create(self, image: str, mounts: list[tuple[Path, str, bool]], argv: list[str], workdir="/") -> None:
-        args = ["create", "--name", self.name, "--label", LABEL, "--pull", "never", "--network", "none",
+    def create(self, image: str, mounts: list[tuple[Path, str, bool]], argv: list[str], workdir="/",
+               network: str = "none") -> None:
+        args = ["create", "--name", self.name, "--label", LABEL, "--pull", "never", "--network", network,
                 *CONTAINER_LIMITS, "--user", "0", "--cap-drop", "ALL", "--cap-add", "NET_RAW",
                 "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp:rw,nosuid,size=256m",
                 "--workdir", workdir]
@@ -445,7 +489,7 @@ def milestone_table(guest_rows: list[dict] | None, pre: dict, cleanup_ok: bool |
     for name in F.HOST_PRE:
         table.append(pre.get(name, {"name": name, "status": "not_run"}))
     rows = {m["name"]: m for m in (guest_rows or []) if isinstance(m, dict) and "name" in m}
-    for name in F.NATIVE_VARIANTS[variant] if native else F.VARIANTS[variant]["milestones"]:
+    for name in F.NATIVE_VARIANTS[variant] if native or variant not in F.VARIANTS else F.VARIANTS[variant]["milestones"]:
         table.append(rows.get(name, {"name": name, "status": "not_run"}))
     if cleanup_ok is None:
         table.append({"name": "cleanup", "status": "not_run"})
@@ -462,6 +506,22 @@ def container_consistent(run: dict, guest: dict) -> str | None:
     if run.get("exit") != expected:
         return f"container exit {run.get('exit')} disagrees with guest status {guest.get('status')}"
     return None
+
+
+def hold_manifest(result: dict, guest_rows) -> dict:
+    """What a stock-client capture was made with (central-9lwd): every value is copied from result.json."""
+    hold = next((m for m in guest_rows or [] if isinstance(m, dict) and m.get("name") == "hold"), {})
+    native = (result.get("identity") or {}).get("native") or {}
+    return {
+        "schema": "qeynos2-stock-capture/v1", "run_id": result["run_id"], "status": result["status"],
+        "stock_client": result["stock_client"],
+        "native": {k: native.get(k) for k in ("source", "binaries", "manifest_sha256", "perl_image")},
+        "dump_sha256": native.get("db_sha256"),
+        "stack": {k: result["harness"].get(k) for k in ("commit", "dirty")},
+        "published": ((result.get("environment") or {}).get("daemon") or {}).get("published"),
+        "hold": {k: (hold.get("evidence") or {}).get(k) for k in ("address", "ready_utc", "stop_utc")},
+        "transcript": ((result.get("guest") or {}).get("transcript")),
+    }
 
 
 class Interrupted(Exception):
@@ -509,7 +569,7 @@ def command_run(args) -> int:
         "argv": sys.argv[1:], "server_kind": "native" if args.native else "rust",
         "exit_code": None, "first_failed_milestone": None, "failure": None, "started_utc": utc(),
         "harness": harness_identity(), "fixture": fixture_identity(), "image": args.image,
-        "variant": args.variant, "server_mode": F.VARIANTS[args.variant]["server_mode"],
+        "variant": args.variant, "server_mode": F.VARIANTS.get(args.variant, {}).get("server_mode"),
         "census": args.census,
         "parked_waits": parked,  # replaced by the guest's summary when it reports one
         "evidence_mode": args.evidence, "known_traffic_control": args.evidence == "observer",
@@ -538,6 +598,9 @@ def command_run(args) -> int:
             if args.native and (args.variant not in F.NATIVE_VARIANTS or args.evidence != "observer" or args.census
                                 or args.ctl or parked):
                 raise UsageError(f"--native runs {sorted(F.NATIVE_VARIANTS)} with observer evidence only")
+            hold = args.variant == "hold"
+            if hold != bool(args.stock_client) or (hold and not args.native):
+                raise UsageError("the hold variant is native only and needs --stock-client; the others do not take it")
             server = Path(args.native or args.server).expanduser()
             server = server / "bin/zone" if args.native else server
             short = sha256(server)[:8] if server.is_file() else "missing"
@@ -554,7 +617,17 @@ def command_run(args) -> int:
             result["server_pin"] = None if known is None else {
                 **known, "revision": args.server_revision,
                 "binary_matches": result["identity"]["server"].get("sha256") == known["binary_sha256"]}
-            result["server_mode"] = F.VARIANTS[args.variant]["server_mode"]
+            result["server_mode"] = F.VARIANTS.get(args.variant, {}).get("server_mode")
+            if hold:
+                client_dir = Path(args.stock_client).expanduser().resolve()
+                result["stock_client"] = {"dir": str(client_dir),
+                                          "files": {name: file_identity(client_dir / name)
+                                                    for name in STOCK_CLIENT_FILES}}
+                # A throwaway login for the hand-played client, on the account the guest seeds the character on.
+                # It lives only in the run's (deleted) database; the host removes this file after the run.
+                hold_file = run_dir / "inputs/hold.json"
+                hold_file.write_text(json.dumps({"account": HOLD_ACCOUNT, "password": secrets.token_hex(6)}))
+                hold_file.chmod(0o600)
             if args.variant == "ctl-wait" and args.evidence != "observer":
                 raise UsageError("the ctl-wait variant times its waits against the observer: observer mode only")
             if parked not in (0, F.WAIT_LIMIT):
@@ -580,7 +653,7 @@ def command_run(args) -> int:
             try:
                 with harness_lock(state_root):
                     try:
-                        state["daemon"] = daemon = Daemon(state_root, run_id)
+                        state["daemon"] = daemon = Daemon(state_root, run_id, network=hold)
                         daemon.start()
                         if daemon.docker("image", "inspect", args.image, check=False).returncode != 0:
                             raise EnvironmentFailure(f"image {args.image} missing; run 'prepare-image' first")
@@ -595,6 +668,11 @@ def command_run(args) -> int:
                                     "--native", "/inputs/native", "--client", "/inputs/client",
                                     "--maps", "/inputs/maps", "--variant", args.variant,
                                     "--launcher-contract", result["launcher_contract"]]
+                            if hold:
+                                daemon.publish_udp(F.HOLD_ADDRESS, F.NATIVE_PORTS)
+                                print(json.dumps({"hold": str(run_dir / "inputs/hold.json"),
+                                                  "ready_when": str(out / "progress.json") + " shows hold running",
+                                                  "stop": f"touch {out / 'hold-stop'}"}), flush=True)
                         else:
                             argv = (["python3", "-B", "-s", "-E",
                                      "/journey/census.py" if args.census else "/journey/guest.py", "--output", "/output",
@@ -607,11 +685,12 @@ def command_run(args) -> int:
                                     + (["--no-wait-route"] if (result["identity"]["client"].get("validation_pin")
                                                                or {"wait_route": True}).get("wait_route") is not True
                                        else []))
-                        container.create(args.image, mounts, argv)
+                        container.create(args.image, mounts, argv, network="host" if hold else "none")
                         result["environment"] = {"daemon": daemon.record, "container_argv": container.argv}
                         pre["environment"] = {"name": "environment", "status": "pass",
                                               "seconds": round(time.monotonic() - at, 3)}
-                        run = container.run(run_dir / "guest.log", NATIVE_GUEST_TIMEOUT if args.native else GUEST_TIMEOUT)
+                        run = container.run(run_dir / "guest.log", HOLD_GUEST_TIMEOUT if hold else
+                                            NATIVE_GUEST_TIMEOUT if args.native else GUEST_TIMEOUT)
                         result["container"] = run
                         guest = read_guest_json(out / "guest-result.json")
                         if guest is None:
@@ -711,9 +790,10 @@ def command_run(args) -> int:
         if run_dir and args.native:
             # The bundle copy holds the private dump, and output/native/db its import; the guest removes the
             # import, but a killed guest cannot. The bundle itself remains the source.
-            private = [run_dir / "inputs/native", run_dir / "output/native/db", run_dir / "output/native/shared"]
+            private = [run_dir / "inputs/native", run_dir / "output/native/db", run_dir / "output/native/shared",
+                       run_dir / "inputs/hold.json"]
             for path in private:
-                shutil.rmtree(path, ignore_errors=True)
+                shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
             result.setdefault("artifacts", {})["native_private_removed"] = not any(p.exists() for p in private)
         if run_dir and run_dir.exists():
             logs = run_dir / "output" / "logs"
@@ -724,6 +804,8 @@ def command_run(args) -> int:
             artifacts["state"] = str(run_dir / "output" / "state")
             artifacts["result"] = str(run_dir / "result.json")
             write_json(run_dir / "result.json", result)
+            if result.get("stock_client"):
+                write_json(run_dir / "manifest.json", hold_manifest(result, guest_rows))
         summary = {k: result.get(k) for k in ("status", "exit_code", "first_failed_milestone")}
         summary["message"] = (result.get("failure") or {}).get("message")
         summary["result"] = str(run_dir / "result.json") if run_dir else None
@@ -974,8 +1056,10 @@ def parser() -> argparse.ArgumentParser:
                           "(clients with POST /v2/player/wait; not with the ctl variants)")
     run.add_argument("--census", action="store_true",
                      help="also record a passive datagram census (output/evidence/transport-census.json)")
-    run.add_argument("--variant", choices=sorted(F.VARIANTS), default="routine",
-                     help="routine (default, ~40 s) or kill-respawn (fast-respawn mode, ~60 s)")
+    run.add_argument("--variant", choices=sorted(set(F.VARIANTS) | set(F.NATIVE_VARIANTS)), default="routine",
+                     help="routine (default, ~40 s) or kill-respawn (fast-respawn mode, ~60 s); native hold waits "
+                          "for a hand-played stock client")
+    run.add_argument("--stock-client", help="hold only: the stock RoF2 client directory, hashed for the manifest")
     run.set_defaults(func=command_run)
     prep = sub.add_parser("prepare-image", help="load the runtime image into the harness data root")
     prep.add_argument("--archive", required=True)
