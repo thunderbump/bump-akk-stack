@@ -59,10 +59,6 @@ RESPAWN_WINDOW = (5.0, 30.0)
 RELOG_TOLERANCE = 0.5
 SECOND_RAT_SPAWN_ID = 10865  # the Rust hunting modes' second rat (bump-eqemu-rust PR 21)
 POLL = 0.5  # each transcript read decodes the whole capture so far: keep it off the one CPU
-HOLD_FILE = Path("/inputs/hold.json")  # {"account", "password"}: the stock client's throwaway login
-HOLD_STOP = Path("/output/hold-stop")
-HOLD_TIMEOUT = 2700.0  # 45 minutes for one hand-played session
-HOLD_MAX_DATAGRAMS = 400000  # the routine journey captures about 900
 
 
 def content_sql(variant: str) -> str:
@@ -129,9 +125,6 @@ class NativeJourney(guest.Journey):
         self.db = None
         # The address native gives clients for world and zone. Loopback, except in a hold run.
         self.address = F.HOLD_ADDRESS if self.variant == "hold" else "127.0.0.1"
-        if self.variant == "hold":
-            self.max_datagrams = HOLD_MAX_DATAGRAMS
-            self.undecoded_fails = False
 
     # ---- native processes -------------------------------------------------
     def sql(self, text: str, capture=False) -> str:
@@ -244,11 +237,8 @@ class NativeJourney(guest.Journey):
 
     # ---- milestones ---------------------------------------------------------
     def m_server_start(self, ev):
-        user = "jrny" + secrets.token_hex(8)
-        password, token = secrets.token_hex(24), secrets.token_hex(32)
-        if self.variant == "hold":  # the stock client logs in to the seeded character's account
-            hold = json.loads(HOLD_FILE.read_text())
-            user, password = hold["account"], hold["password"]
+        user, password = self.hold_login("jrny" + secrets.token_hex(8), secrets.token_hex(24))
+        token = secrets.token_hex(32)
         self.secrets = [user, password, token]
         private = Path("/tmp/journey")
         private.mkdir(mode=0o700)
@@ -268,6 +258,7 @@ class NativeJourney(guest.Journey):
         self.start_world_and_zone("1")
         self.endpoints = ENDPOINTS
         self.seed_character(ev)
+        self.hold_watch = [self.login, self.world, self.zone]
         self.start_transcript(ENDPOINTS)
         ev["endpoints"] = ENDPOINTS._asdict()
 
@@ -284,14 +275,6 @@ class NativeJourney(guest.Journey):
         ev["seed_exit"] = seed.exit
         require(seed.exit["group_absent"], "seed client processes remain")
         del self.profile["login"]["character_create"]
-
-    def m_hold(self, ev):
-        """Capture a hand-played session until the host creates the stop file (central-9lwd)."""
-        ev["address"] = self.address
-        ev["ready_utc"] = guest.utc()
-        self.wait(HOLD_STOP.exists, HOLD_TIMEOUT, "the host's hold-stop file", interval=1.0,
-                  watch=[self.login, self.world, self.zone])
-        ev["stop_utc"] = guest.utc()
 
     def m_entry(self, ev):
         self.client = self.start_client("client1", self.endpoints)

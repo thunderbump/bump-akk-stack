@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "qeynos2-journey"))
 
 import fixture as F  # noqa: E402
+import transcript  # noqa: E402
 import host  # noqa: E402
 
 
@@ -164,6 +165,11 @@ class FakeDaemon:
     def __init__(self, state_root, run_id, network=False):
         self.started = False
         self.record = {}
+        self.network = network
+        type(self).last = self
+
+    def publish_udp(self, address, ports):
+        self.record["published"] = [{"parentIP": address, "parentPort": port, "proto": "udp"} for port in ports]
 
     def start(self):
         self.started = True
@@ -185,6 +191,8 @@ class FakeContainer:
 
     def create(self, image, mounts, argv, workdir="/", network="none"):
         self.created = True
+        type(self).last_network = network
+        type(self).saw_hold_file = (mounts[1][0] / "hold.json").is_file()
         type(self).last_argv = argv
         self.out = mounts[2][0]
 
@@ -236,6 +244,33 @@ class RunVerdict(unittest.TestCase):
                       ["--variant", "hold", "--stock-client", str(client_dir)]):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(quiet(host.main, self.argv + extra), host.EXIT_USAGE, extra)
+
+    def test_a_rust_hold_publishes_and_names_the_rust_commit(self):
+        stock = self.root / "stock"
+        stock.mkdir()
+        for name in host.STOCK_CLIENT_FILES:
+            (stock / name).write_bytes(name.encode())
+        names = F.VARIANTS["hold"]["milestones"]
+        self.argv += ["--variant", "hold", "--stock-client", str(stock), "--server-revision", "a" * 40]
+        code, result = self.run_with(guest=guest_result(names=names))
+        self.assertEqual((code, result["status"]), (0, "PASS"))
+        self.assertTrue(FakeDaemon.last.network)
+        self.assertEqual((FakeContainer.last_network, FakeContainer.saw_hold_file), ("host", True))
+        run_dir = next((self.root / "runs").glob("*"))
+        self.assertFalse((run_dir / "inputs/hold.json").exists())
+        manifest = json.loads((run_dir / "manifest.json").read_text())
+        self.assertEqual((manifest["server_kind"], manifest["rust"]["revision"], manifest["native"]),
+                         ("rust", "a" * 40, None))
+        self.assertEqual([p["parentPort"] for p in manifest["published"]], list(F.NATIVE_PORTS))
+        self.assertEqual({p["parentIP"] for p in manifest["published"]}, {F.HOLD_ADDRESS})
+
+    def test_a_rust_hold_needs_its_revision_and_plain_observer_evidence(self):
+        stock = str(self.root / "stock")
+        for extra in ([], ["--server-revision", "a" * 40, "--census"],
+                      ["--server-revision", "a" * 40, "--evidence", "client-api"]):
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = quiet(host.main, self.argv + ["--variant", "hold", "--stock-client", stock] + extra)
+            self.assertEqual(code, host.EXIT_USAGE, extra)
 
     def test_hold_manifest_copies_the_result(self):
         result = {"run_id": "r", "status": "PASS", "stock_client": {"files": {"eqgame.exe": {"sha256": "a"}}},
@@ -539,6 +574,22 @@ class NativeVariants(unittest.TestCase):
             self.assertEqual(journey.milestones, F.NATIVE_VARIANTS[variant])
             self.assertEqual(journey.address, F.HOLD_ADDRESS if variant == "hold" else "127.0.0.1")
             self.assertEqual(journey.undecoded_fails, variant != "hold")
+
+    def test_a_hold_journey_logs_in_with_the_hosts_account(self):
+        import guest  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            hold = Path(tmp) / "hold.json"
+            hold.write_text(json.dumps({"account": "stockcap", "password": "p"}))
+            saved, guest.HOLD_FILE = guest.HOLD_FILE, hold
+            try:
+                for variant, want in (("hold", ("stockcap", "p")), ("routine", ("u", "w"))):
+                    args = argparse.Namespace(output="/out", server="/s", client="/c", maps="/m", variant=variant)
+                    journey = guest.Journey(args)
+                    self.assertEqual(journey.hold_login("u", "w"), want)
+                    self.assertEqual(journey.max_datagrams,
+                                     guest.HOLD_MAX_DATAGRAMS if variant == "hold" else transcript.MAX_DATAGRAMS)
+            finally:
+                guest.HOLD_FILE = saved
 
 
 if __name__ == "__main__":

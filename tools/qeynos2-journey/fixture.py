@@ -144,6 +144,8 @@ VARIANTS = {
     "ctl-wait": {"server_mode": SERVER_MODE,
                  "milestones": ("observer_self_check", "server_start", "wait_launch", "wait_motion", "wait_combat",
                                 "wait_timeout", "wait_limit", "wait_cli", "wait_report")},
+    # One hand-played stock RoF2 client session on published ports (central-ojv4.3), as NATIVE_VARIANTS["hold"].
+    "hold": {"server_mode": SERVER_MODE, "milestones": ("observer_self_check", "server_start", "hold")},
 }
 CTL_VARIANTS = ("ctl", "ctl-short", "ctl-wait")
 
@@ -160,6 +162,8 @@ NATIVE_VARIANTS = {
 }
 NATIVE_PORTS = (5999, 9000, 7001)  # native login, world and zone UDP ports, published in a hold run
 HOLD_ADDRESS = "192.168.1.230"  # the one host address a hold run publishes on (Brian, 2026-11-30)
+# Set for the Rust server in a hold run: it advertises this address and binds NATIVE_PORTS (bump-eqemu-rust).
+RUST_PUBLIC_HOST_ENV = "BUMP_EQEMU_RUST_PUBLIC_HOST"
 # Native releases by source revision: the hash of each binary a native
 # bundle must carry to be recorded as that pin (a different bundle is
 # recorded, not refused). bf50825 is bump-EQEmu master as released in
