@@ -10,8 +10,10 @@ that does not (Rust) produce the same rows.
 Session layer, from the session response (``00 02``: connect code u32,
 encode key u32, CRC bytes u8, encode pass 1 u8, encode pass 2 u8, max length
 u32, all big-endian): every later datagram except a session request or
-response carries ``crc_bytes`` trailing CRC bytes, which are stripped, not
-checked. Encode passes are undone in reverse order. Compression (pass 1)
+response carries ``crc_bytes`` trailing CRC bytes, which are checked and
+stripped. The CRC is native's (``common/net/crc32.cpp`` ``Crc32(data, size,
+key)``): CRC-32 over the encode key's four little-endian bytes then the
+datagram, its low ``crc_bytes`` bytes stored big-endian. Encode passes are undone in reverse order. Compression (pass 1)
 starts after the 2-byte header of a protocol packet, or after byte 0 of a raw
 application packet: ``5a`` means zlib data follows, ``a5`` means raw data
 follows. A client session disconnect (``00 05`` and the session's connect
@@ -37,6 +39,14 @@ Rows (``transcript.jsonl``, one JSON object per line, in capture order):
   (credentials and session keys);
 * ``{"layer": "undecoded", "t", "stream", "dir", "len", "reason"}``.
 
+Every session, app and undecoded row after the session response also has
+``crc`` (``ok``, ``bad``, or null when the session has no CRC) and
+``framing``, the layers it came through, outermost first: ``zlib`` or
+``uncompressed`` (the compression flag), ``combined`` (``00 03``),
+``reliable`` or ``fragment`` (``00 09``-``00 10``), and ``app_combined``
+(``00 19``). An assembled fragment's ``crc`` is ``bad`` if any piece's is,
+and it records ``fragments``, the number of pieces.
+
 ``t`` is seconds since capture start. ``stream`` is ``login``, ``world`` or
 ``zone`` by server port, and ``dir`` is ``c2s`` or ``s2c``.
 """
@@ -58,8 +68,9 @@ SESSION_NAMES = {0x01: "session_request", 0x02: "session_response", 0x05: "sessi
 class Capture:
     """Keeps (t, src_port, dst_port, payload) for every UDP datagram touching ``ports``."""
 
-    def __init__(self, ports: dict[int, str]):
+    def __init__(self, ports: dict[int, str], max_datagrams: int = MAX_DATAGRAMS):
         self.ports = dict(ports)
+        self.max_datagrams = max_datagrams
         self.started = time.monotonic()
         self.datagrams: list[tuple[float, int, int, bytes]] = []
         self.marks: list[tuple[float, str]] = []
@@ -96,7 +107,7 @@ class Capture:
                 with self._lock:
                     if src not in self.ports and dst not in self.ports:
                         continue
-                    if len(self.datagrams) >= MAX_DATAGRAMS:
+                    if len(self.datagrams) >= self.max_datagrams:
                         self.error = "datagram budget"
                         return
                     self.datagrams.append((time.monotonic() - self.started, src, dst, payload))
@@ -114,13 +125,26 @@ class Capture:
         return rows
 
 
-def _decompress(data: bytes, offset: int) -> bytes:
+def _decompress(data: bytes, offset: int, framing: list) -> bytes:
     flag = data[offset:offset + 1]
     if flag == b"\x5a":
-        return data[:offset] + zlib.decompress(data[offset + 1:])
+        out = data[:offset] + zlib.decompress(data[offset + 1:])
+        framing.append("zlib")
+        return out
     if flag == b"\xa5":
+        framing.append("uncompressed")
         return data[:offset] + data[offset + 1:]
     return data
+
+
+def crc_check(payload: bytes, size: int, key: int) -> str | None:
+    """Native's session CRC (``Crc32(data, size, key)``): ``ok`` or ``bad``, None without one."""
+    if size not in (2, 4):
+        return None
+    if len(payload) < size:
+        return "bad"
+    calculated = zlib.crc32(payload[:-size], zlib.crc32(key.to_bytes(4, "little"))) & ((1 << (8 * size)) - 1)
+    return "ok" if calculated == int.from_bytes(payload[-size:], "big") else "bad"
 
 
 def _app(data: bytes) -> list[tuple[int, bytes, bool]]:
@@ -145,9 +169,11 @@ class _Session:
     def __init__(self, key, connect_code: bytes = b""):
         self.key = key
         self.connect_code = connect_code
+        self.encode_key = 0  # seeds the CRC
         self.crc = 0
         self.passes = (0, 0)
-        self.reliable: dict[tuple[str, int], dict[int, tuple[float, int, bytes]]] = {}
+        # (direction, channel) -> seq -> (t, kind, data, framing, crc) of the first copy
+        self.reliable: dict[tuple[str, int], dict[int, tuple]] = {}
 
 
 def decode(datagrams, ports: dict[int, str]) -> list[dict]:
@@ -161,33 +187,30 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
         every.append(sessions[key])
         return sessions[key]
 
-    def protocol(t, base, stream_dir, session, data):
-        if data[:1] != b"\x00":
+    def protocol(t, base, stream_dir, session, data, framing):
+        if data[:1] != b"\x00" or data[1] == 0x19:  # raw app data, or an app combined packet outside a reliable one
+            inner = framing + (["app_combined"] if data[:2] == b"\x00\x19" else [])
             for opcode, body, zero in _app(data):
                 rows.append({**base, "layer": "app", "t": t, "reliable": False, "seq": None,
                              "opcode": f"0x{opcode:04x}", "len": len(body), "body": body.hex(),
-                             **({"zero_prefix": True} if zero else {})})
+                             **({"zero_prefix": True} if zero else {}), "framing": inner})
             return
         op = data[1]
-        if op == 0x19:  # an application combined packet sent outside a reliable one
-            for opcode, body, zero in _app(data):
-                rows.append({**base, "layer": "app", "t": t, "reliable": False, "seq": None,
-                             "opcode": f"0x{opcode:04x}", "len": len(body), "body": body.hex(),
-                             **({"zero_prefix": True} if zero else {})})
-        elif op == 0x03:
+        if op == 0x03:
             at = 2
             while at < len(data):
                 size = data[at]
-                protocol(t, base, stream_dir, session, data[at + 1:at + 1 + size])
+                protocol(t, base, stream_dir, session, data[at + 1:at + 1 + size], framing + ["combined"])
                 at += 1 + size
         elif 0x09 <= op <= 0x10:
             seq = int.from_bytes(data[2:4], "big")
             channel = (op - 0x09) % 4
             kind = "packet" if op <= 0x0c else "fragment"
-            session.reliable.setdefault((stream_dir, channel), {}).setdefault(seq, (t, kind, data[4:]))
+            session.reliable.setdefault((stream_dir, channel), {}).setdefault(
+                seq, (t, kind, data[4:], framing + ["reliable" if kind == "packet" else "fragment"], base["crc"]))
         else:
             rows.append({**base, "layer": "session", "t": t,
-                         "kind": SESSION_NAMES.get(op, f"0x{op:02x}"), "len": len(data)})
+                         "kind": SESSION_NAMES.get(op, f"0x{op:02x}"), "len": len(data), "framing": framing})
 
     for t, src, dst, payload in datagrams:
         t = round(t, 4)
@@ -207,17 +230,20 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
             continue
         session = sessions.get(key) or new_session(key)
         if payload[:2] == b"\x00\x02" and len(payload) >= 15:
+            session.encode_key = int.from_bytes(payload[6:10], "big")
             session.crc = payload[10]
             session.passes = (payload[11], payload[12])
             rows.append({**base, "layer": "session", "t": t, "kind": "session_response", "len": len(payload),
                          "crc_bytes": session.crc, "encode_passes": list(session.passes)})
             continue
         data = payload[:len(payload) - session.crc] if session.crc else payload
+        base["crc"] = crc_check(payload, session.crc, session.encode_key)
+        framing: list[str] = []
         try:
             for encode in reversed(session.passes):
                 if encode == 1:
                     try:
-                        data = _decompress(data, 2 if data[:1] == b"\x00" else 1)
+                        data = _decompress(data, 2 if data[:1] == b"\x00" else 1, framing)
                     except zlib.error:
                         # The client's OP_SessionDisconnect at logout is sent unencoded, and its connect code can
                         # start with a byte that looks like the 0x5a flag (native run 20261130T220352Z-5711b5).
@@ -227,7 +253,7 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
                             raise
                 elif encode == 4:
                     raise ValueError("xor encode pass")
-            protocol(t, {**base, "_session": session}, direction, session, data)
+            protocol(t, {**base, "_session": session}, direction, session, data, framing)
         except (ValueError, zlib.error, IndexError) as error:
             rows.append({**base, "layer": "undecoded", "t": t, "len": len(payload), "reason": str(error)})
 
@@ -239,19 +265,25 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
         for (direction, channel), by_seq in session.reliable.items():
             pending = None
             for seq in sorted(by_seq):
-                t, kind, data = by_seq[seq]
+                t, kind, data, framing, crc = by_seq[seq]
+                extra = {}
                 if kind == "fragment":
                     if pending is None:
-                        pending = [seq, int.from_bytes(data[:4], "big"), bytearray(data[4:])]
+                        pending = [seq, int.from_bytes(data[:4], "big"), bytearray(data[4:]), framing, [crc]]
                     else:
                         pending[2] += data
+                        pending[4].append(crc)
                     if len(pending[2]) < pending[1]:
                         continue
-                    seq, data, pending = pending[0], bytes(pending[2]), None
+                    seq, data, framing, crcs, pending = pending[0], bytes(pending[2]), pending[3], pending[4], None
+                    crc = "bad" if "bad" in crcs else crcs[0]
+                    extra = {"fragments": len(crcs)}
+                if data[:2] == b"\x00\x19":
+                    framing = framing + ["app_combined"]
                 for opcode, body, zero in _app(data):
                     row = {"_session": session, "stream": stream, "dir": direction, "layer": "app", "t": t, "reliable": True,
                            "seq": seq, "opcode": f"0x{opcode:04x}", "len": len(body), "body": body.hex(),
-                           **({"zero_prefix": True} if zero else {})}
+                           **({"zero_prefix": True} if zero else {}), "crc": crc, "framing": framing, **extra}
                     rows.append(row)
     rows.sort(key=lambda r: (r["t"], r.get("seq") if r.get("seq") is not None else -1))
     for row in rows:

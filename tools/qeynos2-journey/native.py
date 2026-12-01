@@ -15,6 +15,12 @@ back, as native NPCs do, but with min/max damage 1, so the monk survives the jou
 Native has no typed trace, so milestones check outcomes only: the client's
 state and the application-layer transcript (``transcript.py``), which is the
 evidence. Client receipts are never evidence.
+
+The ``hold`` variant (central-9lwd) runs no headless journey. Native
+advertises the host's ``--publish`` address, the host publishes the UDP login,
+world and zone ports there, and the guest seeds the character on the account
+in ``/inputs/hold.json``, then captures until the host creates
+``/output/hold-stop``, while someone plays the stock RoF2 client by hand.
 """
 from __future__ import annotations
 
@@ -39,7 +45,7 @@ from checks import CheckFailed, require
 
 ROOT = Path("/output/native")
 Endpoints = collections.namedtuple("Endpoints", "login world zone")
-ENDPOINTS = Endpoints(login=5999, world=9000, zone=7001)
+ENDPOINTS = Endpoints(*F.NATIVE_PORTS)
 WORLD_LOGIN_PORT = 5998  # world's TCP link to loginserver
 WORLD_LONG_NAME = F.WORLD_NAME
 DB_VERSION = "9328\t9055\t0"  # bump-EQEmu bf50825 common/version.h:41-43
@@ -53,6 +59,10 @@ RESPAWN_WINDOW = (5.0, 30.0)
 RELOG_TOLERANCE = 0.5
 SECOND_RAT_SPAWN_ID = 10865  # the Rust hunting modes' second rat (bump-eqemu-rust PR 21)
 POLL = 0.5  # each transcript read decodes the whole capture so far: keep it off the one CPU
+HOLD_FILE = Path("/inputs/hold.json")  # {"account", "password"}: the stock client's throwaway login
+HOLD_STOP = Path("/output/hold-stop")
+HOLD_TIMEOUT = 2700.0  # 45 minutes for one hand-played session
+HOLD_MAX_DATAGRAMS = 400000  # the routine journey captures about 900
 
 
 def content_sql(variant: str) -> str:
@@ -117,6 +127,12 @@ class NativeJourney(guest.Journey):
         self.native = Path(args.native)
         self.milestones = F.NATIVE_VARIANTS[self.variant]
         self.db = None
+        # The address native gives clients for world and zone. Loopback, except in a hold run.
+        self.address = args.publish or "127.0.0.1"
+        if self.variant == "hold":
+            require(args.publish, "the hold variant needs --publish")
+            self.max_datagrams = HOLD_MAX_DATAGRAMS
+            self.undecoded_fails = False
 
     # ---- native processes -------------------------------------------------
     def sql(self, text: str, capture=False) -> str:
@@ -166,8 +182,10 @@ class NativeJourney(guest.Journey):
             shutil.copyfile(self.native / "login" / name, ROOT / name)
         config = {"server": {
             "auto_database_updates": "false",
-            "world": {"shortname": "nativeq2", "longname": WORLD_LONG_NAME, "address": "127.0.0.1",
-                      "localaddress": "127.0.0.1", "key": secrets.token_hex(16),
+            # The zone advertises these too (zone/worldserver.cpp:156-160), and the login server picks
+            # localaddress for a private or same-IP client (loginserver/world_server_manager.cpp:139-141).
+            "world": {"shortname": "nativeq2", "longname": WORLD_LONG_NAME, "address": self.address,
+                      "localaddress": self.address, "key": secrets.token_hex(16),
                       "tcp": {"ip": "127.0.0.1", "port": str(ENDPOINTS.world)},
                       "telnet": {"ip": "127.0.0.1", "port": "9001", "enabled": "false"},
                       "loginserver": {"host": "127.0.0.1", "port": str(WORLD_LOGIN_PORT)}},
@@ -229,6 +247,9 @@ class NativeJourney(guest.Journey):
     def m_server_start(self, ev):
         user = "jrny" + secrets.token_hex(8)
         password, token = secrets.token_hex(24), secrets.token_hex(32)
+        if self.variant == "hold":  # the stock client logs in to the seeded character's account
+            hold = json.loads(HOLD_FILE.read_text())
+            user, password = hold["account"], hold["password"]
         self.secrets = [user, password, token]
         private = Path("/tmp/journey")
         private.mkdir(mode=0o700)
@@ -237,7 +258,7 @@ class NativeJourney(guest.Journey):
         self.profile = {
             "login": {"login_host": "127.0.0.1", "login_port": 0, "world_port": 0, "username": user,
                       "password": password, "character_name": F.CHARACTER, "character_create": CREATE},
-            "expected_world": {"name": WORLD_LONG_NAME, "host": "127.0.0.1"},
+            "expected_world": {"name": WORLD_LONG_NAME, "host": self.address},
             "api_port": guest.API_PORT, "control_token": token, "maps_dir": str(self.maps),
         }
         self.api = guest.Api(token)
@@ -264,6 +285,14 @@ class NativeJourney(guest.Journey):
         ev["seed_exit"] = seed.exit
         require(seed.exit["group_absent"], "seed client processes remain")
         del self.profile["login"]["character_create"]
+
+    def m_hold(self, ev):
+        """Capture a hand-played session until the host creates the stop file (central-9lwd)."""
+        ev["address"], ev["endpoints"] = self.address, ENDPOINTS._asdict()
+        ev["ready_utc"] = guest.utc()
+        self.wait(HOLD_STOP.exists, HOLD_TIMEOUT, "the host's hold-stop file", interval=1.0,
+                  watch=[self.login, self.world, self.zone])
+        ev["stop_utc"] = guest.utc()
 
     def m_entry(self, ev):
         self.client = self.start_client("client1", self.endpoints)
@@ -421,6 +450,7 @@ def main(argv=None) -> int:
     parser.add_argument("--maps", required=True)
     parser.add_argument("--variant", choices=sorted(F.NATIVE_VARIANTS), default="routine")
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
+    parser.add_argument("--publish", help="hold only: the host address native gives clients")
     args = parser.parse_args(argv)
     args.server, args.evidence, args.attack_confirmation = None, "observer", "auto"
     os.umask(0o077)

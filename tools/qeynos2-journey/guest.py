@@ -245,6 +245,8 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         self.api = None
         self.facts = {}
         self.capture = None  # the application-layer transcript (observer mode)
+        self.max_datagrams = T.MAX_DATAGRAMS
+        self.undecoded_fails = True  # a hold run keeps undecoded datagrams as findings
 
     # ---- plumbing -------------------------------------------------------
     def scrub(self, text: str) -> str:
@@ -392,7 +394,7 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         if self.capture:
             self.capture.add_ports(ports)
         else:
-            self.capture = T.Capture(ports)
+            self.capture = T.Capture(ports, self.max_datagrams)
 
     def save_transcript(self) -> None:
         capture, self.capture = self.capture, None
@@ -402,7 +404,8 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         undecoded = sum(1 for r in rows if r["layer"] == "undecoded")
         self.result["transcript"] = {"file": str(path.relative_to(self.out)), "rows": len(rows),
                                      "datagrams": len(capture.datagrams), "undecoded": undecoded,
-                                     "error": capture.error or (f"{undecoded} undecoded datagrams" if undecoded else None)}
+                                     "error": capture.error or (f"{undecoded} undecoded datagrams"
+                                                                if undecoded and self.undecoded_fails else None)}
 
     def cleanup(self):
         if self.parker is not None:

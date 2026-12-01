@@ -331,3 +331,60 @@ class CompareTest(unittest.TestCase):
         self.assertTrue(compare.gameplay(native, far, native, self.results))
         many = [mark] + [update(-931.25, 0.1 + i / 100) for i in range(5)]
         self.assertTrue(compare.gameplay(native, many, native, self.results))
+
+
+def native_crc(data: bytes, key: int) -> int:
+    """common/net/crc32.cpp Crc32(data, size, key), ported loop for loop (table built from the reflected polynomial)."""
+    table = []
+    for n in range(256):
+        c = n
+        for _ in range(8):
+            c = (c >> 1) ^ 0xEDB88320 if c & 1 else c >> 1
+        table.append(c)
+    crc = 0xffffffff
+    for byte in [(key >> (i * 8)) & 0xff for i in range(4)] + list(data):
+        crc = (crc >> 8) ^ table[(crc ^ byte) & 0xff]
+    return ~crc & 0xffffffff
+
+
+class FramingAndCrcTest(unittest.TestCase):
+    KEY = 0x12345678
+
+    def signed(self, packet: bytes) -> bytes:
+        return packet + struct.pack(">H", native_crc(packet, self.KEY) & 0xffff)
+
+    def rows(self, packets):
+        head = [(0.0, CLIENT, ZONE, b"\x00\x01" + bytes(12)),
+                (0.01, ZONE, CLIENT, b"\x00\x02" + struct.pack(">II", 1, self.KEY) + bytes([2, 1, 0])
+                 + struct.pack(">I", 512))]
+        return transcript.decode(head + [(0.1 + i / 100, s, d, p) for i, (s, d, p) in enumerate(packets)], PORTS)
+
+    def test_crc_is_checked_with_the_encode_key(self):
+        good = self.signed(b"\x00\x09\xa5\x00\x00" + app(0x1111, b"a"))
+        bad = good[:-1] + bytes([good[-1] ^ 1])
+        rows = [r for r in self.rows([(ZONE, CLIENT, good), (CLIENT, ZONE, bad)]) if r["layer"] == "app"]
+        self.assertEqual([(r["opcode"], r["crc"]) for r in rows], [("0x1111", "ok"), ("0x1111", "bad")])
+
+    def test_framing_names_each_layer(self):
+        inner = reliable(0, b"\x00\x19" + bytes([3]) + app(0x2222, b"b") + bytes([3]) + app(0x3333, b"c"))
+        combined = b"\x00\x03" + bytes([len(inner)]) + inner + bytes([4]) + b"\x00\x15\x00\x00"
+        body = zlib.compress(combined[2:])
+        packets = [(ZONE, CLIENT, self.signed(b"\x00\x03\x5a" + body)),
+                   (CLIENT, ZONE, self.signed(b"\x44\xa5\x44d"))]  # raw app data: the flag follows byte 0
+        rows = self.rows(packets)
+        app_framing = [(r["opcode"], r["framing"], r["crc"]) for r in rows if r["layer"] == "app"]
+        self.assertEqual(app_framing, [
+            ("0x2222", ["zlib", "combined", "reliable", "app_combined"], "ok"),
+            ("0x3333", ["zlib", "combined", "reliable", "app_combined"], "ok"),
+            ("0x4444", ["uncompressed"], "ok")])
+        ack = [r for r in rows if r.get("kind") == "ack"][0]
+        self.assertEqual((ack["framing"], ack["crc"]), (["zlib", "combined"], "ok"))
+
+    def test_a_fragment_with_a_bad_piece_is_bad(self):
+        whole = app(0x5555, bytes(range(60)))
+        first = self.signed(b"\x00\x0d\xa5\x00\x00" + struct.pack(">I", len(whole)) + whole[:30])
+        second = self.signed(b"\x00\x0d\xa5\x00\x01" + whole[30:])
+        rows = [r for r in self.rows([(ZONE, CLIENT, first), (ZONE, CLIENT, second[:-1] + b"\x00")])
+                if r["layer"] == "app"]
+        self.assertEqual([(r["opcode"], r["len"], r["crc"], r["fragments"], r["framing"]) for r in rows],
+                         [("0x5555", 60, "bad", 2, ["uncompressed", "fragment"])])

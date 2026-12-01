@@ -598,13 +598,51 @@ Native has no typed trace, so its milestones check outcomes only
 | `restart` | Zone and world stop and start again. |
 | `relog` | The client is Ready within 0.5 units of its camp position. SIGTERM ends it with `signal_logout`, `observed` `server_disconnect`, because native closes the session on `OP_Logout`. |
 
+### Stock client hold (central-9lwd)
+
+```sh
+docker stop eqemu-login-loginserver-1 eqemu-upstream-eqemu-server-1  # they hold 5999 and 9000 on that address
+scripts/qeynos2-journey run --native BUNDLE --variant hold --publish 192.168.1.230 \
+  --stock-client /home/bump/Projects/eqclient/Everquest-RoF2 \
+  --client /abs/eqoxide-headless-eb68b87 --client-revision eb68b874… --maps /abs/maps
+# when output/progress.json shows hold running, play; then:
+touch RUN_DIR/output/hold-stop
+docker start eqemu-login-loginserver-1 eqemu-upstream-eqemu-server-1
+```
+
+`hold` captures one hand-played stock RoF2 session against the same pinned
+bundle and fixture. The headless client only seeds the character
+(`Clientab`) on account `stockcap`, whose throwaway password the host writes
+to `inputs/hold.json` and deletes after the run. Native gives clients the
+`--publish` address for world and zone, so the login server's local-address
+choice and the zone's IP-keyed auth both see one address.
+
+This is the one run with a network. The daemon runs without RootlessKit's
+`--detach-netns`, so the container's `--network host` is RootlessKit's
+private namespace (loopback and a slirp4netns tap), not the host's. The host
+adds UDP 5999, 9000 and 7001 on the `--publish` address only, through
+RootlessKit's API (`environment.daemon.published`). The builtin port driver
+delivers them from 127.0.0.1, so the loopback capture sees them unchanged.
+The database and world's TCP link stay on 127.0.0.1 and are not forwarded.
+The namespace can still reach out through slirp4netns, as any rootless
+container network can.
+
+The guest waits up to 45 minutes for `output/hold-stop`, with a 400,000
+datagram capture budget. Undecoded datagrams stay in the transcript as
+findings and do not fail the run. `manifest.json` beside `result.json`
+names the stock client's `eqgame.exe`, `eqmain.dll` and `EQGraphicsDX9.dll`
+hashes (`--stock-client`, never copied), the native release and dump, the
+published ports, the hold's start and stop, and the Stack commit.
+
 ## Transcripts
 
 Every observer-mode run, Rust or native, writes
 `output/evidence/transcript.jsonl` (`transcript.py`). It is one passive
 capture of every datagram on the server's login, world and zone ports, with
-the session layer undone: CRC stripped, compression undone, combined packets,
-fragments and retransmissions resolved. Each row is one application packet
+the session layer undone: CRC checked and stripped, compression undone,
+combined packets, fragments and retransmissions resolved. Each row records
+`crc` (`ok`, `bad` or null) and `framing`, the layers it came through
+(`zlib`/`uncompressed`, `combined`, `reliable`/`fragment`, `app_combined`). Each row is one application packet
 (`stream`, `dir`, `reliable`, `seq`, `opcode`, `len`, `body` in hex), a
 session row (ACK, keepalive and so on), or a mark where a milestone started.
 Login bodies and the first client world packet are redacted to their length.
@@ -695,7 +733,7 @@ instead of sharing it. The default image is the PR118 runtime image
 `sha256:630e294d…`: Debian 12, Python 3.11 and OpenSSL 3 with the legacy
 provider.
 
-The container has no network, 2 GiB memory without swap, one CPU, 256 PIDs, a
+The container has no network (except a native `hold` run), 2 GiB memory without swap, one CPU, 256 PIDs, a
 read-only root filesystem, a private `/tmp`, all capabilities dropped except
 `NET_RAW`, and `no-new-privileges`. Inputs and the harness copy are mounted
 read-only, and the run's `output/` is the only writable mount. Credentials and

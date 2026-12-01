@@ -155,7 +155,10 @@ NATIVE_VARIANTS = {
                 "restart", "relog"),
     "kill-respawn": ("observer_self_check", "server_start", "entry", "move", "stop", "target", "hit", "kill",
                      "respawn", "camp", "restart", "relog"),
+    # One hand-played stock RoF2 client session on published ports (central-9lwd): no headless journey.
+    "hold": ("observer_self_check", "server_start", "hold"),
 }
+NATIVE_PORTS = (5999, 9000, 7001)  # native login, world and zone UDP ports, published in a hold run
 # Native releases by source revision: the hash of each binary a native
 # bundle must carry to be recorded as that pin (a different bundle is
 # recorded, not refused). bf50825 is bump-EQEmu master as released in
