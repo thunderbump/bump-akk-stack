@@ -18,6 +18,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -608,8 +609,9 @@ def command_run(args) -> int:
             if hold and (args.census or args.ctl or parked or args.evidence != "observer"):
                 raise UsageError("the hold variant runs with observer evidence only, without --census, --ctl or "
                                  "--parked-waits")
-            if hold and args.server and not args.server_revision:
-                raise UsageError("a Rust hold needs --server-revision: the manifest names the Rust commit")
+            if hold and args.server and not re.fullmatch(r"[0-9a-f]{40}", args.server_revision or ""):
+                raise UsageError("a Rust hold needs --server-revision FULL_40_CHARACTER_SHA: the manifest names the "
+                                 "Rust commit")
             server = Path(args.native or args.server).expanduser()
             server = server / "bin/zone" if args.native else server
             short = sha256(server)[:8] if server.is_file() else "missing"

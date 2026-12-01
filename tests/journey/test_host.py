@@ -266,7 +266,7 @@ class RunVerdict(unittest.TestCase):
 
     def test_a_rust_hold_needs_its_revision_and_plain_observer_evidence(self):
         stock = str(self.root / "stock")
-        for extra in ([], ["--server-revision", "a" * 40, "--census"],
+        for extra in ([], ["--server-revision", "main"], ["--server-revision", "a" * 40, "--census"],
                       ["--server-revision", "a" * 40, "--evidence", "client-api"]):
             with contextlib.redirect_stderr(io.StringIO()):
                 code = quiet(host.main, self.argv + ["--variant", "hold", "--stock-client", stock] + extra)
