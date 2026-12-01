@@ -3,7 +3,7 @@
 Owns input identity, a disposable rootless Docker daemon started for one
 command, the one container it runs, result assembly and cleanup. Candidate
 binaries run only inside that container (no network, private loopback).
-The native ``hold`` variant (central-9lwd) is the one exception: its container
+The ``hold`` variant (central-9lwd native, central-ojv4.3 Rust) is the one exception: its container
 shares RootlessKit's private network namespace, and only native's three UDP
 game ports are forwarded into it from ``fixture.HOLD_ADDRESS``.
 """
@@ -18,6 +18,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -512,11 +513,15 @@ def hold_manifest(result: dict, guest_rows) -> dict:
     """What a stock-client capture was made with (central-9lwd): every value is copied from result.json."""
     hold = next((m for m in guest_rows or [] if isinstance(m, dict) and m.get("name") == "hold"), {})
     native = (result.get("identity") or {}).get("native") or {}
+    rust = (result.get("identity") or {}).get("server")
     return {
         "schema": "qeynos2-stock-capture/v1", "run_id": result["run_id"], "status": result["status"],
         "stock_client": result["stock_client"],
-        "native": {k: native.get(k) for k in ("source", "binaries", "manifest_sha256", "perl_image")},
+        "server_kind": result.get("server_kind"),
+        "native": {k: native.get(k) for k in ("source", "binaries", "manifest_sha256", "perl_image")} if native else None,
         "dump_sha256": native.get("db_sha256"),
+        "rust": {"revision": rust.get("revision"), "sha256": rust.get("sha256"), "pin": result.get("server_pin")}
+        if rust else None,
         "stack": {k: result["harness"].get(k) for k in ("commit", "dirty")},
         "published": ((result.get("environment") or {}).get("daemon") or {}).get("published"),
         "hold": {k: (hold.get("evidence") or {}).get(k) for k in ("address", "ready_utc", "stop_utc")},
@@ -599,8 +604,14 @@ def command_run(args) -> int:
                                 or args.ctl or parked):
                 raise UsageError(f"--native runs {sorted(F.NATIVE_VARIANTS)} with observer evidence only")
             hold = args.variant == "hold"
-            if hold != bool(args.stock_client) or (hold and not args.native):
-                raise UsageError("the hold variant is native only and needs --stock-client; the others do not take it")
+            if hold != bool(args.stock_client):
+                raise UsageError("the hold variant needs --stock-client; the others do not take it")
+            if hold and (args.census or args.ctl or parked or args.evidence != "observer"):
+                raise UsageError("the hold variant runs with observer evidence only, without --census, --ctl or "
+                                 "--parked-waits")
+            if hold and args.server and not re.fullmatch(r"[0-9a-f]{40}", args.server_revision or ""):
+                raise UsageError("a Rust hold needs --server-revision FULL_40_CHARACTER_SHA: the manifest names the "
+                                 "Rust commit")
             server = Path(args.native or args.server).expanduser()
             server = server / "bin/zone" if args.native else server
             short = sha256(server)[:8] if server.is_file() else "missing"
@@ -668,11 +679,6 @@ def command_run(args) -> int:
                                     "--native", "/inputs/native", "--client", "/inputs/client",
                                     "--maps", "/inputs/maps", "--variant", args.variant,
                                     "--launcher-contract", result["launcher_contract"]]
-                            if hold:
-                                daemon.publish_udp(F.HOLD_ADDRESS, F.NATIVE_PORTS)
-                                print(json.dumps({"hold": str(run_dir / "inputs/hold.json"),
-                                                  "ready_when": str(out / "progress.json") + " shows hold running",
-                                                  "stop": f"touch {out / 'hold-stop'}"}), flush=True)
                         else:
                             argv = (["python3", "-B", "-s", "-E",
                                      "/journey/census.py" if args.census else "/journey/guest.py", "--output", "/output",
@@ -685,6 +691,11 @@ def command_run(args) -> int:
                                     + (["--no-wait-route"] if (result["identity"]["client"].get("validation_pin")
                                                                or {"wait_route": True}).get("wait_route") is not True
                                        else []))
+                        if hold:
+                            daemon.publish_udp(F.HOLD_ADDRESS, F.NATIVE_PORTS)
+                            print(json.dumps({"hold": str(run_dir / "inputs/hold.json"),
+                                              "ready_when": str(out / "progress.json") + " shows hold running",
+                                              "stop": f"touch {out / 'hold-stop'}"}), flush=True)
                         container.create(args.image, mounts, argv, network="host" if hold else "none")
                         result["environment"] = {"daemon": daemon.record, "container_argv": container.argv}
                         pre["environment"] = {"name": "environment", "status": "pass",
@@ -790,11 +801,12 @@ def command_run(args) -> int:
         if run_dir and args.native:
             # The bundle copy holds the private dump, and output/native/db its import; the guest removes the
             # import, but a killed guest cannot. The bundle itself remains the source.
-            private = [run_dir / "inputs/native", run_dir / "output/native/db", run_dir / "output/native/shared",
-                       run_dir / "inputs/hold.json"]
+            private = [run_dir / "inputs/native", run_dir / "output/native/db", run_dir / "output/native/shared"]
             for path in private:
-                shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
+                shutil.rmtree(path, ignore_errors=True)
             result.setdefault("artifacts", {})["native_private_removed"] = not any(p.exists() for p in private)
+        if run_dir:
+            (run_dir / "inputs/hold.json").unlink(missing_ok=True)  # the stock client's throwaway password
         if run_dir and run_dir.exists():
             logs = run_dir / "output" / "logs"
             artifacts = result.setdefault("artifacts", {})
@@ -1057,7 +1069,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--census", action="store_true",
                      help="also record a passive datagram census (output/evidence/transport-census.json)")
     run.add_argument("--variant", choices=sorted(set(F.VARIANTS) | set(F.NATIVE_VARIANTS)), default="routine",
-                     help="routine (default, ~40 s) or kill-respawn (fast-respawn mode, ~60 s); native hold waits "
+                     help="routine (default, ~40 s) or kill-respawn (fast-respawn mode, ~60 s); hold waits "
                           "for a hand-played stock client")
     run.add_argument("--stock-client", help="hold only: the stock RoF2 client directory, hashed for the manifest")
     run.set_defaults(func=command_run)

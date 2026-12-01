@@ -599,7 +599,7 @@ Native has no typed trace, so its milestones check outcomes only
 | `restart` | Zone and world stop and start again. |
 | `relog` | The client is Ready within 0.5 units of its camp position. SIGTERM ends it with `signal_logout`, `observed` `server_disconnect`, because native closes the session on `OP_Logout`. |
 
-### Stock client hold (central-9lwd)
+### Stock client hold (central-9lwd, central-ojv4.3)
 
 ```sh
 docker stop eqemu-login-loginserver-1 eqemu-upstream-eqemu-server-1  # they hold 5999 and 9000 on that address
@@ -608,16 +608,24 @@ scripts/qeynos2-journey run --native BUNDLE --variant hold \
   --client /abs/eqoxide-headless-eb68b87 --client-revision eb68b874… --maps /abs/maps
 # when output/progress.json shows hold running, play; then:
 touch RUN_DIR/output/hold-stop
+# The Rust server instead: --server BIN --server-revision FULL_SHA in place of --native BUNDLE.
 docker start eqemu-login-loginserver-1 eqemu-upstream-eqemu-server-1
 ```
 
 `hold` captures one hand-played stock RoF2 session against the same pinned
-bundle and fixture. The headless client only seeds the character
+bundle and fixture, or against a Rust server build. The headless client only seeds the character
 (`Clientab`) on account `stockcap`, whose throwaway password the host writes
 to `inputs/hold.json` and deletes after the run. Native gives clients the
 address `fixture.HOLD_ADDRESS` (192.168.1.230, the one Brian approved) for
 world and zone, so the login server's local-address
 choice and the zone's IP-keyed auth both see one address.
+
+The Rust server seeds `Clientab` itself and logs in the hold account from
+its credentials file. The guest sets `BUMP_EQEMU_RUST_PUBLIC_HOST` to that
+address for the server only. The Rust server then advertises the address
+and binds 5999, 9000 and 7001 on 127.0.0.1 (bump-eqemu-rust central-ojv4.4).
+Its endpoints line must report exactly those ports. A Rust hold needs
+`--server-revision`, which the manifest names.
 
 This is the one run with a network. The daemon runs without RootlessKit's
 `--detach-netns`, so the container's `--network host` is RootlessKit's
@@ -637,7 +645,8 @@ traffic is in the transcript too. Their session request was not captured,
 so their rows (`crc` null) are not decoded reliably and are not the stock
 client's. `manifest.json` beside `result.json`
 names the stock client's `eqgame.exe`, `eqmain.dll` and `EQGraphicsDX9.dll`
-hashes (`--stock-client`, never copied), the native release and dump, the
+hashes (`--stock-client`, never copied), the native release and dump or the
+Rust revision and binary hash, the
 published ports, the hold's start and stop, and the Stack commit.
 
 ## Transcripts

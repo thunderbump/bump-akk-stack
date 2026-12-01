@@ -37,6 +37,11 @@ from checks import CheckFailed, require
 from servertrace import Trace
 
 API_PORT = 18766
+# The hold variant (central-9lwd, central-ojv4.3): one hand-played stock client session, no headless journey.
+HOLD_FILE = Path("/inputs/hold.json")  # {"account", "password"}: the stock client's throwaway login
+HOLD_STOP = Path("/output/hold-stop")  # the host creates it when the session is over
+HOLD_TIMEOUT = 2700.0  # 45 minutes for one hand-played session
+HOLD_MAX_DATAGRAMS = 400000  # the routine journey captures about 900
 
 
 def utc() -> str:
@@ -46,7 +51,7 @@ def utc() -> str:
 class Child:
     """One owned process. With ``stdout_log`` its stdout and stderr go to separate files."""
 
-    def __init__(self, name: str, argv: list[str], log: Path, stdout_log: Path | None = None, cwd=None):
+    def __init__(self, name: str, argv: list[str], log: Path, stdout_log: Path | None = None, cwd=None, env=None):
         self.name = name
         self.log = log
         self.stdout_log = stdout_log
@@ -55,7 +60,7 @@ class Child:
         self.started = time.monotonic()
         self.process = subprocess.Popen(
             argv, stdout=self.out_handle or self.handle,
-            stderr=self.handle if self.out_handle else subprocess.STDOUT, start_new_session=True, cwd=cwd
+            stderr=self.handle if self.out_handle else subprocess.STDOUT, start_new_session=True, cwd=cwd, env=env
         )
         self.exit = None
         self.signal_sent = None
@@ -245,8 +250,10 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         self.api = None
         self.facts = {}
         self.capture = None  # the application-layer transcript (observer mode)
-        self.max_datagrams = T.MAX_DATAGRAMS
-        self.undecoded_fails = True  # a hold run keeps undecoded datagrams as findings
+        hold = self.variant == "hold"
+        self.max_datagrams = HOLD_MAX_DATAGRAMS if hold else T.MAX_DATAGRAMS
+        self.undecoded_fails = not hold  # a hold run keeps undecoded datagrams as findings
+        self.hold_watch: list = []  # the server processes a hold run requires alive
 
     # ---- plumbing -------------------------------------------------------
     def scrub(self, text: str) -> str:
@@ -465,8 +472,9 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
 
     # ---- helpers for journey steps --------------------------------------
     def start_server(self, name: str) -> tuple[Child, object]:
+        env = {**os.environ, F.RUST_PUBLIC_HOST_ENV: F.HOLD_ADDRESS} if self.variant == "hold" else None
         server = Child(name, [self.server_bin, self.server_mode, str(self.credentials), str(self.state_dir)],
-                       self.logs / f"{name}.log")
+                       self.logs / f"{name}.log", env=env)
         self.children.append(server)
 
         def ready():
@@ -576,9 +584,24 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         ev["status"] = result["status"]
         ev["file"] = self.save_evidence("observer-self-check", result)
 
+    def hold_login(self, user: str, password: str) -> tuple[str, str]:
+        """A hold run's account and password, which the host chose for the stock client; else the given ones."""
+        if self.variant != "hold":
+            return user, password
+        hold = json.loads(HOLD_FILE.read_text())
+        return hold["account"], hold["password"]
+
+    def m_hold(self, ev):
+        """Capture a hand-played session until the host creates the stop file (central-9lwd, central-ojv4.3)."""
+        ev["address"] = F.HOLD_ADDRESS
+        ev["ready_utc"] = utc()
+        self.wait(HOLD_STOP.exists, HOLD_TIMEOUT, "the host's hold-stop file", interval=1.0, watch=self.hold_watch)
+        ev["stop_utc"] = utc()
+
     def m_server_start(self, ev):
-        user = "jrny" + secrets.token_hex(8)
-        password = C.short_password() if self.variant == "ctl-short" else secrets.token_hex(24)
+        user, password = self.hold_login(
+            "jrny" + secrets.token_hex(8),
+            C.short_password() if self.variant == "ctl-short" else secrets.token_hex(24))
         token = secrets.token_hex(32)
         self.secrets = [user, password, token]
         private = Path("/tmp/journey")
@@ -605,6 +628,10 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         endpoints = trace.endpoints()
         ev["endpoints"] = endpoints.raw
         require(endpoints.zone_id == F.ZONE_ID, f"zone_id {endpoints.zone_id}")
+        if self.variant == "hold":  # the host publishes these ports; the stock client always uses world 9000
+            ports = (endpoints.login, endpoints.world, endpoints.zone)
+            require(ports == F.NATIVE_PORTS, f"hold ports {ports}, want {F.NATIVE_PORTS}")
+            self.hold_watch = [server]
         load = trace.lines[1]
         ev["load"] = load.raw
         require(load.kind == "persistence" and load.stage == "load" and load.outcome == "seeded",
