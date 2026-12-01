@@ -1407,8 +1407,10 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
         ev["client_exit"] = {"exit": code, "seconds": round(exit_at - camp_at, 3), "signal_sent": None}
         require(code == 0, f"client exited {code} after camp")
+        # The server closes the session right after OP_Logout, as native does (bump-eqemu-rust PR 37,
+        # central-ojv4.1), so the client records server_disconnect, as in the native journey.
         self.check_exit_line(self.client, code, status="camped", command_id="journey-camp-1",
-                             observed="camp_timer_completed_logout_sent", check_reason=True)
+                             observed="server_disconnect", check_reason=True)
         ev["attack_on_at_camp"] = attack_on
         if attack_on:
             sources = {}
