@@ -43,6 +43,8 @@ Rows (``transcript.jsonl``, one JSON object per line, in capture order):
   whose pieces never complete is one undecoded row, ``reason`` ``incomplete
   fragment``, at its first piece, whose ``payload`` and ``len`` are the
   pieces' data so far; a sequence gap or a non-fragment inside one ends it.
+  After a sequence gap, each fragment piece is an undecoded row, ``fragment
+  after a gap``, until a non-fragment packet.
 
 Every row but a mark names ``client``, the client's UDP port, so sessions
 can be told apart (in a hold run, the seed client's sessions outlive the
@@ -269,6 +271,7 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
                         if not (direction == "c2s" and data[:2] == b"\x00\x05"
                                 and data[2:6] == session.connect_code):
                             raise
+                        framing.remove("zlib")  # parsed as is: it was never compressed
                 elif encode == 4:
                     raise ValueError("xor encode pass")
             protocol(t, {**base, "_session": session}, direction, session, data, framing)
@@ -288,13 +291,19 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
                 rows.append(undecoded({**base, "crc": "bad" if "bad" in pending[4] else pending[4][0]}, first[0],
                                       bytes(pending[2]), "incomplete fragment", pending[3]))
 
-            last = None
+            last, synced = None, True
             for seq in sorted(by_seq):
                 t, kind, data, framing, crc = by_seq[seq]
                 gap, last = last is not None and seq != last + 1, seq
                 if pending is not None and (gap or kind != "fragment"):
                     incomplete(pending)  # a piece was never captured: never splice the next packet onto it
                     pending = None
+                # After a gap a fragment piece may be a middle or last piece, which cannot be told from a first
+                # one: pieces stay undecoded until a whole packet shows where the next fragment can start.
+                synced = kind != "fragment" or (synced and not gap)
+                if not synced:
+                    rows.append(undecoded({**base, "crc": crc}, t, data, "fragment after a gap", framing))
+                    continue
                 extra = {}
                 if kind == "fragment":
                     if pending is None:

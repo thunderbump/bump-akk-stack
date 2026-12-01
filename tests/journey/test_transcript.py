@@ -118,6 +118,7 @@ class TranscriptTest(unittest.TestCase):
         disconnect = (1.0, CLIENT, ZONE, b"\x00\x05" + code + b"\xbe\xef")
         decoded = transcript.decode(rows + [disconnect], PORTS)
         self.assertFalse([r for r in decoded if r["layer"] == "undecoded"])
+        self.assertEqual([r["framing"] for r in decoded if r.get("kind") == "session_disconnect"], [[]])
         self.assertIn("session_disconnect", [r.get("kind") for r in decoded])
         # A disconnect with another code, or any other packet whose 0x5a body will not inflate, stays undecoded.
         for bad in ((1.0, CLIENT, ZONE, b"\x00\x05" + bytes([0x5a, 9, 9, 9]) + b"\xbe\xef"),
@@ -417,5 +418,19 @@ class FramingAndCrcTest(unittest.TestCase):
         packets = [piece(7, struct.pack(">I", len(a)) + a[:10]),  # seq 8 (a's rest) never captured
                    piece(9, struct.pack(">I", len(b)) + b[:10]), piece(10, b[10:])]
         rows = [r for r in self.rows(packets) if r["layer"] in ("app", "undecoded")]
+        self.assertEqual([(r["layer"], r.get("reason")) for r in rows],
+                         [("undecoded", "incomplete fragment"), ("undecoded", "fragment after a gap"),
+                          ("undecoded", "fragment after a gap")])
+
+    def test_a_tail_after_a_gap_is_never_read_as_a_first_piece(self):
+        def piece(seq, data):
+            return (ZONE, CLIENT, self.signed(b"\x00\x0d\xa5" + struct.pack(">H", seq) + data))
+        a, b = app(0x1111, bytes(30)), app(0x2222, bytes(20))
+        packets = [piece(7, struct.pack(">I", len(a)) + a[:10]),  # seq 8, a's middle, never captured
+                   piece(9, b"\x00\x00\x00\x14" + a[24:]),  # a's tail, which reads like a length of 20
+                   piece(10, struct.pack(">I", len(b)) + b[:10]), piece(11, b[10:]),
+                   (ZONE, CLIENT, self.signed(b"\x00\x09\xa5\x00\x0c" + app(0x3333, b"c")))]
+        rows = [r for r in self.rows(packets) if r["layer"] in ("app", "undecoded")]
         self.assertEqual([(r["layer"], r.get("opcode"), r.get("reason")) for r in rows],
-                         [("undecoded", None, "incomplete fragment"), ("app", "0x2222", None)])
+                         [("undecoded", None, "incomplete fragment")] + [("undecoded", None, "fragment after a gap")] * 3
+                         + [("app", "0x3333", None)])
