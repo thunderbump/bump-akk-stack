@@ -676,10 +676,12 @@ overrides (`native_rules`). Camp diagnostic A used
 `Network:CompressZoneStream=false`.
 
 Every hold manifest copies `fixture.HOLD_FIXTURE`: the two rats' names,
-entities and positions, and that no NPC moves or flees on either server.
+entities and spawn points, and that no NPC paths while idle or flees on
+either server (a native rat still settles to the ground and turns to face
+its attacker).
 The harness sets neither. The pinned dump's rats have no path grid or roam
 box, native's content SQL gives the rat type FleeingImmunity, and the Rust
-server's NPCs never move or flee.
+server's NPCs never path or flee.
 
 ## Transcripts
 
