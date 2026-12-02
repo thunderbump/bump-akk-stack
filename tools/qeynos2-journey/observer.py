@@ -44,10 +44,10 @@ opcode, then the application payload:
      "percent": payload[2], "payload_hex"}
 
 * ``0x5089`` self spawn, payload exactly 430 bytes, starting with
-  ``character + b"\\0"`` and with ``u32le(payload[len(character)+1:+4]) == 1``
-  (the historical decoder hard-coded offset 9 for ``Clientab``)::
+  ``character + b"\\0"``, whose entity is ``u32le(payload[len(character)+1:+4])``
+  (1 before bump-eqemu-rust PR 42; native's spawn-ID queue from then on)::
 
-    {"direction", "sequence", "opcode": "0x5089", "entity": 1,
+    {"direction", "sequence", "opcode": "0x5089", "entity": u32le,
      "name": character, "position": [x, y, z], "heading": (w[2] >> 19) & 0xfff,
      "position_words_hex": payload[347:367].hex(), "payload_bytes": 430,
      "payload_hex"}
@@ -254,11 +254,10 @@ def decode_datagram(
     elif kind == (OPCODE_HEALTH, 3):
         entity, percent = struct.unpack("<HB", payload)
         fields = {"entity": entity, "percent": percent}
-    elif kind == (OPCODE_SELF_SPAWN, 430) and payload.startswith(character.encode("utf-8") + b"\x00"
-                                                                 + struct.pack("<I", 1)):
+    elif kind == (OPCODE_SELF_SPAWN, 430) and payload.startswith(character.encode("utf-8") + b"\x00"):
         words = struct.unpack_from("<5I", payload, 347)
         fields = {
-            "entity": 1,
+            "entity": struct.unpack_from("<I", payload, len(character.encode("utf-8")) + 1)[0],
             "name": character,
             "position": _position(words),
             "heading": (words[2] >> 19) & 0xfff,

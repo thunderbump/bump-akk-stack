@@ -94,8 +94,8 @@ def convert_api_row(row: dict, character: str) -> dict | None:
         elif label == "0x37b1":
             extra = {"entity": int(f["entity"]), "percent": int(f["percent"])}
         elif label == "0x5089":
-            if f.get("name") != character or int(f.get("entity", -1)) != 1:
-                return None  # the observer's 0x5089 selection: own name, entity 1
+            if f.get("name") != character:
+                return None  # the observer's 0x5089 selection: own name, any entity
             extra = {"entity": int(f["entity"]), "name": f["name"],
                      "position": [float(v) for v in f["position"]], "heading": int(f["heading"])}
         elif label == "0x7280":

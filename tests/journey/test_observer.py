@@ -109,12 +109,13 @@ class DatagramTests(unittest.TestCase):
         self.assertIsNone(self.decode(b"\x00\x08" + datagram[2:]))
         self.assertIsNone(self.decode(datagram[:5]))
 
-    def test_self_spawn_requires_name_and_entity_one(self):
+    def test_self_spawn_requires_the_name_and_reads_its_entity(self):
         _, spawn, _ = self.cases[4]
         self.assertIsNone(self.decode(reliable(0x5089, spawn), character="Observer"))
         entity_offset = len(CHARACTER.encode()) + 1
-        other_entity = spawn[:entity_offset] + struct.pack("<I", 2) + spawn[entity_offset + 4:]
-        self.assertIsNone(self.decode(reliable(0x5089, other_entity)))
+        # Native's spawn-ID queue gives the player 76 or 77 (bump-eqemu-rust PR 42 does too), not 1.
+        other_entity = spawn[:entity_offset] + struct.pack("<I", 76) + spawn[entity_offset + 4:]
+        self.assertEqual(self.decode(reliable(0x5089, other_entity))["entity"], 76)
 
     def test_delete_spawn_requires_fixed_suffix(self):
         for suffix in (b"\x01\x00\x01", b"\x00\x01\x01", b"\x00\x00\x00"):

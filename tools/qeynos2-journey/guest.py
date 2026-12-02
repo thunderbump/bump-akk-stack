@@ -1139,8 +1139,10 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         require(len(proof) == 1 and proof[0]["reply"]["entity"] == rat, f"delete spawn replies {proof}")
         ev["wire_delete"] = proof
         self.delete_row = proof[0]["reply"]
-        # No spawn of the rat between the first hit and its death (the zone-entry spawns come before the hit).
-        early = [r for r in self.npc_spawns_after(self.first_damage_sequence) if r["entity"] == rat]
+        # No rat spawn between the first hit and its death (the zone-entry spawns come before the hit). Any ID:
+        # a respawn may take a new ID from native's spawn-ID queue (bump-eqemu-rust PR 42).
+        early = [r for r in self.npc_spawns_after(self.first_damage_sequence)
+                 if r["entity"] == rat or r["name"].startswith(F.RAT_NAME_PREFIX)]
         require(not early, f"rat spawn before its respawn: {early}")
         def roster_without_rat():
             st = self.api.state()
@@ -1237,11 +1239,14 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         require(len(lines) == 1, f"{len(lines)} respawn lines")
         line = lines[0]
         incarnation = int(line.fields["incarnation"])
-        require(line.index > died.index and int(line.fields["entity_id"]) == self.rat
-                and incarnation > F.RAT_INCARNATION and int(line.fields["spawn_id"]) == F.RAT_SPAWN_ID
+        # Native gives the respawn a new spawn ID from its queue (freed IDs go to the back), as the Rust server does
+        # from bump-eqemu-rust PR 42; before that the Rust rat kept its ID with incarnation + 1. Either is a new rat.
+        new_rat = int(line.fields["entity_id"])
+        require(line.index > died.index and (new_rat != self.rat or incarnation > F.RAT_INCARNATION)
+                and int(line.fields["spawn_id"]) == F.RAT_SPAWN_ID
                 and int(line.fields["npc_type"]) == F.RAT_NPC_TYPE, f"respawn identity {line.raw}")
-        ev["incarnation"] = incarnation
-        rat = self.rat
+        ev["incarnation"], ev["entity_before"], ev["entity_after"] = incarnation, self.rat, new_rat
+        rat = self.rat = new_rat
         after = self.delete_row["sequence"]
         proof = self.wire(lambda rows: self.npc_spawns_after(after, rows), "respawn spawn ACKed")
         require(len(proof) == 1, f"{len(proof)} NPC spawns after the delete")
@@ -1267,7 +1272,8 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         attack_on_at_retarget = self.api.state()["self"]["attack_on"]
         self.api.command("journey-target-respawned", {"kind": "target", "entity_id": rat})
         targeted = self.wait(lambda: [l for l in self.trace(self.server).gameplay("targeted")
-                                      if int(l.fields["incarnation"]) == incarnation],
+                                      if int(l.fields["incarnation"]) == incarnation
+                                      and int(l.fields["entity_id"]) == rat],
                              F.TARGET_TIMEOUT, "server targets the new incarnation", watch=[self.server, self.client])
         ev["server_target"] = targeted[0].raw
         require(len(targeted) == 1 and targeted[0].attempt == self.attempt
@@ -1287,7 +1293,8 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         ev["client_attack_on_at_retarget"] = attack_on_at_retarget
         require(attack_on_at_retarget, "client no longer reports attack on at the re-target")
         resumed = self.wait(lambda: [l for l in self.trace(self.server).gameplay("melee_hit")
-                                     if int(l.fields["incarnation"]) == incarnation],
+                                     if int(l.fields["incarnation"]) == incarnation
+                                     and int(l.fields["target_entity"]) == rat],
                             F.RESUME_TIMEOUT, "server swing on the new incarnation after the re-target",
                             interval=0.02, watch=[self.server, self.client])
         hit = resumed[0]
