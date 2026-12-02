@@ -749,8 +749,9 @@ None of these files is in git or in the image.
   Any change to the seed, the rat or the window needs those numbers measured again from `07-before-click.png`.
 - **The fight**, in each round: after `/attack on`, each "too far away" line triggers a 0.3 s forward tap, at most
   12. The fight ends on "You have slain", when the rat leaves the target window, or at `--fight-cap` (90 s).
-- **Round 2 (`--relog`):** the client records `/loc` before each camp and after logging back in (`summary.txt`). The
-  rat respawned 10 s after the first kill, at its spawn point beside the camp, and F8 targets it.
+- **Round 2 (`--relog`):** the client records `/loc` before the first camp and after logging back in
+  (`summary.txt`), as evidence; the gate uses the client's own `OP_ClientUpdate` positions. The rat respawned 10 s
+  after the first kill, at its spawn point beside the camp, and F8 targets it.
 - **Known freeze (central-igif):** in 3 of 8 two-round runs on 2026-12-02 (native and Rust alike) the client froze
   while loading its third character select of the session, the one after the second camp. Its log stops at
   "Clearing display buffers." or "Resetting game UI.", the screen is black, and it never sends
@@ -770,7 +771,8 @@ None of these files is in git or in the image.
 compared with the references' same round: one round by default, two with `--relog`. Round 2's checks are named
 `round2.<check>`. References may play more rounds than the run:
 - **References** are native `stock-run`s promoted by hand. On a fresh state root the first native run plays and
-  reports with nothing to compare; a Rust run refuses to start until a reference exists. Copy a passing run's `output/evidence/transcript.jsonl` and `manifest.json`
+  reports with nothing to compare; a Rust run refuses to start until a reference plays the rounds asked for
+  (two for `--relog`), and only such references are compared and listed. Copy a passing run's `output/evidence/transcript.jsonl` and `manifest.json`
   into `stock-client/references/RUN_ID/`. The references are the 2026-12-02 two-round native runs
   `222211Z-403bc5`, `223303Z-2c942d` and `225007Z-c90a62`, so they serve one-round runs too.
 - **Exact**, where all references agree:

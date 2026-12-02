@@ -10,10 +10,12 @@ namespace, runs ``stock/session.sh``, stops the hold, and compares the transcrip
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -81,9 +83,13 @@ def set_large_address_aware(exe: Path) -> None:
         raise H.UsageError(f"{exe} has no PE header at {pe:#x}")
     flags = int.from_bytes(data[pe + 22:pe + 24], "little") | 0x0020
     data[pe + 22:pe + 24] = flags.to_bytes(2, "little")
-    patched = exe.with_name(exe.name + ".laa-tmp")
-    patched.write_bytes(bytes(data))
-    patched.replace(exe)  # a new file in the copy, whatever the old one was linked to
+    # A temporary file created exclusively in the copy (never a path rsync could have brought in as a link), then
+    # renamed over the copy: a new file, whatever the old one was linked to.
+    fd, patched = tempfile.mkstemp(dir=exe.parent, prefix=".eqgame-laa-")
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(bytes(data))
+    os.chmod(patched, exe.stat().st_mode & 0o777)
+    os.replace(patched, exe)
 
 
 def prepare(args) -> int:
@@ -204,11 +210,13 @@ def stock_run(args) -> int:
         raise H.UsageError("pass exactly one of --native BUNDLE and --server BIN --server-revision SHA")
     names = SC.opcode_names(root / "patch_RoF2.conf")
     # Native runs promoted by hand (README): with none, a native run still plays and reports, without comparing.
-    references = sorted(p for p in (root / "references").glob("*") if (p / "transcript.jsonl").is_file())
     rounds = 2 if args.relog else 1
-    if not args.native and not any(
-            len(SC.facts(p / "transcript.jsonl", names, args.fight_cap).get("rounds", [])) >= rounds
-            for p in references):
+    # The references that play the rounds asked for, parsed once: the same set is checked here, compared and reported.
+    found = sorted(p for p in (root / "references").glob("*") if (p / "transcript.jsonl").is_file())
+    parsed = [(p, SC.facts(p / "transcript.jsonl", names, args.fight_cap)) for p in found]
+    eligible = [(p, f) for p, f in parsed if len(f.get("rounds", [])) >= rounds]
+    references = [p for p, _ in eligible]
+    if not args.native and not eligible:
         raise H.UsageError(f"no native reference in {root / 'references'} plays {rounds} round(s): a Rust run is "
                            "compared with native, so promote a native stock-run first (README, Scripted stock client)")
     out = root / "runs" / f"{H.stamp()}-{'native' if args.native else 'rust'}"
@@ -288,8 +296,7 @@ def stock_run(args) -> int:
         facts = SC.facts(transcript, names, args.fight_cap)
         result["facts"] = facts
         if references:
-            refs = [SC.facts(p / "transcript.jsonl", names, args.fight_cap) for p in references]
-            result["differences"] = SC.compare(facts, refs, rounds=rounds)
+            result["differences"] = SC.compare(facts, [f for _, f in eligible], rounds=rounds)
     # The session must reach every step, the hold must pass, and the fight must end within the cap: on
     # native the kill, on a server without the death set the rat's despawn.
     played = (result.get("facts") or {}).get("rounds") or []

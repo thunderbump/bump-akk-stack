@@ -69,7 +69,7 @@ def facts(transcript: Path, names: dict[str, str], fight_cap: float) -> dict:
             ports.append(r["client"])
     out["rounds"] = [round_facts(app, port, nm, fight_cap) for port in ports]
     # Log back in where the camp left off: the client's first position in a round against its last in the one before.
-    out["relog_xy_offsets"] = [round(math.dist(a["last_position"][:2], b["first_position"][:2]), 2)
+    out["relog_xy_offsets"] = [math.dist(a["last_position"][:2], b["first_position"][:2])  # unrounded: the gate
                                for a, b in zip(out["rounds"], out["rounds"][1:])
                                if a.get("last_position") and b.get("first_position")]
     return out

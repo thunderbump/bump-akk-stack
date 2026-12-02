@@ -170,6 +170,7 @@ class Relog(unittest.TestCase):
         native = self.two_rounds()
         unmeasured = dict(native, relog_xy_offsets=[])
         self.assertFalse(SC.relog_ok(unmeasured, 2))
+        self.assertFalse(SC.relog_ok(dict(native, relog_xy_offsets=[1.003]), 2))  # not rounded down to 1.0
         self.assertIn("relog_at_camp_position", {d["check"] for d in SC.compare(unmeasured, [native], rounds=2)})
         one = dict(native, rounds=native["rounds"][:1], relog_xy_offsets=[])
         self.assertEqual({d["check"] for d in SC.compare(native, [one], rounds=2)}, {"references"})
