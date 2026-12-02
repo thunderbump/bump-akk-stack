@@ -1109,17 +1109,24 @@ def parser() -> argparse.ArgumentParser:
     sprep.add_argument("--opcodes", required=True, help="bump-EQEmu's utils/patches/patch_RoF2.conf, for packet names")
     sprep.add_argument("--image", default=stock.DEFAULT_IMAGE, help="the stock-client image (stock/Dockerfile)")
     sprep.add_argument("--rebuild-prefix", action="store_true", help="rebuild the Wine prefix too")
+    sprep.add_argument("--large-address-aware", action="store_true",
+                       help="set the large-address-aware flag in the copy's eqgame.exe (central-igif; never the source)")
     sprep.set_defaults(func=stock.command_stock_prepare)
     srun = sub.add_parser("stock-run", help="a sealed hold plus the scripted stock client, compared with native")
     srun.add_argument("--native", help="a prepare-native bundle")
     srun.add_argument("--server", help="a Rust server binary (build-server)")
     srun.add_argument("--server-revision", help="the Rust binary's 40-character commit")
-    srun.add_argument("--client", required=True, help="eqoxide-headless executable (the hold's seed client)")
-    srun.add_argument("--client-revision", help="its source revision (recorded only)")
-    srun.add_argument("--maps", required=True, help="directory with qeynos2.map and qeynos2.wtr")
+    srun.add_argument("--client", default=stock.DEFAULT_CLIENT, help="eqoxide-headless executable: the native hold's "
+                      "seed client, which has native create Clientab (default: the pinned eb68b87)")
+    srun.add_argument("--client-revision", default=stock.DEFAULT_CLIENT_REVISION, help="its source revision (recorded only)")
+    srun.add_argument("--maps", default=stock.DEFAULT_MAPS, help="directory with qeynos2.map and qeynos2.wtr "
+                      "(default: the 2026-11-03 maps)")
     srun.add_argument("--image", default=stock.DEFAULT_IMAGE, help="the stock-client image")
     srun.add_argument("--cpus", type=int, default=16, help="CPU quota for the client's software rendering")
     srun.add_argument("--fight-cap", type=int, default=90, help="seconds from attack on before the script moves on")
+    srun.add_argument("--relog", action="store_true", help="also play the log-back-in round (central-expg): Enter "
+                      "World again, kill the respawned rat, camp again; the third character select can freeze "
+                      "under Wine/DXVK (central-igif)")
     srun.set_defaults(func=stock.command_stock_run)
     prep = sub.add_parser("prepare-image", help="load the runtime image into the harness data root")
     prep.add_argument("--archive", required=True)

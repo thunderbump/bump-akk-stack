@@ -4,7 +4,8 @@
 # session.sh as used for the 2026-12-02 runs.
 #
 # Mounts: /state (game copy and Wine prefix), /out (evidence, rw), /hold.json (the hold's account, ro).
-# Env: FIGHT_CAP (s), RAT_X RAT_Y (screen position of a_large_rat001 after the walk), RUN_S WALK_S (s).
+# Env: FIGHT_CAP (s), RAT_X RAT_Y (screen position of a_large_rat001 after the walk), RUN_S WALK_S (s),
+# RELOG=1 to play the log-back-in round (stock-run --relog).
 # Writes /out/network-before.txt, network-after.txt, timeline.txt, summary.txt (key=value; the last line is
 # result=pass or result=fail step=NAME), screenshots, chatlog.txt, dbg.txt.
 # Exit 0 = every step reached, 1 = a step failed, 3 = the network check refused (nothing started).
@@ -70,31 +71,72 @@ RED=$(convert $E/08-targeted.png -crop 150x4+412+510 -format "%[fx:mean.r-mean.b
 S "target_bar_redness=$RED"
 [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] || fail target
 
-T attack_on; cmd "/attack on"
-# Approach: while the client keeps saying the target is too far, tap forward. Capped.
-taps=0; seen=0; start=$(date +%s); kill=missing
-while [ $(( $(date +%s) - start )) -lt $CAP ]; do
-  chat | grep -q "You have slain" && { kill=seen; break; }
-  # A server that sends no death message: the rat just leaves the target window. Give the message 2 s, then move on.
-  if [ $(( $(date +%s) - start )) -gt 4 ]; then
-    xwd -root -silent | convert xwd:- /tmp/t.png
-    gone=$(convert /tmp/t.png -crop 150x4+412+510 -format "%[fx:(mean.r-mean.b)<0.05?1:0]" info:)
-    if [ "$gone" = 1 ]; then sleep 2; chat | grep -q "You have slain" && kill=seen || kill=target_gone_no_slain_message; break; fi
-  fi
-  far=$(chat | grep -c "too far away")
-  if [ $far -gt $seen ] && [ $taps -lt 12 ]; then
-    seen=$far; taps=$((taps+1)); T tap${taps}_down; xdotool keydown Up; sleep 0.3; xdotool keyup Up; T tap${taps}_up; sleep 3.5
-    seen=$(chat | grep -c "too far away")
-  else sleep 1; fi
-done
-T fight_end_kill_$kill; shot 09-fight-end
-S "kill=$kill taps=$taps hits=$(chat | grep -cE 'You (crush|hit|punch|strike|kick|bash|slash|pierce) a large rat')"
-if [ $kill != seen ]; then T attack_off; cmd "/attack off"; sleep 2; fi
-sleep 3
-T camp; cmd "/camp"
-waitfor dbg "completed camping" 1 60 || fail camp
-waitfor dbg "Starting char select" 2 60 || fail charselect_after_camp
-T charselect_after_camp; sleep 8; shot 10-charselect-after-camp
-T quit; click 132 749; sleep 6; wineserver -k
-collect
-S "result=pass"; exit 0
+# fight ROUND: /attack on, then approach while the client says the target is too far (capped), until the kill.
+fight(){
+  r=$1; slain_before=$(chat | grep -c "You have slain")
+  T attack_on_$r; cmd "/attack on"
+  taps=0; seen=$(chat | grep -c "too far away"); start=$(date +%s); kill=missing
+  while [ $(( $(date +%s) - start )) -lt $CAP ]; do
+    [ "$(chat | grep -c "You have slain")" -gt $slain_before ] && { kill=seen; break; }
+    # A server that sends no death message: the rat just leaves the target window. Give the message 2 s, then move on.
+    if [ $(( $(date +%s) - start )) -gt 4 ]; then
+      xwd -root -silent | convert xwd:- /tmp/t.png
+      gone=$(convert /tmp/t.png -crop 150x4+412+510 -format "%[fx:(mean.r-mean.b)<0.05?1:0]" info:)
+      if [ "$gone" = 1 ]; then
+        sleep 2; [ "$(chat | grep -c "You have slain")" -gt $slain_before ] && kill=seen || kill=target_gone_no_slain_message
+        break
+      fi
+    fi
+    far=$(chat | grep -c "too far away")
+    if [ $far -gt $seen ] && [ $taps -lt 12 ]; then
+      seen=$far; taps=$((taps+1)); T tap${r}_${taps}_down; xdotool keydown Up; sleep 0.3; xdotool keyup Up; T tap${r}_${taps}_up
+      sleep 3.5; seen=$(chat | grep -c "too far away")
+    else sleep 1; fi
+  done
+  T fight_end_${r}_kill_$kill; shot fight-end-$r
+  S "kill$r=$kill taps$r=$taps"
+  if [ $kill != seen ]; then T attack_off_$r; cmd "/attack off"; sleep 2; fi
+  sleep 3
+}
+# camp ROUND: /loc (the camp position), /camp, then character select (the (ROUND+1)-th char select of the run).
+camp(){
+  r=$1; cmd "/loc"; sleep 1.5
+  S "camp_loc$r=$(chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is //' | tr -d ' ')"
+  T camp_$r; cmd "/camp"
+  waitfor dbg "completed camping" $r 60 || fail camp_$r
+  waitfor dbg "Starting char select" $((r + 1)) 60 || fail charselect_after_camp_$r
+  T charselect_after_camp_$r; sleep 8; shot charselect-after-camp-$r
+}
+
+# leave: Quit at character select returns the client to server select. A client that froze while loading character
+# select (seen at the second return, central-igif) never answers the click, so require its "Quitting normally".
+leave(){
+  S "hits=$(chat | grep -cE 'You (crush|hit|punch|strike|kick|bash|slash|pierce) a large rat')"
+  T server_select; click 132 749
+  waitfor dbg "Quitting normally" 1 15 || fail server_select
+  sleep 6; wineserver -k
+  collect
+  S "result=pass"; exit 0
+}
+
+fight 1
+camp 1
+[ "${RELOG:-0}" = 1 ] || leave
+
+# Round 2, the log-back-in path (central-expg): Enter World again, at the camp position, kill the respawned rat001
+# (both rats respawn after 10 s in a stock hold), camp again, then leave character select for server select.
+click 112 147; sleep 1.5
+for try in 1 2 3; do T enter_world_2_click_$try; click 126 630; waitfor dbg "Zone Connect" 2 15 && break; done
+[ "$(dbg | grep -c "Zone Connect")" -ge 2 ] || fail enter_world_2
+waitfor chat "You have entered" 2 150 || fail zonein_2
+T zonein_2_logged; sleep 10; xdotool mousemove 700 250; shot 11-inzone-2
+cmd "/loc"; sleep 1.5
+S "relog_loc=$(chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is //' | tr -d ' ')"
+# The respawned rat stands at its spawn point, beside the camp: F8 targets the nearest NPC.
+T target_2; xdotool key --delay 80 F8; sleep 1.5; xdotool mousemove 700 250; sleep 0.3; shot 12-targeted-2
+RED=$(convert $E/12-targeted-2.png -crop 150x4+412+510 -format "%[fx:mean.r-mean.b]" info:)
+S "target_bar_redness_2=$RED"
+[ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] || fail target_2
+fight 2
+camp 2
+leave
