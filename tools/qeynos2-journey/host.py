@@ -520,9 +520,12 @@ def hold_manifest(result: dict, guest_rows) -> dict:
         "server_kind": result.get("server_kind"),
         "native": {k: native.get(k) for k in ("source", "binaries", "manifest_sha256", "perl_image")} if native else None,
         "dump_sha256": native.get("db_sha256"),
+        "native_rules": result.get("native_rules") or [],
         "rust": {"revision": rust.get("revision"), "sha256": rust.get("sha256"), "pin": result.get("server_pin")}
         if rust else None,
         "stack": {k: result["harness"].get(k) for k in ("commit", "dirty")},
+        "sealed": result.get("sealed"),
+        "fixture": F.HOLD_FIXTURE,
         "published": ((result.get("environment") or {}).get("daemon") or {}).get("published"),
         "hold": {k: (hold.get("evidence") or {}).get(k) for k in ("address", "ready_utc", "stop_utc")},
         "transcript": ((result.get("guest") or {}).get("transcript")),
@@ -603,12 +606,20 @@ def command_run(args) -> int:
             if args.native and (args.variant not in F.NATIVE_VARIANTS or args.evidence != "observer" or args.census
                                 or args.ctl or parked):
                 raise UsageError(f"--native runs {sorted(F.NATIVE_VARIANTS)} with observer evidence only")
+            if args.native_rule and not args.native:
+                raise UsageError("--native-rule needs --native")
+            for rule in args.native_rule:
+                if not re.fullmatch(F.NATIVE_RULE, rule):
+                    raise UsageError(f"--native-rule {rule!r}: give Category:Name=value")
+            result["native_rules"] = list(args.native_rule)
             hold = args.variant == "hold"
             if hold != bool(args.stock_client):
                 raise UsageError("the hold variant needs --stock-client; the others do not take it")
             if hold and (args.census or args.ctl or parked or args.evidence != "observer"):
                 raise UsageError("the hold variant runs with observer evidence only, without --census, --ctl or "
                                  "--parked-waits")
+            if args.sealed and not hold:
+                raise UsageError("--sealed is a hold option: it needs --variant hold")
             if hold and args.server and not re.fullmatch(r"[0-9a-f]{40}", args.server_revision or ""):
                 raise UsageError("a Rust hold needs --server-revision FULL_40_CHARACTER_SHA: the manifest names the "
                                  "Rust commit")
@@ -629,6 +640,7 @@ def command_run(args) -> int:
                 **known, "revision": args.server_revision,
                 "binary_matches": result["identity"]["server"].get("sha256") == known["binary_sha256"]}
             result["server_mode"] = F.VARIANTS.get(args.variant, {}).get("server_mode")
+            result["sealed"] = bool(args.sealed)
             if hold:
                 client_dir = Path(args.stock_client).expanduser().resolve()
                 result["stock_client"] = {"dir": str(client_dir),
@@ -664,7 +676,7 @@ def command_run(args) -> int:
             try:
                 with harness_lock(state_root):
                     try:
-                        state["daemon"] = daemon = Daemon(state_root, run_id, network=hold)
+                        state["daemon"] = daemon = Daemon(state_root, run_id, network=hold and not args.sealed)
                         daemon.start()
                         if daemon.docker("image", "inspect", args.image, check=False).returncode != 0:
                             raise EnvironmentFailure(f"image {args.image} missing; run 'prepare-image' first")
@@ -679,6 +691,9 @@ def command_run(args) -> int:
                                     "--native", "/inputs/native", "--client", "/inputs/client",
                                     "--maps", "/inputs/maps", "--variant", args.variant,
                                     "--launcher-contract", result["launcher_contract"]]
+                            if args.sealed:
+                                argv += ["--hold-address", "127.0.0.1"]
+                            argv += [a for rule in args.native_rule for a in ("--rule", rule)]
                         else:
                             argv = (["python3", "-B", "-s", "-E",
                                      "/journey/census.py" if args.census else "/journey/guest.py", "--output", "/output",
@@ -690,13 +705,22 @@ def command_run(args) -> int:
                                     + (["--parked-waits", str(args.parked_waits)] if parked else [])
                                     + (["--no-wait-route"] if (result["identity"]["client"].get("validation_pin")
                                                                or {"wait_route": True}).get("wait_route") is not True
-                                       else []))
+                                       else [])
+                                    + (["--hold-address", "127.0.0.1"] if args.sealed else []))
                         if hold:
-                            daemon.publish_udp(F.HOLD_ADDRESS, F.NATIVE_PORTS)
-                            print(json.dumps({"hold": str(run_dir / "inputs/hold.json"),
-                                              "ready_when": str(out / "progress.json") + " shows hold running",
-                                              "stop": f"touch {out / 'hold-stop'}"}), flush=True)
-                        container.create(args.image, mounts, argv, network="host" if hold else "none")
+                            ready = {"hold": str(run_dir / "inputs/hold.json"),
+                                     "ready_when": str(out / "progress.json") + " shows hold running",
+                                     "stop": f"touch {out / 'hold-stop'}"}
+                            if args.sealed:
+                                # Nothing is published: one extra container joins with --network container:NAME
+                                # on this daemon and reaches native on 127.0.0.1 (central-ojv4 automation).
+                                ready |= {"docker_host": f"unix://{daemon.socket}", "container": container.name,
+                                          "join_label": LABEL}
+                            else:
+                                daemon.publish_udp(F.HOLD_ADDRESS, F.NATIVE_PORTS)
+                            print(json.dumps(ready), flush=True)
+                        container.create(args.image, mounts, argv,
+                                         network="host" if hold and not args.sealed else "none")
                         result["environment"] = {"daemon": daemon.record, "container_argv": container.argv}
                         pre["environment"] = {"name": "environment", "status": "pass",
                                               "seconds": round(time.monotonic() - at, 3)}
@@ -1072,6 +1096,12 @@ def parser() -> argparse.ArgumentParser:
                      help="routine (default, ~40 s) or kill-respawn (fast-respawn mode, ~60 s); hold waits "
                           "for a hand-played stock client")
     run.add_argument("--stock-client", help="hold only: the stock RoF2 client directory, hashed for the manifest")
+    run.add_argument("--sealed", action="store_true",
+                     help="hold only: publish nothing and advertise 127.0.0.1; one extra container joins "
+                          "the hold's network namespace instead (the ready line names it and the daemon socket)")
+    run.add_argument("--native-rule", action="append", default=[], metavar="CATEGORY:NAME=VALUE",
+                     help="native only, test use: override one rule_values row (diagnostics such as "
+                          "Network:CompressZoneStream=false); recorded in result.json and the manifest")
     run.set_defaults(func=command_run)
     prep = sub.add_parser("prepare-image", help="load the runtime image into the harness data root")
     prep.add_argument("--archive", required=True)

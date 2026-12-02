@@ -161,6 +161,8 @@ NATIVE_VARIANTS = {
     "hold": ("observer_self_check", "server_start", "hold"),
 }
 NATIVE_PORTS = (5999, 9000, 7001)  # native login, world and zone UDP ports, published in a hold run
+# A test-only override of one native rule_values row (`run --native-rule`), e.g. Network:CompressZoneStream=false.
+NATIVE_RULE = r"[A-Za-z]+:[A-Za-z0-9_]+=[A-Za-z0-9._-]+"
 HOLD_ADDRESS = "192.168.1.230"  # the one host address a hold run publishes on (Brian, 2026-11-30)
 # Set for the Rust server in a hold run: it advertises this address and binds NATIVE_PORTS (bump-eqemu-rust).
 RUST_PUBLIC_HOST_ENV = "BUMP_EQEMU_RUST_PUBLIC_HOST"
@@ -291,6 +293,19 @@ LOG_LIMIT_BYTES = 64 * 1024 * 1024
 
 MOTION_SETTLE = 0.2  # let the server's movement lines catch up after a client stop
 RAT_XYZ = (-935.0, 1194.0, 9.125)  # spawn 10863's position
+# What a stock-client hold's NPCs do, the same on both servers (Brian, 2026-12-02, for the scripted client);
+# hold manifests copy it. Neither is set by the harness: the pinned dump's two rats have spawn2 pathgrid 0
+# and spawngroup 7678 has no roam box, and native.content_sql gives npc_type 2011 FleeingImmunity
+# (special ability 21). The Rust server's NPCs never path or flee. Positions are the spawn points: a native
+# rat settles to the ground (z 9.0 to 4.375) and turns to face its attacker in combat.
+HOLD_FIXTURE = {
+    "rats": [{"name": "a_large_rat000", "entity": 1, "native_spawn": 10863, "spawn_xyz": [-935.0, 1194.0, 9.0],
+              "spawn_heading": 0},
+             {"name": "a_large_rat001", "entity": 2, "native_spawn": 10865, "spawn_xyz": [-928.0, 1279.0, 9.0],
+              "spawn_heading": 0}],
+    "rats_path_when_idle": False,
+    "npcs_flee": False,
+}
 
 
 def fixture_rats(entities: list[dict], *, live: bool = True) -> list[dict]:

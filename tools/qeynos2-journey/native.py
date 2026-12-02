@@ -29,6 +29,7 @@ import collections
 import gzip
 import hashlib
 import json
+import re
 import os
 import secrets
 import shutil
@@ -122,9 +123,10 @@ class NativeJourney(guest.Journey):
         super().__init__(args)
         self.native = Path(args.native)
         self.milestones = F.NATIVE_VARIANTS[self.variant]
+        self.rules = getattr(args, "rule", None) or []
         self.db = None
         # The address native gives clients for world and zone. Loopback, except in a hold run.
-        self.address = F.HOLD_ADDRESS if self.variant == "hold" else "127.0.0.1"
+        self.address = self.hold_address if self.variant == "hold" else "127.0.0.1"
 
     # ---- native processes -------------------------------------------------
     def sql(self, text: str, capture=False) -> str:
@@ -162,6 +164,14 @@ class NativeJourney(guest.Journey):
         content = content_sql(self.variant)
         ev["content_sql"] = content
         self.sql(content)
+        ev["rules"] = {}
+        for rule in self.rules:  # test-only overrides (`run --native-rule`), validated by F.NATIVE_RULE
+            require(re.fullmatch(F.NATIVE_RULE, rule), f"rule {rule!r}")
+            name, value = rule.split("=", 1)
+            self.sql(f"UPDATE rule_values SET rule_value='{value}' WHERE rule_name='{name}';")
+            rows = self.sql(f"SELECT ruleset_id, rule_value FROM rule_values WHERE rule_name='{name}';", capture=True)
+            require(rows and all(line.split("\t")[1] == value for line in rows.splitlines()), f"rule {name}: {rows!r}")
+            ev["rules"][name] = rows
 
     def configure(self) -> None:
         for name in ("shared", "logs", "maps/base", "maps/water"):
@@ -431,7 +441,10 @@ def main(argv=None) -> int:
     parser.add_argument("--client", required=True)
     parser.add_argument("--maps", required=True)
     parser.add_argument("--variant", choices=sorted(F.NATIVE_VARIANTS), default="routine")
+    parser.add_argument("--rule", action="append", default=[], help="NAME=VALUE: override one rule_values row")
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
+    parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
+                        help="hold only: the address native advertises (127.0.0.1 for a sealed hold)")
     args = parser.parse_args(argv)
     args.server, args.evidence, args.attack_confirmation = None, "observer", "auto"
     os.umask(0o077)

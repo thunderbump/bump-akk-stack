@@ -653,6 +653,36 @@ hashes (`--stock-client`, never copied), the native release and dump or the
 Rust revision and binary hash, the
 published ports, the hold's start and stop, and the Stack commit.
 
+#### Sealed hold
+
+`--sealed` keeps the same hold, native or Rust, with no network: the
+container runs with `--network none`, nothing is published, and the server
+gives clients 127.0.0.1 for world and zone (the Rust server through
+`BUMP_EQEMU_RUST_PUBLIC_HOST=127.0.0.1`, on native's ports) (`manifest.json` `sealed: true`, `published`
+null, `hold.address` 127.0.0.1). The live containers keep 192.168.1.230 and
+need no stopping. The ready line adds `docker_host` (the run's rootless
+daemon socket), `container` and `join_label`. One extra container joins on
+that daemon with `--network container:NAME --label LABEL`. It sees only `lo`
+and reaches login on 127.0.0.1:5999, world 9000 and zone 7001 (all UDP).
+Whoever runs it touches `output/hold-stop` when done. The run's daemon
+lives at most an hour (`RuntimeMaxSec`), and the whole unit, joiner
+included, is capped at 4 GB memory and 1024 tasks. Images loaded into the
+daemon persist in the harness data root.
+
+`--native-rule Category:Name=value` (repeatable, native only, test use)
+overrides one `rule_values` row after the import and fails unless every
+ruleset then holds that value. `result.json` and the manifest record the
+overrides (`native_rules`). Camp diagnostic A used
+`Network:CompressZoneStream=false`.
+
+Every hold manifest copies `fixture.HOLD_FIXTURE`: the two rats' names,
+entities and spawn points, and that no NPC paths while idle or flees on
+either server (a native rat still settles to the ground and turns to face
+its attacker).
+The harness sets neither. The pinned dump's rats have no path grid or roam
+box, native's content SQL gives the rat type FleeingImmunity, and the Rust
+server's NPCs never path or flee.
+
 ## Transcripts
 
 Every observer-mode run, Rust or native, writes

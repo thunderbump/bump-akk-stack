@@ -166,6 +166,7 @@ class FakeDaemon:
         self.started = False
         self.record = {}
         self.network = network
+        self.socket = Path("/run/fake.sock")
         type(self).last = self
 
     def publish_udp(self, address, ports):
@@ -186,6 +187,7 @@ class FakeContainer:
     scenario = {}
 
     def __init__(self, daemon, name):
+        self.name = name
         self.created = False
         self.argv = ["fake"]
 
@@ -264,6 +266,24 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual([p["parentPort"] for p in manifest["published"]], list(F.NATIVE_PORTS))
         self.assertEqual({p["parentIP"] for p in manifest["published"]}, {F.HOLD_ADDRESS})
 
+    def test_sealed_is_a_hold_option_only(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(quiet(host.main, self.argv + ["--sealed"]), host.EXIT_USAGE)
+
+    def test_a_sealed_rust_hold_publishes_nothing_and_advertises_loopback(self):
+        stock = self.root / "stock"
+        stock.mkdir()
+        for name in host.STOCK_CLIENT_FILES:
+            (stock / name).write_bytes(name.encode())
+        self.argv += ["--variant", "hold", "--sealed", "--stock-client", str(stock), "--server-revision", "a" * 40]
+        code, result = self.run_with(guest=guest_result(names=F.VARIANTS["hold"]["milestones"]))
+        self.assertEqual((code, result["status"], result["sealed"]), (0, "PASS", True))
+        self.assertFalse(FakeDaemon.last.network)
+        self.assertEqual(FakeContainer.last_network, "none")
+        self.assertEqual(FakeContainer.last_argv[-2:], ["--hold-address", "127.0.0.1"])
+        manifest = json.loads((next((self.root / "runs").glob("*")) / "manifest.json").read_text())
+        self.assertEqual((manifest["sealed"], manifest["published"], manifest["fixture"]), (True, None, F.HOLD_FIXTURE))
+
     def test_a_rust_hold_needs_its_revision_and_plain_observer_evidence(self):
         stock = str(self.root / "stock")
         for extra in ([], ["--server-revision", "main"], ["--server-revision", "a" * 40, "--census"],
@@ -271,6 +291,12 @@ class RunVerdict(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 code = quiet(host.main, self.argv + ["--variant", "hold", "--stock-client", stock] + extra)
             self.assertEqual(code, host.EXIT_USAGE, extra)
+
+    def test_native_rule_is_native_only_and_validated(self):
+        for extra in (["--native-rule", "Network:CompressZoneStream=false"],  # a Rust server
+                      ["--native", str(self.root), "--native-rule", "Network:Compress'; DROP TABLE x;--=1"]):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(quiet(host.main, self.argv + extra), host.EXIT_USAGE, extra)
 
     def test_hold_manifest_copies_the_result(self):
         result = {"run_id": "r", "status": "PASS", "stock_client": {"files": {"eqgame.exe": {"sha256": "a"}}},
@@ -574,6 +600,13 @@ class NativeVariants(unittest.TestCase):
             self.assertEqual(journey.milestones, F.NATIVE_VARIANTS[variant])
             self.assertEqual(journey.address, F.HOLD_ADDRESS if variant == "hold" else "127.0.0.1")
             self.assertEqual(journey.undecoded_fails, variant != "hold")
+
+    def test_a_sealed_hold_advertises_loopback(self):
+        import native  # noqa: E402
+        args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m", variant="hold",
+                                  launcher_contract="auto", server=None, evidence="observer",
+                                  attack_confirmation="auto", hold_address="127.0.0.1")
+        self.assertEqual(native.NativeJourney(args).address, "127.0.0.1")
 
     def test_a_hold_journey_logs_in_with_the_hosts_account(self):
         import guest  # noqa: E402
