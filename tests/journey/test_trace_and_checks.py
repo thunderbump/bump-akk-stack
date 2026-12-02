@@ -42,6 +42,16 @@ def samples(*rows):
 
 
 class TraceContract(unittest.TestCase):
+    def test_native_combat_outcomes(self):
+        for raw in ("gameplay attempt=1 outcome=melee_miss source_entity=76 target_entity=2 incarnation=1",
+                    "gameplay attempt=1 outcome=npc_hit source_entity=2 target_entity=76 damage=2 hp_before=31 "
+                    "hp_after=29",
+                    "gameplay attempt=1 outcome=npc_miss source_entity=2 target_entity=76 dodged=true"):
+            self.assertEqual(parse_line(raw).kind, "gameplay", raw)
+        for raw in ("gameplay attempt=1 outcome=melee_miss source_entity=76 target_entity=2",
+                    "gameplay attempt=1 outcome=npc_miss source_entity=2 target_entity=76 dodged=1"):
+            self.assertEqual(parse_line(raw).kind, "malformed", raw)
+
     def test_recorded_lines_parse(self):
         trace = Trace(SERVER1)
         self.assertEqual(trace.malformed(), [])

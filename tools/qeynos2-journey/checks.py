@@ -150,45 +150,79 @@ def hit_chain(hits, died, *, attempt: str, player: int, rat: int, incarnation: i
     return damages
 
 
-def melee_wire(hits, proof: list[dict], *, player: int, rat: int, max_hp: int) -> tuple[list, list]:
-    """Each trace hit has exactly one damage and one health reply that match it.
+def player_damage(rows, player: int) -> list[dict]:
+    """The player's own OP_Damage replies, first copy per (peer, sequence): hits (damage > 0) and misses (0).
 
-    ``proof`` is correlated replies from either evidence source. Replies are
-    deduplicated by (peer, reliable sequence) and ordered by wrap-aware
-    sequence before pairing with ``hits`` in trace order. Returns the ordered
-    damage and health rows.
+    The rat's swings at the player (bump-eqemu-rust's native combat, as native) are not counted.
+    """
+    return [r for r in unique_replies(rows, "0x6f15") if r.get("source") == player]
+
+
+def melee_wire(hits, proof: list[dict], *, player: int, rat: int, max_hp: int, misses=()) -> tuple[list, list]:
+    """The player's swings on the wire match the trace's ``melee_hit`` and ``melee_miss`` lines.
+
+    Two server behaviours pass (central-yzof.13/.14 move the Rust server to native's):
+    - Native: a miss is one OP_Damage with damage 0 and no health reply; a landed hit is one OP_Damage with
+      native's skill type (0 for Clientab's club) and a health reply; the killing blow sends neither, only
+      the death set, so its OP_DeleteSpawn (id 0, or the rat's) must be among the replies.
+    - The Rust server before that: type 4, and the killing blow has its OP_Damage and a 0 % health reply.
+    Every landed OP_Damage pairs in sequence order with a trace hit (target, source, type, spell, damage).
+    Each landed hit that left the rat alive, and a killing blow that sent OP_Damage, has a health reply with
+    its percent; every health reply for the rat is 100 % (native answers a target with one) or a percent the
+    HP chain reached (native may repeat one). Returns the landed damage rows and the health rows.
     """
     replies = [p["reply"] for p in proof]
-    damage_rows = unique_replies(replies, "0x6f15")
-    health_rows = unique_replies(replies, "0x37b1")
-    require(damage_rows and health_rows, "no damage or health reply")
-    # Wrap-aware order: count sequences from the earliest-captured reply.
-    base = min(damage_rows + health_rows, key=lambda r: r["monotonic"])["sequence"]
+    swings = [r for r in player_damage(replies, player) if r["target"] == rat]
+    damage_rows = [r for r in swings if r["damage"] > 0]
+    miss_rows = [r for r in swings if r["damage"] <= 0]
+    health_rows = [r for r in unique_replies(replies, "0x37b1") if r["entity"] == rat]
+    require(swings, "no player OP_Damage reply")
+    base = min(swings + health_rows, key=lambda r: r["monotonic"])["sequence"]
 
     def ordered(rows):
         return sorted(rows, key=lambda r: (r["sequence"] - base) & 0xFFFF)
 
     damage_rows, health_rows = ordered(damage_rows), ordered(health_rows)
-    require(len(damage_rows) == len(hits) and len(health_rows) == len(hits),
-            f"{len(damage_rows)} damage / {len(health_rows)} health replies for {len(hits)} hits")
-    for line, d, h in zip(hits, damage_rows, health_rows):
+    killed = bool(hits) and int(hits[-1].fields["hp_after"]) == 0
+    with_packets = list(hits)
+    deleted = [r for r in unique_replies(replies, "0x7280") if r["entity"] in (rat, 0)]
+    if killed and len(damage_rows) == len(hits) - 1 and deleted:
+        with_packets = list(hits[:-1])  # native: the killing blow sends the death set, not OP_Damage
+    require(len(damage_rows) == len(with_packets) and len(miss_rows) == len(misses),
+            f"{len(damage_rows)} landed / {len(miss_rows)} missed OP_Damage for {len(hits)} hits "
+            f"and {len(misses)} misses")
+    for row in miss_rows:
+        require(row["damage"] == 0 and row["type"] in PLAYER_DAMAGE_TYPES and row["spell"] == 0xFFFF,
+                f"miss packet {row}")
+    percents = {hp_percent(max_hp, max_hp)} | {hp_percent(int(l.fields["hp_after"]), max_hp) for l in hits}
+    for line, d in zip(with_packets, damage_rows):
         damage, after = int(line.fields["damage"]), int(line.fields["hp_after"])
-        require((d["target"], d["source"], d["type"], d["spell"], d["damage"]) == (rat, player, 4, 0xFFFF, damage),
-                f"damage packet {d} for {line.raw}")
-        require(h["entity"] == rat and h["percent"] == hp_percent(after, max_hp), f"health packet {h} for {line.raw}")
+        require((d["target"], d["source"], d["spell"], d["damage"]) == (rat, player, 0xFFFF, damage)
+                and d["type"] in PLAYER_DAMAGE_TYPES, f"damage packet {d} for {line.raw}")
+        require(any(h["percent"] == hp_percent(after, max_hp) for h in health_rows),
+                f"no health reply at {hp_percent(after, max_hp)} % for {line.raw}")
+    stray = [h for h in health_rows if h["percent"] not in percents]
+    require(not stray, f"health replies at percents the HP chain never reached: {stray}")
     return damage_rows, health_rows
 
 
-def combat_replies_match(rows: list[dict], hits) -> None:
-    """Exactly one damage and one health reply per trace hit, counted again late.
+# The player's melee OP_Damage type: native sends the weapon's skill (0, 1H blunt, for Clientab's club); the Rust
+# server sent 4 until central-yzof.13.
+PLAYER_DAMAGE_TYPES = (0, 4)
 
-    Catches a duplicate damage or health reply sent under a new sequence after
-    the hit or kill milestone already checked its counts.
+
+def combat_replies_match(rows: list[dict], hits, misses, *, player: int) -> None:
+    """The player's OP_Damage replies, counted again late, match the trace's swings.
+
+    Catches a duplicate OP_Damage sent under a new sequence after the hit or kill milestone already
+    checked its counts. A killing blow may have no OP_Damage (native sends the death set instead).
     """
-    damage = unique_replies(rows, "0x6f15")
-    health = unique_replies(rows, "0x37b1")
-    require(len(damage) == len(hits) and len(health) == len(hits),
-            f"{len(damage)} damage / {len(health)} health replies for {len(hits)} hits at the final check")
+    swings = player_damage(rows, player)
+    landed = [r for r in swings if r["damage"] > 0]
+    kills = sum(1 for l in hits if int(l.fields["hp_after"]) == 0)
+    require(len(hits) - kills <= len(landed) <= len(hits) and len(swings) - len(landed) == len(misses),
+            f"{len(landed)} landed / {len(swings) - len(landed)} missed OP_Damage for {len(hits)} hits "
+            f"({kills} kills) and {len(misses)} misses at the final check")
 
 
 def auto_attack_window(sources: dict, *, died_at: float, rearm_command: str) -> None:
@@ -243,15 +277,18 @@ def camp_attack_off(sources: dict, *, command_id: str | None = None) -> None:
         require(len(set(seqs.values())) == 1, f"sources disagree on the camp attack-off sequence: {seqs}")
 
 
-def earlier_hits(rows: list[dict], *, player: int, rat: int, start: float, before: float) -> list[int]:
-    """Sequences of the server OP_Damage hits (damage > 0) by the player on the rat captured in [start, before).
+def earlier_hits(rows: list[dict], *, player: int, rat: int, start: float, before: float,
+                 landed: bool = True) -> list[int]:
+    """Sequences of the server OP_Damage hits (damage > 0) by the player on the rat captured in [start, before),
+    or with ``landed=False`` its misses (damage 0).
 
     One per hit: the observer captures every copy of a retransmitted packet, so copies are counted once.
     """
     seen = []
     for r in rows:
         if (r.get("opcode") == "0x6f15" and r["direction"] == "server_to_client" and r.get("source") == player
-                and r.get("target") == rat and (r.get("damage") or 0) > 0 and start <= r["monotonic"] < before
+                and r.get("target") == rat and ((r.get("damage") or 0) > 0) == landed
+                and start <= r["monotonic"] < before
                 and r["sequence"] not in seen):
             seen.append(r["sequence"])
     return seen

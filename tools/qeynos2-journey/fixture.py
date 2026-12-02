@@ -28,7 +28,9 @@ RAT_SPAWN_ID = 10863
 RAT_NPC_TYPE = 2011
 RAT_MAX_HP = 11
 RAT_INCARNATION = 1
-DAMAGE_RANGE = (1, 3)
+# The player's damage per landed hit: native's formula gives Clientab's club 1-8 (the Rust server gave 1-3
+# before central-yzof.13).
+DAMAGE_RANGE = (1, 8)
 
 # The one movement command of the journey.
 MOVE = {"kind": "move_for", "east": -1, "north": 0, "duration_ms": 200}
@@ -223,7 +225,7 @@ SERVER_REVISIONS = {
 # client's attack stays on through the respawn (renewals send nothing from
 # bump-eqoxide 74394d3); the server keeps auto-attack waiting with no target
 # (b395aee src/rof2/zone.rs:535) and resumes it on the re-target.
-KILL_HITS = (4, 11)  # 11 HP at 1-3 per hit, counting the routine first hit
+KILL_HITS = (1, 11)  # landed hits on the 11 HP rat, counting the routine first hit; native usually needs 1-4
 KILL_LEASE_MS = 5000
 # The camp command's own OP_AutoAttack 0 comes within this of the command; a lease expiry cannot
 # (the lease is renewed just before the camp and lasts KILL_LEASE_MS).

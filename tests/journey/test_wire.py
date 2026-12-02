@@ -54,8 +54,8 @@ def observed(seq, opcode, body):
     return row
 
 
-def damage_body(target, source, damage):
-    return struct.pack("<HHBIi", target, source, 4, 0xFFFF, damage) + bytes(17)
+def damage_body(target, source, damage, kind=4):
+    return struct.pack("<HHBIi", target, source, kind, 0xFFFF, damage) + bytes(17)
 
 
 def position_body(entity, x, y, z):
@@ -318,7 +318,8 @@ class Ordering(unittest.TestCase):
 
 
 class LateDuplicate(unittest.TestCase):
-    """A second health reply under a new sequence after the hit was checked fails the final count."""
+    """A second OP_Damage under a new sequence after the hit was checked fails the final count; a repeated
+    health reply does not (native repeats one when combat starts)."""
 
     def test_both_modes(self):
         rows = {"observer": [observed(11, 0x6F15, damage_body(2, 1, 2)), observed(12, 0x37B1, struct.pack("<HB", 2, 81))],
@@ -326,13 +327,78 @@ class LateDuplicate(unittest.TestCase):
                                                                                  "spell": 65535, "damage": 2}, 11), CHARACTER),
                                wire.convert_api_row(api_row(2, "OP_MOB_HEALTH", {"entity": 2, "percent": 81}, 12),
                                                     CHARACTER)]}
-        late = {"observer": observed(30, 0x37B1, struct.pack("<HB", 2, 81)),
-                "client-api": wire.convert_api_row(api_row(9, "OP_MOB_HEALTH", {"entity": 2, "percent": 81}, 30),
+        late = {"observer": observed(30, 0x6F15, damage_body(2, 1, 2)),
+                "client-api": wire.convert_api_row(api_row(9, "OP_DAMAGE", {"target": 2, "source": 1, "type": 4,
+                                                                            "spell": 65535, "damage": 2}, 30),
                                                    CHARACTER)}
+        health = {"observer": observed(31, 0x37B1, struct.pack("<HB", 2, 81)),
+                  "client-api": wire.convert_api_row(api_row(10, "OP_MOB_HEALTH", {"entity": 2, "percent": 81}, 31),
+                                                     CHARACTER)}
         for mode in rows:
-            checks.combat_replies_match(rows[mode], HIT)
+            checks.combat_replies_match(rows[mode], HIT, [], player=1)
+            checks.combat_replies_match(rows[mode] + [health[mode]], HIT, [], player=1)
             with self.assertRaises(checks.CheckFailed, msg=mode):
-                checks.combat_replies_match(rows[mode] + [late[mode]], HIT)
+                checks.combat_replies_match(rows[mode] + [late[mode]], HIT, [], player=1)
+
+
+class NativeCombat(unittest.TestCase):
+    """central-yzof.13/.14: native's melee on the wire, which the Rust server adopts.
+
+    Rat 2, player 1: a target reply at 100 %, a miss (damage 0), a landed hit at type 0 with its health reply
+    sent twice, the rat's own swing at the player, and a killing blow with no OP_Damage or health reply, only
+    the death set ending in OP_DeleteSpawn for id 0.
+    """
+
+    trace = Trace(
+        "gameplay attempt=1 outcome=melee_miss source_entity=1 target_entity=2 incarnation=1\n"
+        "gameplay attempt=1 outcome=melee_hit source_entity=1 target_entity=2 incarnation=1 spawn_id=10863 "
+        "npc_type=2011 damage=8 hp_before=11 hp_after=3\n"
+        "gameplay attempt=1 outcome=npc_hit source_entity=2 target_entity=1 damage=2 hp_before=31 hp_after=29\n"
+        "gameplay attempt=1 outcome=melee_hit source_entity=1 target_entity=2 incarnation=1 spawn_id=10863 "
+        "npc_type=2011 damage=3 hp_before=3 hp_after=0\n")
+
+    def rows(self, *, kind=0, death=True, extra=()):
+        out = [observed(10, 0x37B1, struct.pack("<HB", 2, 100)),
+               observed(11, 0x6F15, damage_body(2, 1, 0, kind)),
+               observed(12, 0x37B1, struct.pack("<HB", 2, 27)),
+               observed(13, 0x6F15, damage_body(2, 1, 8, kind)),
+               observed(14, 0x37B1, struct.pack("<HB", 2, 27)),
+               observed(15, 0x6F15, damage_body(1, 2, 2, 4))]
+        if death:
+            out.append(observed(16, 0x7280, b"\x00\x00\x00\x00\x01"))
+        return out + list(extra)
+
+    def check(self, rows):
+        hits, misses = self.trace.gameplay("melee_hit"), self.trace.gameplay("melee_miss")
+        return checks.melee_wire(hits, proof(rows), player=1, rat=2, max_hp=11, misses=misses)
+
+    def test_native_passes(self):
+        damage, health = self.check(self.rows())
+        self.assertEqual([d["damage"] for d in damage], [8])
+        checks.combat_replies_match(self.rows(), self.trace.gameplay("melee_hit"), self.trace.gameplay("melee_miss"),
+                                    player=1)
+
+    def test_a_kill_without_its_packets_needs_the_death_set(self):
+        with self.assertRaises(checks.CheckFailed):
+            self.check(self.rows(death=False))
+
+    def test_an_unknown_damage_type_fails(self):
+        with self.assertRaises(checks.CheckFailed):
+            self.check(self.rows(kind=7))
+
+    def test_a_health_percent_off_the_chain_fails(self):
+        with self.assertRaises(checks.CheckFailed):
+            self.check(self.rows(extra=[observed(17, 0x37B1, struct.pack("<HB", 2, 50))]))
+
+    def test_an_unlogged_miss_fails(self):
+        hits = self.trace.gameplay("melee_hit")
+        with self.assertRaises(checks.CheckFailed):
+            checks.melee_wire(hits, proof(self.rows()), player=1, rat=2, max_hp=11, misses=[])
+        with self.assertRaises(checks.CheckFailed):
+            checks.combat_replies_match(self.rows(), hits, [], player=1)
+
+    def test_native_damage_and_kill_counts_are_in_range(self):
+        self.assertEqual((guest.F.DAMAGE_RANGE, guest.F.KILL_HITS), ((1, 8), (1, 11)))
 
 
 class WrongServerReplyFailsBothModes(unittest.TestCase):
