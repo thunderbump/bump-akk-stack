@@ -45,6 +45,7 @@ class Census(guest.Journey):
         raw.settimeout(0.05)
 
         def run():
+            crc_sizes = {}  # client port -> zone session CRC size (observer.strip_crc)
             try:
                 while not self.census_stop.is_set():
                     try:
@@ -64,6 +65,7 @@ class Census(guest.Journey):
                         direction, port = "client_to_server", dst
                     else:
                         continue
+                    data = observer.strip_crc(data, src, dst, port, crc_sizes)  # lengths are of the body
                     kind = NAMES.get(data[1], f"0x{data[1]:02x}") if len(data) >= 2 and data[0] == 0 else "app_unreliable"
                     self.counts[(direction, kind)] += 1
                     if direction == "client_to_server" and kind == "app_unreliable" and len(data) >= 2:

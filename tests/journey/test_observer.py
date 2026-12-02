@@ -424,7 +424,7 @@ class StripCrc(unittest.TestCase):
         self.assertEqual(observer.strip_crc(update + b"\xbe\xef", self.CLIENT, self.ZONE, self.ZONE, sizes), update)
         ack = b"\x00\x15\x00\x07"
         self.assertEqual(observer.strip_crc(ack + b"\xbe\xef", self.ZONE, self.CLIENT, self.ZONE, sizes), ack)
-        for raw in (b"\x00\x06", b"\x00\x1d\x00\x00\x00\x00", b"\x00\x01" + bytes(22)):  # never carry one
+        for raw in (b"\x00\x1d\x00\x00\x00\x00", b"\x00\x01" + bytes(22)):  # never carry one
             self.assertEqual(observer.strip_crc(raw, self.ZONE, self.CLIENT, self.ZONE, sizes), raw)
         self.assertEqual(observer.strip_crc(ack, self.ZONE, 40001, self.ZONE, sizes), ack)  # another session
 

@@ -194,16 +194,17 @@ def strip_crc(udp_payload: bytes, src_port: int, dst_port: int, zone_port: int, 
     ``crc_sizes`` maps the client port to the CRC size its zone session response
     (``00 02``, byte 10) announced; this records it. Native, and the Rust server from
     bump-eqemu-rust PR 43, append a 2-byte CRC to every datagram but the session
-    request and response, keepalives and out-of-session packets
-    (common/net/reliable_stream_connection.cpp ``PacketCanBeEncoded``). Sessions with
-    none announced, as before PR 43, are unchanged.
+    request and response and out-of-session packets
+    (common/net/reliable_stream_connection.cpp ``PacketCanBeEncoded``; keepalives carry
+    one too, though native's receive path skips checking it). Sessions with none
+    announced, as before PR 43, are unchanged.
     """
     client = dst_port if src_port == zone_port else src_port
     if udp_payload[:2] == b"\x00\x02" and src_port == zone_port and len(udp_payload) >= 15:
         crc_sizes[client] = udp_payload[10]
         return udp_payload
     size = crc_sizes.get(client, 0)
-    if not size or udp_payload[:2] in (b"\x00\x01", b"\x00\x06", b"\x00\x1d") or len(udp_payload) < size:
+    if not size or udp_payload[:2] in (b"\x00\x01", b"\x00\x1d") or len(udp_payload) < size:
         return udp_payload
     return udp_payload[:-size]
 
