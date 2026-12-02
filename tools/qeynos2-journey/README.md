@@ -669,6 +669,12 @@ lives at most an hour (`RuntimeMaxSec`), and the whole unit, joiner
 included, is capped at 4 GB memory and 1024 tasks. Images loaded into the
 daemon persist in the harness data root.
 
+`--native-rule Category:Name=value` (repeatable, native only, test use)
+overrides one `rule_values` row after the import and fails unless every
+ruleset then holds that value. `result.json` and the manifest record the
+overrides (`native_rules`). Camp diagnostic A used
+`Network:CompressZoneStream=false`.
+
 Every hold manifest copies `fixture.HOLD_FIXTURE`: the two rats' names,
 entities and positions, and that no NPC moves or flees on either server.
 The harness sets neither. The pinned dump's rats have no path grid or roam
