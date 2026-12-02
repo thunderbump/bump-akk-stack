@@ -50,11 +50,16 @@ def set_ini(text: str, values: dict[str, str]) -> str:
     return text
 
 
+def outside_source(args, source: Path) -> Path:
+    """The resolved stock root, refused (before any lock or write) when it and Brian's folder contain each other."""
+    root = stock_root(args)
+    if root.is_relative_to(source) or source.is_relative_to(root):
+        raise H.UsageError(f"the source {source} and the stock state {root} must not contain each other")
+    return root
+
+
 def command_stock_prepare(args) -> int:
-    source = Path(args.source).expanduser().resolve()
-    if stock_root(args).is_relative_to(source) or source.is_relative_to(stock_root(args)):
-        raise H.UsageError(f"--source {source} and the stock state {stock_root(args)} must not contain each other")
-    with H.harness_lock(stock_root(args)):  # one stock command at a time: they share the client copy
+    with H.harness_lock(outside_source(args, Path(args.source).expanduser().resolve())):  # one stock command at a time
         return prepare(args)
 
 
@@ -160,7 +165,7 @@ def summary(path: Path) -> dict:
 
 
 def command_stock_run(args) -> int:
-    with H.harness_lock(stock_root(args)):  # one stock command at a time: they share the client copy
+    with H.harness_lock(outside_source(args, SOURCE.resolve())):  # one stock command at a time: they share the copy
         return stock_run(args)
 
 

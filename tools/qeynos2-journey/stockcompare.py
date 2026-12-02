@@ -143,13 +143,14 @@ def sequence(zone: list[dict], nm, target, out: dict, logout_t) -> list[str]:
 
 
 def death_fields(zone: list[dict], nm, death: dict, entity: int) -> str:
-    """OP_Death's content (bf50825 Death_Struct, 32 bytes): the dead spawn and the killer as roles, since spawn IDs
-    differ between servers, then every other field exactly except the damage (offset 24), which is the roll."""
+    """OP_Death's content (bf50825 Death_Struct, 32 bytes): the dead spawn and the killer as roles (the killer must be
+    the one entity the client's own OP_ClientUpdates name), since spawn IDs differ between servers, then every other field exactly except the damage (offset 24), which is the roll."""
     body = bytes.fromhex(death["body"])
     killer = int.from_bytes(body[4:8], "little")
-    player = {int.from_bytes(bytes.fromhex(r["body"])[2:4], "little") for r in zone if r["dir"] == "s2c"
-              and nm(r) == "OP_Damage" and int.from_bytes(bytes.fromhex(r["body"])[:2], "little") == entity}
-    who = "player" if player and killer in player else f"entity {killer}"
+    # The player's own spawn ID, from the stock client's OP_ClientUpdates (not from the server's reply packets).
+    player = {O.decode_client_update(bytes.fromhex(r["body"]))["entity"] for r in zone
+              if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate"}
+    who = "player" if len(player) == 1 and killer in player else f"entity {killer}"
     return f"(target killed by {who}; {(body[8:24] + body[28:]).hex()})"
 
 

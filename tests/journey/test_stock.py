@@ -12,7 +12,7 @@ import host  # noqa: E402
 import stock  # noqa: E402
 import stockcompare as SC  # noqa: E402
 
-NAMES = {"0x0001": "OP_TargetMouse", "0x0002": "OP_MobHealth", "0x0003": "OP_AutoAttack", "0x0004": "OP_Death",
+NAMES = {"0x000b": "OP_ClientUpdate", "0x0001": "OP_TargetMouse", "0x0002": "OP_MobHealth", "0x0003": "OP_AutoAttack", "0x0004": "OP_Death",
          "0x0005": "OP_DeleteSpawn", "0x0006": "OP_Camp", "0x0007": "OP_Logout", "0x0008": "OP_CancelTrade",
          "0x0009": "OP_WorldClientReady", "0x000a": "OP_Damage"}
 OPS = {v: k for k, v in NAMES.items()}
@@ -21,6 +21,12 @@ OPS = {v: k for k, v in NAMES.items()}
 def app(t, stream, direction, name, body="", client=1):
     return {"layer": "app", "t": t, "stream": stream, "dir": direction, "opcode": OPS[name], "body": body,
             "client": client, "crc": "ok"}
+
+
+def update(entity: int) -> str:
+    """A 46-byte client OP_ClientUpdate at rest for ``entity``."""
+    import observer as O
+    return O.encode_client_update(1, entity, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0, 0)[2:].hex()  # body after the opcode
 
 
 def session_rows(*, native: bool) -> list[dict]:
@@ -93,8 +99,9 @@ class Compare(unittest.TestCase):
                     r["body"] = (bytes.fromhex("02000000") + killer.to_bytes(4, "little") + bytes.fromhex(
                         "0200000000000000ffffffff00000000") + damage.to_bytes(4, "little") + bytes(4)).hex()
                 if r.get("opcode") == OPS["OP_Damage"]:
-                    r["body"] = "0200" + player.to_bytes(2, "little").hex()
-            return self.facts(rows)
+                    r["body"] = "0000" + "0000"  # the server's damage IDs are not trusted for the killer
+            rows.append(app(5.0, "zone", "c2s", "OP_ClientUpdate", update(player)))
+            return self.facts(sorted(rows, key=lambda r: r["t"]))
         native = with_death(0x4D, 2)
         self.assertEqual(SC.compare(with_death(0x4D, 5), [native]), [])  # the damage roll
         self.assertEqual(SC.compare(with_death(0x4C, 4, player=0x4C), [native]), [])  # another player spawn ID
@@ -144,6 +151,20 @@ class Copy(unittest.TestCase):
             with self.assertRaises(host.UsageError):
                 stock.command_stock_prepare(args)
             self.assertFalse((Path(tmp) / "state").exists())
+
+    def test_stock_run_refuses_a_state_symlinked_into_the_source_before_locking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, state = Path(tmp) / "source", Path(tmp) / "state"
+            source.mkdir()
+            state.mkdir()
+            (state / "stock-client").symlink_to(source)
+            saved, stock.SOURCE = stock.SOURCE, source
+            try:
+                with self.assertRaises(host.UsageError):
+                    stock.command_stock_run(argparse.Namespace(state_root=str(state), native="/n", server=None))
+            finally:
+                stock.SOURCE = saved
+            self.assertEqual(list(source.iterdir()), [])
 
     def test_prepare_refuses_a_state_symlinked_into_the_source(self):
         with tempfile.TemporaryDirectory() as tmp:
