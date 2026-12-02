@@ -46,7 +46,7 @@ ENTRY_STAGES = (
     "client_ready",
 )
 
-POSE_FORMAT = "qeynos2-pose-v1"
+POSE_FORMATS = ("qeynos2-pose-v1", "qeynos2-pose-v2")  # v2 adds experience (bump-eqemu-rust central-yzof.14)
 POSE_FILE = "clientab.pose"
 
 # Headless clients coordination has selected, by executable SHA-256. Recorded

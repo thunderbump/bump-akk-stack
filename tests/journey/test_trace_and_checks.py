@@ -637,6 +637,15 @@ class Pose(unittest.TestCase):
         pose["heading"] = 0
         self.assertFalse(checks.pose_line_matches(line, pose))
 
+    def test_v2_adds_experience(self):
+        pose = checks.parse_pose(b"qeynos2-pose-v2 Clientab 2 -931.25 1194 3.125 1536 178\n")
+        self.assertEqual((pose["format"], pose["heading"], pose["experience"]), ("qeynos2-pose-v2", 1536, 178))
+        for bad in (b"qeynos2-pose-v2 Clientab 2 -931.25 1194 3.125 1536\n",
+                    b"qeynos2-pose-v1 Clientab 2 -931.25 1194 3.125 1536 178\n",
+                    b"qeynos2-pose-v3 Clientab 2 -931.25 1194 3.125 1536 178\n"):
+            with self.assertRaises(checks.CheckFailed, msg=bad):
+                checks.parse_pose(bad)
+
     def test_shape(self):
         with self.assertRaises(checks.CheckFailed):
             checks.parse_pose(b"qeynos2-pose-v1 Clientab 2 -931.25 1194 3.125\n")
