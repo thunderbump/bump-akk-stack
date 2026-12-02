@@ -58,6 +58,11 @@ GAMEPLAY_FIELDS = {
         "hp_before",
         "hp_after",
     ),
+    # The trace contract for native's combat (bump-eqemu-rust central-yzof.13/.14, agreed 2026-12-02): the
+    # player's miss, and the rat's swings at the player.
+    "melee_miss": ("source_entity", "target_entity", "incarnation"),
+    "npc_hit": ("source_entity", "target_entity", "damage", "hp_before", "hp_after"),
+    "npc_miss": ("source_entity", "target_entity", "dodged"),
     "melee_refused": ("source_entity", "target_entity", "incarnation", "reason"),
     # bump-eqemu-rust 98fc209 trace.rs PositionCorrected: right after the rejection it answers.
     "position_corrected": ("reason", "x", "y", "z"),
@@ -99,7 +104,7 @@ DIAGNOSTIC_RE = re.compile(r"entry transport_send_error kind=[A-Z][A-Za-z]*")
 FLOAT_FIELDS = {"x", "y", "z"}  # f32 Display
 UINT_FIELDS = {"sequence", "heading", "zone", "entity_id", "incarnation", "spawn_id", "npc_type",
                "source_entity", "target_entity", "damage", "hp_before", "hp_after"}
-BOOL_FIELDS = {"canceled"}
+BOOL_FIELDS = {"canceled", "dodged"}
 WORD_FIELDS = {"reason"}  # &'static str snake_case codes
 KIND_FIELDS = {"kind"}  # io::ErrorKind Debug
 UINT_RE = re.compile(r"\d+")

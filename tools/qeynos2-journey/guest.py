@@ -37,6 +37,9 @@ from checks import CheckFailed, require
 from servertrace import Trace
 
 API_PORT = 18766
+# The player's resolved swings. The Rust server logs a miss from central-yzof.13 (native misses about 15 %);
+# the rat's own swings are npc_hit and npc_miss and are never counted as the player's.
+SWINGS = ("melee_hit", "melee_miss")
 # The hold variant (central-9lwd, central-ojv4.3): one hand-played stock client session, no headless journey.
 HOLD_FILE = Path("/inputs/hold.json")  # {"account", "password"}: the stock client's throwaway login
 HOLD_STOP = Path("/output/hold-stop")  # the host creates it when the session is over
@@ -255,6 +258,7 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         self.max_datagrams = HOLD_MAX_DATAGRAMS if hold else T.MAX_DATAGRAMS
         self.undecoded_fails = not hold  # a hold run keeps undecoded datagrams as findings
         self.hold_watch: list = []  # the server processes a hold run requires alive
+        self.hit_misses: list = []  # the routine swing, when it missed
 
     # ---- plumbing -------------------------------------------------------
     def scrub(self, text: str) -> str:
@@ -802,8 +806,8 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         self.api.command("journey-attack-1", {"kind": "attack", "lease_ms": F.ATTACK_LEASE_MS})
         try:
             try:
-                self.wait(lambda: self.trace(self.server).gameplay("melee_hit"), F.HIT_TIMEOUT,
-                          "server melee_hit", interval=0.02, watch=[self.server, self.client])
+                self.wait(lambda: self.trace(self.server).gameplay(*SWINGS), F.HIT_TIMEOUT,
+                          "server melee_hit or melee_miss", interval=0.02, watch=[self.server, self.client])
             except CheckFailed:
                 pass  # verdict below; attack_off is still sent
         finally:
@@ -811,36 +815,48 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         time.sleep(max(0.0, attack_at + F.ATTACK_OBSERVE - time.monotonic()))
         ev["observation_seconds"] = round(time.monotonic() - attack_at, 3)
         trace = self.trace(self.server)
-        melee = trace.gameplay("attack_armed", "melee_hit", "melee_refused", "attack_off")
+        melee = trace.gameplay("attack_armed", *SWINGS, "melee_refused", "attack_off")
         ev["server"] = [l.raw for l in melee]
-        hits = trace.gameplay("melee_hit")
-        require(len(hits) == 1, f"{len(hits)} melee hits (refused: {[l.raw for l in trace.gameplay('melee_refused')]})")
-        hit = hits[0]
-        damage = int(hit.fields["damage"])
-        before, after = int(hit.fields["hp_before"]), int(hit.fields["hp_after"])
-        require(hit.attempt == self.attempt and int(hit.fields["source_entity"]) == self.player
-                and int(hit.fields["target_entity"]) == self.rat
-                and int(hit.fields["incarnation"]) == F.RAT_INCARNATION
-                and int(hit.fields["spawn_id"]) == F.RAT_SPAWN_ID
-                and int(hit.fields["npc_type"]) == F.RAT_NPC_TYPE, f"hit attribution {hit.raw}")
-        low, high = F.DAMAGE_RANGE
-        require(low <= damage <= high and before == F.RAT_MAX_HP and after == before - damage,
-                f"hit arithmetic {hit.raw}")
-        require([l for l in trace.gameplay("attack_off") if l.index > hit.index],
-                "server logged no attack_off after the hit")
+        swings = trace.gameplay(*SWINGS)
+        # One resolved swing: native (and the Rust server from central-yzof.13) can miss it.
+        require(len(swings) == 1, f"{len(swings)} resolved swings "
+                                  f"(refused: {[l.raw for l in trace.gameplay('melee_refused')]})")
+        swing = swings[0]
+        require(swing.attempt == self.attempt and int(swing.fields["source_entity"]) == self.player
+                and int(swing.fields["target_entity"]) == self.rat
+                and int(swing.fields["incarnation"]) == F.RAT_INCARNATION, f"swing attribution {swing.raw}")
+        hits = [swing] if swing.outcome == "melee_hit" else []
+        misses = [swing] if swing.outcome == "melee_miss" else []
+        expected = None
+        if hits:
+            damage = int(swing.fields["damage"])
+            before, after = int(swing.fields["hp_before"]), int(swing.fields["hp_after"])
+            require(int(swing.fields["spawn_id"]) == F.RAT_SPAWN_ID
+                    and int(swing.fields["npc_type"]) == F.RAT_NPC_TYPE, f"hit attribution {swing.raw}")
+            low, high = F.DAMAGE_RANGE
+            require(low <= damage <= high and before == F.RAT_MAX_HP and after == before - damage,
+                    f"hit arithmetic {swing.raw}")
+            expected = checks.hp_percent(after, F.RAT_MAX_HP)
+        ev["swing"] = swing.outcome
+        self.hit_misses = misses
+        require([l for l in trace.gameplay("attack_off") if l.index > swing.index],
+                "server logged no attack_off after the swing")
         state = self.api.state()
         require(not state["self"]["attack_on"], "client attack still on")
         def effects(rows):
-            damage_rows = checks.unique_replies(rows, "0x6f15")
-            health_rows = checks.unique_replies(rows, "0x37b1")
-            return damage_rows + health_rows if damage_rows and health_rows else None
+            damage_rows = [r for r in checks.player_damage(rows, self.player) if r["target"] == self.rat]
+            health_rows = [r for r in checks.unique_replies(rows, "0x37b1") if r["entity"] == self.rat]
+            landed = expected is None or any(h["percent"] == expected for h in health_rows)
+            return damage_rows + health_rows if damage_rows and landed else None
 
-        proof = self.wire(effects, "damage and health replies ACKed")
-        checks.melee_wire(hits, proof, player=self.player, rat=self.rat, max_hp=F.RAT_MAX_HP)
+        proof = self.wire(effects, "the swing's replies ACKed")
+        checks.melee_wire(hits, proof, player=self.player, rat=self.rat, max_hp=F.RAT_MAX_HP, misses=misses)
         ev["wire"] = proof
         self.first_damage_sequence = min(p["reply"]["sequence"] for p in proof if p["reply"]["opcode"] == "0x6f15")
         # A target reply the server queued before its trace line is on the wire by the later ACKed swing.
         self.require_no_target_command(ev)
+        if not hits:
+            return
         needle = f"EQ: combat: {F.CHARACTER} hits "
         applied = self.wait(lambda: [l for l in self.client.text().splitlines()
                                      if needle in l and f"for {damage} damage" in l],
@@ -937,7 +953,7 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
                 break
             require(time.monotonic() < deadline, f"rat not dead {F.KILL_TIMEOUT}s after re-arm")
             require(self.server.alive() and self.client.alive(), "a process exited during the kill")
-            hits = len(trace.gameplay("melee_hit"))
+            hits = len(trace.gameplay(*SWINGS))
             if hits > seen_hits:
                 seen_hits = hits
                 now = time.monotonic()
@@ -958,7 +974,9 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         trace = self.trace(self.server)
         died = trace.gameplay("npc_died")[0]
         hits = trace.gameplay("melee_hit")
+        misses = [l for l in trace.gameplay("melee_miss") if l.index < died.index]
         ev["server_hits"] = [l.raw for l in hits]
+        ev["server_misses"] = len(misses)
         ev["damages"] = checks.hit_chain(
             hits, died, attempt=self.attempt, player=self.player, rat=self.rat,
             incarnation=F.RAT_INCARNATION, spawn_id=F.RAT_SPAWN_ID, npc_type=F.RAT_NPC_TYPE,
@@ -968,25 +986,30 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         count = len(hits)
 
         def effects(rows):
-            damage_rows = checks.unique_replies(rows, "0x6f15")
+            # The kill is on the wire once its OP_DeleteSpawn is: the rat's (the Rust server before
+            # central-yzof.14) or native's id 0 at the end of the death set.
+            damage_rows = [r for r in checks.player_damage(rows, self.player)
+                           if checks.forward(self.first_damage_sequence, r["sequence"])
+                           or r["sequence"] == self.first_damage_sequence]
+            deleted = [r for r in checks.unique_replies(rows, "0x7280") if r["entity"] in (self.rat, 0)
+                       and checks.forward(self.first_damage_sequence, r["sequence"])]
             health_rows = checks.unique_replies(rows, "0x37b1")
-            if len(damage_rows) >= count and len(health_rows) >= count:
-                return damage_rows + health_rows
-            return None
+            return damage_rows + health_rows + deleted if deleted and len(damage_rows) >= count - 1 else None
 
-        proof = self.wire(effects, f"{count} damage and health replies ACKed")
+        proof = self.wire(effects, "the kill's replies ACKed")
         damage_rows, health_rows = checks.melee_wire(hits, proof, player=self.player, rat=self.rat,
-                                                     max_hp=F.RAT_MAX_HP)
+                                                     max_hp=F.RAT_MAX_HP, misses=self.hit_misses + misses)
         ev["wire_health_percents"] = [h["percent"] for h in health_rows]
         ev["wire_evidence"] = self.wire_source.mode
         pattern = re.compile(rf"EQ: combat: {F.CHARACTER} hits (\S+) for (\d+) damage")
 
         def client_hits():
             found = [m.groups() for m in map(pattern.search, self.client.text().splitlines()) if m]
-            return found if len(found) >= count else None
+            return found if len(found) >= len(damage_rows) else None
 
         applied = self.wait(client_hits, F.TARGET_TIMEOUT, "client combat log hits")
-        expected = [(F.RAT_NAME_PREFIX, l.fields["damage"]) for l in hits]
+        # The client logs a hit from its OP_Damage; native's killing blow sends none.
+        expected = [(F.RAT_NAME_PREFIX, l.fields["damage"]) for l in hits[:len(damage_rows)]]
         require([(name.startswith(F.RAT_NAME_PREFIX) and F.RAT_NAME_PREFIX, dmg) for name, dmg in applied]
                 == expected, f"client combat log {applied} != trace {expected}")
         ev["client_hits"] = applied
@@ -1136,8 +1159,16 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
                 and int(died.fields["spawn_id"]) == F.RAT_SPAWN_ID
                 and int(died.fields["npc_type"]) == F.RAT_NPC_TYPE, f"death identity {died.raw}")
         rat = self.rat
-        proof = self.wire(lambda rows: [r for r in checks.unique_replies(rows, "0x7280")], "delete spawn ACKed")
-        require(len(proof) == 1 and proof[0]["reply"]["entity"] == rat, f"delete spawn replies {proof}")
+        # The rat's OP_DeleteSpawn: in the death burst (the Rust server before central-yzof.14), or the empty
+        # corpse's, 1 s after native's death set, which ends with an OP_DeleteSpawn for id 0.
+        proof = self.wire(lambda rows: [r for r in checks.unique_replies(rows, "0x7280")]
+                          if any(r["entity"] == rat for r in checks.unique_replies(rows, "0x7280")) else None,
+                          "the rat's delete spawn ACKed")
+        mine = [p for p in proof if p["reply"]["entity"] == rat]
+        others = [p for p in proof if p["reply"]["entity"] != rat]
+        require(len(mine) == 1 and len(others) <= 1 and all(p["reply"]["entity"] == 0 for p in others),
+                f"delete spawn replies {proof}")
+        proof = mine
         ev["wire_delete"] = proof
         self.delete_row = proof[0]["reply"]
         # No rat spawn between the first hit and its death (the zone-entry spawns come before the hit). Any ID:
@@ -1171,7 +1202,7 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         died = self.died
         start = self.died_seen_at  # the server's death, not this milestone's start
         attack_on_samples = []
-        swings = ("attack_armed", "melee_hit", "melee_refused")
+        swings = ("attack_armed", *SWINGS, "melee_refused")  # the rat's npc_* lines stop at its death
 
         def check_after_death():
             trace = self.trace(self.server)
@@ -1228,7 +1259,7 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
 
     def m_respawn(self, ev):
         died = self.died
-        swings = ("attack_armed", "melee_hit", "melee_refused")
+        swings = ("attack_armed", *SWINGS, "melee_refused")
 
         def respawned():
             lines = self.trace(self.server).zone("npc_respawned")
@@ -1293,31 +1324,39 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         # the re-target resumes it (play.rs `attack.resume`), as native does.
         ev["client_attack_on_at_retarget"] = attack_on_at_retarget
         require(attack_on_at_retarget, "client no longer reports attack on at the re-target")
-        resumed = self.wait(lambda: [l for l in self.trace(self.server).gameplay("melee_hit")
+        resumed = self.wait(lambda: [l for l in self.trace(self.server).gameplay(*SWINGS)
                                      if int(l.fields["incarnation"]) == incarnation
                                      and int(l.fields["target_entity"]) == rat],
                             F.RESUME_TIMEOUT, "server swing on the new incarnation after the re-target",
                             interval=0.02, watch=[self.server, self.client])
         hit = resumed[0]
-        damage = int(hit.fields["damage"])
         ev["server_resumed_hit"] = hit.raw
         require(hit.index > targeted[0].index and hit.attempt == self.attempt
-                and int(hit.fields["source_entity"]) == self.player and int(hit.fields["target_entity"]) == rat
-                and int(hit.fields["spawn_id"]) == F.RAT_SPAWN_ID and int(hit.fields["npc_type"]) == F.RAT_NPC_TYPE,
-                f"resumed hit attribution {hit.raw}")
-        require(F.DAMAGE_RANGE[0] <= damage <= F.DAMAGE_RANGE[1] and int(hit.fields["hp_before"]) == F.RAT_MAX_HP
-                and int(hit.fields["hp_after"]) == F.RAT_MAX_HP - damage, f"resumed hit arithmetic {hit.raw}")
+                and int(hit.fields["source_entity"]) == self.player and int(hit.fields["target_entity"]) == rat,
+                f"resumed swing attribution {hit.raw}")
+        expected = None
+        if hit.outcome == "melee_hit":
+            damage = int(hit.fields["damage"])
+            require(int(hit.fields["spawn_id"]) == F.RAT_SPAWN_ID and int(hit.fields["npc_type"]) == F.RAT_NPC_TYPE
+                    and F.DAMAGE_RANGE[0] <= damage <= F.DAMAGE_RANGE[1]
+                    and int(hit.fields["hp_before"]) == F.RAT_MAX_HP
+                    and int(hit.fields["hp_after"]) == F.RAT_MAX_HP - damage, f"resumed hit arithmetic {hit.raw}")
+            expected = checks.hp_percent(F.RAT_MAX_HP - damage, F.RAT_MAX_HP)
         between = [l.raw for l in self.trace(self.server).lines if targeted[0].index < l.index < hit.index
                    and l.kind == "gameplay" and l.outcome in ("attack_armed", "melee_refused", "attack_off")]
         require(not between, f"server lines between the re-target and the resumed hit: {between}")
 
         def effects(rows):  # only replies after the respawn's OP_NewSpawn: no swing comes before the re-target
-            d = [r for r in checks.unique_replies(rows, "0x6f15") if checks.forward(after_spawn, r["sequence"])]
-            h = [r for r in checks.unique_replies(rows, "0x37b1") if checks.forward(after_spawn, r["sequence"])]
-            return d + h if d and h else None
+            d = [r for r in checks.player_damage(rows, self.player)
+                 if r["target"] == rat and checks.forward(after_spawn, r["sequence"])]
+            h = [r for r in checks.unique_replies(rows, "0x37b1")
+                 if r["entity"] == rat and checks.forward(after_spawn, r["sequence"])]
+            landed = expected is None or any(r["percent"] == expected for r in h)
+            return d + h if d and landed else None
 
-        proof = self.wire(effects, "resumed damage and health replies ACKed")
-        checks.melee_wire([hit], proof, player=self.player, rat=rat, max_hp=F.RAT_MAX_HP)
+        proof = self.wire(effects, "the resumed swing's replies ACKed")
+        hits, misses = ([hit], []) if expected is not None else ([], [hit])
+        checks.melee_wire(hits, proof, player=self.player, rat=rat, max_hp=F.RAT_MAX_HP, misses=misses)
         self.require_no_target_command(ev)  # again after the ACKed resumed swing: the re-target's reply included
         resumed_damage = [p["reply"] for p in proof if p["reply"]["opcode"] == "0x6f15"][0]
         ev["lease_renewals_after_kill"] = self.lease_keeper.answers
@@ -1358,7 +1397,9 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
             require(not self.wire_source.gap, "packet trace reported gap:true before camp")
             ev["session1_trace_rows_before_camp"] = len(self.wire_source.raw)
         # Final session-1 combat count in both modes: a late duplicate reply fails here.
-        checks.combat_replies_match(self.wire_source.rows, self.trace(self.server).gameplay("melee_hit"))
+        trace = self.trace(self.server)
+        checks.combat_replies_match(self.wire_source.rows, trace.gameplay("melee_hit"), trace.gameplay("melee_miss"),
+                                    player=self.player)
         if getattr(self, "confirming_damage", None):  # a conflicting late copy of the confirming swing fails
             checks.one_damage_body(self.wire_source.rows, *self.confirming_damage)
         attack_on = getattr(self, "attack_held_into_camp", False)
