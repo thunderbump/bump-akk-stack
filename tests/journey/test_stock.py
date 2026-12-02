@@ -85,6 +85,21 @@ class Compare(unittest.TestCase):
         for rows in (swapped, payload):
             self.assertIn("sequence", {d["check"] for d in SC.compare(self.facts(rows), [native])})
 
+    def test_the_death_contents_are_checked_by_role(self):
+        def with_death(killer, damage, player=0x4D):
+            rows = session_rows(native=True)
+            for r in rows:
+                if r.get("opcode") == OPS["OP_Death"]:
+                    r["body"] = (bytes.fromhex("02000000") + killer.to_bytes(4, "little") + bytes.fromhex(
+                        "0200000000000000ffffffff00000000") + damage.to_bytes(4, "little") + bytes(4)).hex()
+                if r.get("opcode") == OPS["OP_Damage"]:
+                    r["body"] = "0200" + player.to_bytes(2, "little").hex()
+            return self.facts(rows)
+        native = with_death(0x4D, 2)
+        self.assertEqual(SC.compare(with_death(0x4D, 5), [native]), [])  # the damage roll
+        self.assertEqual(SC.compare(with_death(0x4C, 4, player=0x4C), [native]), [])  # another player spawn ID
+        self.assertIn("sequence", {d["check"] for d in SC.compare(with_death(0, 2), [native])})
+
     def test_timer_types_are_not_differences(self):
         native = self.facts(session_rows(native=True))
         ticked = dict(native, server_types=dict(native["server_types"], zone=native["server_types"]["zone"]
@@ -129,6 +144,25 @@ class Copy(unittest.TestCase):
             with self.assertRaises(host.UsageError):
                 stock.command_stock_prepare(args)
             self.assertFalse((Path(tmp) / "state").exists())
+
+    def test_prepare_refuses_a_state_symlinked_into_the_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, state = Path(tmp) / "source", Path(tmp) / "state"
+            source.mkdir()
+            state.mkdir()
+            (state / "stock-client").symlink_to(source)
+            with self.assertRaises(host.UsageError):
+                stock.command_stock_prepare(argparse.Namespace(state_root=str(state), source=str(source)))
+            self.assertEqual(list(source.iterdir()), [])
+
+    def test_a_rust_run_needs_a_native_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "stock-client").mkdir()
+            (Path(tmp) / "stock-client/prepared.json").write_text("{}")
+            (Path(tmp) / "stock-client/patch_RoF2.conf").write_text("")
+            args = argparse.Namespace(state_root=tmp, native=None, server="/s", server_revision="a" * 40)
+            with self.assertRaises(host.UsageError):
+                stock.stock_run(args)
 
     def test_stock_run_needs_a_prepared_copy_and_one_server(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -37,7 +37,8 @@ HOLD_EXIT_TIMEOUT = 300
 
 
 def stock_root(args) -> Path:
-    return Path(args.state_root).expanduser().resolve() / "stock-client"
+    """STATE_ROOT/stock-client, resolved in full, so a symlink there cannot point the lock or the copy elsewhere."""
+    return (Path(args.state_root).expanduser() / "stock-client").resolve()
 
 
 def set_ini(text: str, values: dict[str, str]) -> str:
@@ -170,8 +171,11 @@ def stock_run(args) -> int:
     if bool(args.native) == bool(args.server):
         raise H.UsageError("pass exactly one of --native BUNDLE and --server BIN --server-revision SHA")
     names = SC.opcode_names(root / "patch_RoF2.conf")
-    # Native runs promoted by hand (README): with none, the run still plays and reports, without comparing.
+    # Native runs promoted by hand (README): with none, a native run still plays and reports, without comparing.
     references = sorted(p for p in (root / "references").glob("*") if (p / "transcript.jsonl").is_file())
+    if not references and not args.native:
+        raise H.UsageError(f"no native references in {root / 'references'}: a Rust run is compared with native, "
+                           "so promote a native stock-run first (README, Scripted stock client)")
     out = root / "runs" / f"{H.stamp()}-{'native' if args.native else 'rust'}"
     (out / "client").mkdir(parents=True, mode=0o700)
     reset_game(root)

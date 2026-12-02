@@ -133,12 +133,24 @@ def sequence(zone: list[dict], nm, target, out: dict, logout_t) -> list[str]:
     for r in zone:
         if r["dir"] == "c2s" and target["t"] < r["t"] <= end and nm(r) in ("OP_AutoAttack", "OP_Camp", "OP_Logout"):
             events.append((r["t"], f"c2s {nm(r)} {r.get('body') or ''}"))
-    deaths = [r for r in zone if r["dir"] == "s2c" and nm(r) == "OP_Death" and r["t"] > target["t"]]
+    deaths = [r for r in zone if r["dir"] == "s2c" and nm(r) == "OP_Death" and r["t"] > target["t"]
+              and int.from_bytes(bytes.fromhex(r["body"])[:4], "little") == entity]
     if deaths:
-        events.append((deaths[0]["t"], "s2c death set"))
+        events.append((deaths[0]["t"], f"s2c death set {death_fields(zone, nm, deaths[0], entity)}"))
     if out.get("logout_set") and logout_t is not None:
         events.append((logout_t + LOGOUT_SET_S / 2, "s2c logout set"))
     return [name for _, name in sorted(events, key=lambda e: e[0])]
+
+
+def death_fields(zone: list[dict], nm, death: dict, entity: int) -> str:
+    """OP_Death's content (bf50825 Death_Struct, 32 bytes): the dead spawn and the killer as roles, since spawn IDs
+    differ between servers, then every other field exactly except the damage (offset 24), which is the roll."""
+    body = bytes.fromhex(death["body"])
+    killer = int.from_bytes(body[4:8], "little")
+    player = {int.from_bytes(bytes.fromhex(r["body"])[2:4], "little") for r in zone if r["dir"] == "s2c"
+              and nm(r) == "OP_Damage" and int.from_bytes(bytes.fromhex(r["body"])[:2], "little") == entity}
+    who = "player" if player and killer in player else f"entity {killer}"
+    return f"(target killed by {who}; {(body[8:24] + body[28:]).hex()})"
 
 
 def movement(updates: list[dict]) -> dict:
