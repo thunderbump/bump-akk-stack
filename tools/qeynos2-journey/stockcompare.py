@@ -4,14 +4,16 @@
 camp and logout, the return to world, and movement samples. ``compare`` checks a run's facts against one or
 more native reference runs under the rules agreed on 2026-12-02 (native runs 1-3):
 
-- exact: the target is answered with OP_MobHealth; one OP_AutoAttack on; the death set and the logout set
+- exact: the order of the required events from the target to the logout, with the client's payloads
+  (``sequence``); the target is answered with OP_MobHealth; one OP_AutoAttack on; the death set and the logout set
   (opcodes, in order); attack off after the kill; the camp-to-logout interval; the return to character select;
   the client's login and world session_disconnects answered.
 - a death within the fight cap, not a hit count (native's hits are random).
 - movement and the corpse's lifetime are reported, not checked: movement depends on the client's frame
   timing, and an empty corpse decays after 1 s while one with loot stays (zone/corpse.cpp:172-173).
 
-It also lists the server packet types every reference sent and the run did not, and the reverse, per stream.
+It also lists the server packet types every reference sent and the run did not, and the reverse, per stream,
+except timer-driven types (``TIMER_TYPES``).
 """
 import json
 import math
@@ -26,6 +28,10 @@ TARGET_REPLY_S = 1.0  # native answered in 16-38 ms
 ATTACK_OFF_S = 1.0  # native 47-191 ms after OP_Death
 RETURN_S = 2.0  # OP_WorldClientReady after OP_Logout: native 0.69-0.81 s
 LOGOUT_SET_S = 0.1  # native's set followed OP_Logout within 37 ms
+DISCONNECT_REPLY_S = 0.1  # native answers a client's session_disconnect within 15 ms
+# Server packets sent on a timer, whose presence depends on how long the session lasted (native's stamina tick
+# appeared in one of the handed-off native runs and none of the 2026-12-02 references): reported, not checked.
+TIMER_TYPES = {"OP_Stamina"}
 
 
 def opcode_names(path: Path) -> dict[str, str]:
@@ -53,7 +59,7 @@ def facts(transcript: Path, names: dict[str, str], fight_cap: float) -> dict:
         asked = [r for r in session if r["stream"] == stream and r["dir"] == "c2s"]
         out[f"{stream}_disconnects_answered"] = all(
             any(a["stream"] == stream and a["dir"] == "s2c" and a["client"] == r["client"]
-                and 0 <= a["t"] - r["t"] <= LOGOUT_SET_S for a in session) for r in asked)
+                and 0 <= a["t"] - r["t"] <= DISCONNECT_REPLY_S for a in session) for r in asked)
     camps = [r for r in app if r["stream"] == "zone" and r["dir"] == "c2s" and nm(r) == "OP_Camp"]
     if not camps:
         out["zone_session"] = None
@@ -106,8 +112,33 @@ def facts(transcript: Path, names: dict[str, str], fight_cap: float) -> dict:
         ready = [r for r in app if r["stream"] == "world" and r["dir"] == "c2s" and nm(r) == "OP_WorldClientReady"
                  and r["t"] > lo]
         out["return_s"] = round(ready[0]["t"] - lo, 3) if ready else None
+    out["sequence"] = sequence(zone, nm, target, out, logout[-1]["t"] if logout else None)
     out["movement"] = movement([O.decode_client_update(body(r)) | {"t": r["t"]} for r in c2s("OP_ClientUpdate")])
     return out
+
+
+def sequence(zone: list[dict], nm, target, out: dict, logout_t) -> list[str]:
+    """The required events from the final target to the logout, in time order, with the client's payloads:
+    the target (and native's health reply), every OP_AutoAttack, the death set, OP_Camp and OP_Logout (and
+    native's logout set)."""
+    if target is None:
+        return []
+    events = [(target["t"], f"c2s OP_TargetMouse {target['body']}")]
+    entity = int.from_bytes(bytes.fromhex(target["body"])[:2], "little")
+    replies = [r for r in zone if r["dir"] == "s2c" and nm(r) == "OP_MobHealth" and target["t"] <= r["t"]
+               <= target["t"] + TARGET_REPLY_S and int.from_bytes(bytes.fromhex(r["body"])[:2], "little") == entity]
+    if replies:
+        events.append((replies[0]["t"], "s2c OP_MobHealth (target reply)"))
+    end = logout_t if logout_t is not None else float("inf")
+    for r in zone:
+        if r["dir"] == "c2s" and target["t"] < r["t"] <= end and nm(r) in ("OP_AutoAttack", "OP_Camp", "OP_Logout"):
+            events.append((r["t"], f"c2s {nm(r)} {r.get('body') or ''}"))
+    deaths = [r for r in zone if r["dir"] == "s2c" and nm(r) == "OP_Death" and r["t"] > target["t"]]
+    if deaths:
+        events.append((deaths[0]["t"], "s2c death set"))
+    if out.get("logout_set") and logout_t is not None:
+        events.append((logout_t + LOGOUT_SET_S / 2, "s2c logout set"))
+    return [name for _, name in sorted(events, key=lambda e: e[0])]
 
 
 def movement(updates: list[dict]) -> dict:
@@ -131,7 +162,7 @@ def compare(run: dict, references: list[dict]) -> list[dict]:
     if run.get("zone_session") is None:
         return [{"check": "zone_session_with_camp", "run": None, "native": "present"}]
     ref = references[0]
-    for key in ("target_answered", "attack_on", "death", "death_set", "logout_set",
+    for key in ("sequence", "target_answered", "attack_on", "death", "death_set", "logout_set",
                 "login_disconnects_answered", "world_disconnects_answered"):
         values = {json.dumps(r.get(key)) for r in references}
         if len(values) == 1:  # only what every reference agrees on is checked exactly
@@ -146,6 +177,7 @@ def compare(run: dict, references: list[dict]) -> list[dict]:
     for stream in ("login", "world", "zone"):
         every = set.intersection(*[set(r["server_types"][stream]) for r in references])
         anyone = set.union(*[set(r["server_types"][stream]) for r in references])
+        every, anyone = every - TIMER_TYPES, anyone | TIMER_TYPES
         mine = set(run["server_types"][stream])
         if every - mine:
             out.append({"check": f"{stream}_server_types_missing", "run": sorted(every - mine), "native": "sent"})

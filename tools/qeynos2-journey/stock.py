@@ -50,6 +50,9 @@ def set_ini(text: str, values: dict[str, str]) -> str:
 
 
 def command_stock_prepare(args) -> int:
+    source = Path(args.source).expanduser().resolve()
+    if stock_root(args).is_relative_to(source) or source.is_relative_to(stock_root(args)):
+        raise H.UsageError(f"--source {source} and the stock state {stock_root(args)} must not contain each other")
     with H.harness_lock(stock_root(args)):  # one stock command at a time: they share the client copy
         return prepare(args)
 
@@ -139,7 +142,10 @@ def wait_for(predicate, timeout: float, what: str, process: subprocess.Popen):
 
 
 def hold_running(run_dir: Path) -> bool:
-    progress = H.read_guest_json(run_dir / "output/progress.json") or {}
+    try:  # the guest rewrites progress.json in place: a poll can read it half-written
+        progress = H.read_guest_json(run_dir / "output/progress.json") or {}
+    except ValueError:
+        return False
     return any(m.get("name") == "hold" and m.get("status") == "running" for m in progress.get("milestones", []))
 
 
@@ -163,12 +169,11 @@ def stock_run(args) -> int:
         raise H.UsageError(f"{root} is not prepared: run stock-prepare first")
     if bool(args.native) == bool(args.server):
         raise H.UsageError("pass exactly one of --native BUNDLE and --server BIN --server-revision SHA")
+    names = SC.opcode_names(root / "patch_RoF2.conf")
+    # Native runs promoted by hand (README): with none, the run still plays and reports, without comparing.
+    references = sorted(p for p in (root / "references").glob("*") if (p / "transcript.jsonl").is_file())
     out = root / "runs" / f"{H.stamp()}-{'native' if args.native else 'rust'}"
     (out / "client").mkdir(parents=True, mode=0o700)
-    names = SC.opcode_names(root / "patch_RoF2.conf")
-    references = sorted(p for p in (root / "references").glob("*") if (p / "transcript.jsonl").is_file())
-    if not references:
-        raise H.UsageError(f"no native references in {root / 'references'} (folders with transcript.jsonl)")
     reset_game(root)
     server = (["--native", args.native] if args.native else
               ["--server", args.server, "--server-revision", args.server_revision or ""])
@@ -215,7 +220,10 @@ def stock_run(args) -> int:
         result["error"] = str(error)
     finally:
         if docker:
-            subprocess.run([*docker, "rm", "-f", client], capture_output=True, timeout=60)
+            try:
+                subprocess.run([*docker, "rm", "-f", client], capture_output=True, timeout=60)
+            except subprocess.TimeoutExpired:
+                result["client_cleanup"] = "docker rm timed out"  # the hold's daemon stop removes it
         if run_dir:
             (run_dir / "output/hold-stop").touch()
         try:
@@ -232,11 +240,14 @@ def stock_run(args) -> int:
     transcript = run_dir / "output/evidence/transcript.jsonl" if run_dir else None
     if transcript and transcript.is_file():
         facts = SC.facts(transcript, names, args.fight_cap)
-        refs = [SC.facts(p / "transcript.jsonl", names, args.fight_cap) for p in references]
         result["facts"] = facts
-        result["differences"] = SC.compare(facts, refs)
+        if references:
+            refs = [SC.facts(p / "transcript.jsonl", names, args.fight_cap) for p in references]
+            result["differences"] = SC.compare(facts, refs)
+    # The session must reach every step, the hold must pass, and the fight must end within the cap: on
+    # native the kill, on a server without the death set the rat's despawn.
     result["status"] = ("PASS" if client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
-                        else "FAIL")
+                        and (result.get("facts") or {}).get("kill_within_cap") else "FAIL")
     result["finished_utc"] = H.utc()
     H.write_json(out / "stock-result.json", result)
     (out / "report.md").write_text(report(result))
@@ -250,7 +261,8 @@ def report(result: dict) -> str:
     lines = [f"# Stock-client run: {result['status']} ({result['server']})", "",
              f"- Hold: `{result.get('hold_run')}` ({result.get('hold_status')}); client: "
              f"`{' '.join(f'{k}={v}' for k, v in (result.get('client') or {}).items())}`",
-             f"- Compared with {len(result['references'])} native reference runs.", "", "## Facts", ""]
+             f"- Compared with {len(result['references'])} native reference runs." if result["references"] else
+             "- No native references: nothing compared (README, Scripted stock client).", "", "## Facts", ""]
     for key, value in facts.items():
         if key != "server_types":
             lines.append(f"- {key}: `{json.dumps(value)}`")
@@ -259,4 +271,6 @@ def report(result: dict) -> str:
     lines += [f"- {d['check']}: run `{json.dumps(d['run'])}`, native `{json.dumps(d['native'])}`" for d in diffs or []]
     if diffs == []:
         lines.append("- none")
+    elif diffs is None:
+        lines.append("- not compared")
     return "\n".join(lines) + "\n"

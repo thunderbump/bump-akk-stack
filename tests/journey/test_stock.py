@@ -62,13 +62,35 @@ class Compare(unittest.TestCase):
         rust = self.facts(session_rows(native=False))
         self.assertTrue(rust["kill_within_cap"])  # the despawn ends the fight
         checks = {d["check"] for d in SC.compare(rust, [native])}
-        self.assertEqual(checks, {"target_answered", "death", "death_set", "logout_set",
+        self.assertEqual(checks, {"sequence", "target_answered", "death", "death_set", "logout_set",
                                   "login_disconnects_answered", "zone_server_types_missing"})
 
     def test_only_what_every_reference_agrees_on_is_exact(self):
         native = self.facts(session_rows(native=True))
         other = dict(native, death_set=["OP_Death"])
         self.assertNotIn("death_set", {d["check"] for d in SC.compare(native, [native, other])})
+
+    def test_the_order_and_the_client_payloads_are_checked(self):
+        native = self.facts(session_rows(native=True))
+        self.assertEqual(native["sequence"][:3], ["c2s OP_TargetMouse 02000000", "s2c OP_MobHealth (target reply)",
+                                                  "c2s OP_AutoAttack 01000000"])
+        swapped = session_rows(native=True)
+        for r in swapped:  # attack before target
+            if r.get("opcode") == OPS["OP_AutoAttack"] and r["body"] == "01000000":
+                r["t"] = 0.5
+        payload = session_rows(native=True)
+        for r in payload:
+            if r.get("opcode") == OPS["OP_Camp"]:
+                r["body"] = "01000000"
+        for rows in (swapped, payload):
+            self.assertIn("sequence", {d["check"] for d in SC.compare(self.facts(rows), [native])})
+
+    def test_timer_types_are_not_differences(self):
+        native = self.facts(session_rows(native=True))
+        ticked = dict(native, server_types=dict(native["server_types"], zone=native["server_types"]["zone"]
+                                                 + ["OP_Stamina"]))
+        self.assertEqual(SC.compare(ticked, [native]), [])
+        self.assertEqual(SC.compare(native, [ticked]), [])
 
     def test_a_late_logout_or_a_missed_cap_is_a_difference(self):
         native = self.facts(session_rows(native=True))
@@ -100,6 +122,13 @@ class Copy(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in (root / "game").iterdir()), ["Logs", "eqclient.ini", "eqgame.exe"])
             self.assertEqual((root / "game/eqclient.ini").read_text(), "Log=TRUE")
             self.assertEqual(list((root / "game/Logs").iterdir()), [])
+
+    def test_prepare_refuses_a_state_inside_the_source_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = argparse.Namespace(state_root=str(Path(tmp) / "state"), source=tmp)
+            with self.assertRaises(host.UsageError):
+                stock.command_stock_prepare(args)
+            self.assertFalse((Path(tmp) / "state").exists())
 
     def test_stock_run_needs_a_prepared_copy_and_one_server(self):
         with tempfile.TemporaryDirectory() as tmp:

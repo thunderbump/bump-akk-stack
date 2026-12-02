@@ -742,12 +742,19 @@ None of these files is in git or in the image.
   `stock-client/runs/STAMP-native|rust/`:
   - `stock-result.json`, `report.md`;
   - `client/`: screenshots, timeline, `summary.txt`, chat log, `dbg.txt`, network before and after.
-- **Status:** `PASS` (exit 0) when the session reached every step and the hold passed; otherwise `FAIL` (exit 1).
+- **Status:** `PASS` (exit 0) when the session reached every step, the hold passed and the fight ended within
+  the cap (the kill, or the rat's despawn on a server without the death set); otherwise `FAIL` (exit 1).
   Differences from native are listed either way.
 
 **Comparison** (`stockcompare.py`, the rules from the 2026-12-02 native runs 1-3), against every run folder in
 `stock-client/references/` (its `transcript.jsonl`):
+- **References** are native `stock-run`s promoted by hand. On a fresh state root the first native run plays and
+  reports with nothing to compare. Copy a passing run's `output/evidence/transcript.jsonl` and `manifest.json`
+  into `stock-client/references/RUN_ID/`. The 2026-12-02 references are the native runs `174911Z-320c05`,
+  `175303Z-002a8e` and `180628Z-5f3286`.
 - **Exact**, where all references agree:
+  - the order of the required events from the target to the logout, with the client's payloads: the target,
+    native's health reply, every `OP_AutoAttack`, the death set, `OP_Camp`, `OP_Logout` and the logout set;
   - the target answered with `OP_MobHealth`;
   - one `OP_AutoAttack` on;
   - `OP_Death`, and the death set's opcodes in order;
@@ -758,7 +765,8 @@ None of these files is in git or in the image.
   - attack off within 1 s;
   - camp to logout 29.5-30.5 s;
   - character select within 2 s of `OP_Logout`.
-- **Server packet types** that every reference sent and the run did not, per stream, and the reverse.
+- **Server packet types** that every reference sent and the run did not, per stream, and the reverse. Timer-driven
+  types (`OP_Stamina`) depend on the session's length and are left out.
 - **Reported, not checked:**
   - the hit counts: native's are random;
   - the movement sampling: it follows the client's 20-26 fps;
