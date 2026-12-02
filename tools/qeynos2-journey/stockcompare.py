@@ -110,9 +110,10 @@ def round_facts(app: list[dict], port: int, nm, fight_cap: float) -> dict:
             if not any(nm(r) == "OP_DeleteSpawn" and body(r)[:4] == bytes(4) for r in burst):
                 burst += [r for r in s2c("OP_DeleteSpawn") if d < r["t"] <= d + DEATH_SET_S and body(r)[:4] == bytes(4)][:1]
             out["death_set"] = [nm(r) for r in burst]
+            out["death_set_end_t"] = max(r["t"] for r in burst)
             exp = [r for r in s2c("OP_ExpUpdate") if abs(r["t"] - d) < 0.005]
             out["exp_update"] = exp[0]["body"] if exp else None  # the saved experience carries into round 2
-            corpse = [r for r in s2c("OP_DeleteSpawn") if d + 0.01 < r["t"] < d + 5]
+            corpse = [r for r in s2c("OP_DeleteSpawn") if d + 0.01 < r["t"] < d + 5 and r_entity(r) == entity]
             out["corpse_removed_s"] = round(corpse[0]["t"] - d, 2) if corpse else None
         else:
             out["death_set"] = []
@@ -145,10 +146,11 @@ def sequence(zone: list[dict], nm, target, out: dict, logout_t) -> list[str]:
     native's logout set)."""
     if target is None:
         return []
-    # The target by role: native's hold logs its seed client in first, which takes spawn ID 76, so every later ID
-    # (the stock client, a respawned rat) is one higher on native than on the Rust server. Round 1's rat keeps 2.
-    entity = int.from_bytes(bytes.fromhex(target["body"])[:2], "little")
-    who = "the round's rat" if any(nm(r) == "OP_Death" and r_entity(r) == entity for r in zone) else f"entity {entity}"
+    # The target by the name the server spawned it under: native's hold logs its seed client in first, which takes
+    # spawn ID 76, so every later ID (the stock client, a respawned rat) is one higher on native than on the Rust
+    # server. The whole 4-byte ID must name a spawn; anything else stays a raw ID.
+    entity = r_entity(target)
+    who = spawn_names(zone, nm).get(entity, f"entity {entity}")
     events = [(target["t"], f"c2s {nm(target)} ({who}; {bytes.fromhex(target['body'])[4:].hex()})")]
     replies = [r for r in zone if r["dir"] == "s2c" and nm(r) == "OP_MobHealth" and target["t"] <= r["t"]
                <= target["t"] + TARGET_REPLY_S and int.from_bytes(bytes.fromhex(r["body"])[:2], "little") == entity]
@@ -161,10 +163,25 @@ def sequence(zone: list[dict], nm, target, out: dict, logout_t) -> list[str]:
     deaths = [r for r in zone if r["dir"] == "s2c" and nm(r) == "OP_Death" and r["t"] > target["t"]
               and int.from_bytes(bytes.fromhex(r["body"])[:4], "little") == entity]
     if deaths:
-        events.append((deaths[0]["t"], f"s2c death set {death_fields(zone, nm, deaths[0], entity)}"))
+        # Placed at the set's last packet (its id-0 OP_DeleteSpawn may come later, in a packet of its own), so the
+        # client's attack off must still follow the whole set.
+        events.append((out.get("death_set_end_t", deaths[0]["t"]),
+                       f"s2c death set {death_fields(zone, nm, deaths[0], entity)}"))
     if out.get("logout_set") and logout_t is not None:
         events.append((logout_t + LOGOUT_SET_S / 2, "s2c logout set"))
     return [name for _, name in sorted(events, key=lambda e: e[0])]
+
+
+def spawn_names(zone: list[dict], nm) -> dict[int, str]:
+    """Spawn ID -> name from the server's spawn packets (OP_ZoneEntry, OP_NewSpawn: the name, NUL, then the u32 ID)."""
+    out = {}
+    for r in zone:
+        if r["dir"] == "s2c" and nm(r) in ("OP_ZoneEntry", "OP_NewSpawn"):
+            body = bytes.fromhex(r.get("body") or "")
+            end = body.find(b"\0")
+            if end > 0 and len(body) >= end + 5:
+                out[int.from_bytes(body[end + 1:end + 5], "little")] = body[:end].decode("latin-1")
+    return out
 
 
 def r_entity(row: dict) -> int | None:
@@ -196,6 +213,12 @@ def movement(updates: list[dict]) -> dict:
     return {"sequence_per_s_moving": round(statistics.median(rates), 1) if rates else None, "stop_ratios": stops}
 
 
+def relog_ok(run: dict, rounds: int) -> bool:
+    """Every log-back-in round starts within RELOG_XY of where the camp before it left the client, measured."""
+    offsets = run.get("relog_xy_offsets", [])
+    return len(offsets) == rounds - 1 and all(o <= RELOG_XY for o in offsets)
+
+
 def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
     """Differences between a run's facts and every reference's first ``rounds`` rounds (1, or 2 with stock-run
     --relog), as {check, run, native} rows. Round 2's checks are named ``round2.<check>``. References may play more
@@ -211,7 +234,9 @@ def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
         texts = {json.dumps(v) for v in values}
         return (True, values[0]) if len(texts) == 1 else (False, None)
 
-    references = [dict(r, rounds=r.get("rounds", [])[:rounds]) for r in references]
+    references = [dict(r, rounds=r["rounds"][:rounds]) for r in references if len(r.get("rounds", [])) >= rounds]
+    if not references:
+        return [{"check": "references", "run": f"{rounds} rounds asked", "native": "no reference plays them"}]
     check("rounds", len(run.get("rounds", [])), rounds)
     if not run.get("rounds"):
         return out + [{"check": "zone_session_with_camp", "run": None, "native": "present"}]
@@ -237,7 +262,7 @@ def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
         back = mine.get("return_s")
         check(name("character_select_within_2s"), back is not None and back <= RETURN_S, True)
     if rounds > 1:
-        check("relog_at_camp_position", all(o <= RELOG_XY for o in run.get("relog_xy_offsets", [])), True)
+        check("relog_at_camp_position", relog_ok(run, rounds), True)
     for stream in ("login", "world", "zone"):
         every = set.intersection(*[set(r["server_types"][stream]) for r in references])
         anyone = set.union(*[set(r["server_types"][stream]) for r in references])

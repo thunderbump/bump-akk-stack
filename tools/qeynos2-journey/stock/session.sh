@@ -98,10 +98,13 @@ fight(){
   if [ $kill != seen ]; then T attack_off_$r; cmd "/attack off"; sleep 2; fi
   sleep 3
 }
-# camp ROUND: /loc (the camp position), /camp, then character select (the (ROUND+1)-th char select of the run).
+# camp ROUND: /loc before the first camp of a relog run, /camp, then character select (the (ROUND+1)-th char select of the run).
 camp(){
-  r=$1; cmd "/loc"; sleep 1.5
-  S "camp_loc$r=$(chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is //' | tr -d ' ')"
+  r=$1
+  if [ "${RELOG:-0}" = 1 ] && [ $r = 1 ]; then  # where the camp leaves the client, as evidence for the relog round
+    cmd "/loc"; sleep 1.5
+    S "camp_loc$r=$(chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is //' | tr -d ' ')"
+  fi
   T camp_$r; cmd "/camp"
   waitfor dbg "completed camping" $r 60 || fail camp_$r
   waitfor dbg "Starting char select" $((r + 1)) 60 || fail charselect_after_camp_$r

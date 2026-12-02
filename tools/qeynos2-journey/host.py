@@ -1118,7 +1118,7 @@ def parser() -> argparse.ArgumentParser:
     srun.add_argument("--server-revision", help="the Rust binary's 40-character commit")
     srun.add_argument("--client", default=stock.DEFAULT_CLIENT, help="eqoxide-headless executable: the native hold's "
                       "seed client, which has native create Clientab (default: the pinned eb68b87)")
-    srun.add_argument("--client-revision", default=stock.DEFAULT_CLIENT_REVISION, help="its source revision (recorded only)")
+    srun.add_argument("--client-revision", help="its source revision (recorded only; the pinned client's by default)")
     srun.add_argument("--maps", default=stock.DEFAULT_MAPS, help="directory with qeynos2.map and qeynos2.wtr "
                       "(default: the 2026-11-03 maps)")
     srun.add_argument("--image", default=stock.DEFAULT_IMAGE, help="the stock-client image")

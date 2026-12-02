@@ -1,6 +1,7 @@
 """stock.py and stockcompare.py: the client copy's reset and the comparison rules, on synthetic rows."""
 import argparse
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ import host  # noqa: E402
 import stock  # noqa: E402
 import stockcompare as SC  # noqa: E402
 
-NAMES = {"0x000c": "OP_ExpUpdate", "0x000b": "OP_ClientUpdate", "0x0001": "OP_TargetMouse", "0x0002": "OP_MobHealth", "0x0003": "OP_AutoAttack", "0x0004": "OP_Death",
+NAMES = {"0x000d": "OP_ZoneEntry", "0x000c": "OP_ExpUpdate", "0x000b": "OP_ClientUpdate", "0x0001": "OP_TargetMouse", "0x0002": "OP_MobHealth", "0x0003": "OP_AutoAttack", "0x0004": "OP_Death",
          "0x0005": "OP_DeleteSpawn", "0x0006": "OP_Camp", "0x0007": "OP_Logout", "0x0008": "OP_CancelTrade",
          "0x0009": "OP_WorldClientReady", "0x000a": "OP_Damage"}
 OPS = {v: k for k, v in NAMES.items()}
@@ -31,7 +32,8 @@ def update(entity: int, x: float = 0.0) -> str:
 
 def session_rows(*, native: bool) -> list[dict]:
     """A zone session: target rat 2, attack, kill at 20 s, camp, logout, back to world; plus disconnects."""
-    rows = [app(1.0, "zone", "c2s", "OP_TargetMouse", "02000000"),
+    rows = [app(0.5, "zone", "s2c", "OP_ZoneEntry", (b"a_large_rat001\0" + (2).to_bytes(4, "little")).hex()),
+            app(1.0, "zone", "c2s", "OP_TargetMouse", "02000000"),
             app(2.0, "zone", "c2s", "OP_AutoAttack", "01000000"),
             app(10.0, "zone", "s2c", "OP_Damage", "02004d00"),
             app(22.0, "zone", "c2s", "OP_AutoAttack", "00000000"),
@@ -79,7 +81,7 @@ class Compare(unittest.TestCase):
 
     def test_the_order_and_the_client_payloads_are_checked(self):
         native = self.facts(session_rows(native=True))
-        self.assertEqual(native["rounds"][0]["sequence"][:3], ["c2s OP_TargetMouse (the round's rat; )",
+        self.assertEqual(native["rounds"][0]["sequence"][:3], ["c2s OP_TargetMouse (a_large_rat001; )",
                                                                 "s2c OP_MobHealth (target reply)", "c2s OP_AutoAttack 01000000"])
         swapped = session_rows(native=True)
         for r in swapped:  # attack before target
@@ -89,11 +91,14 @@ class Compare(unittest.TestCase):
         for r in payload:
             if r.get("opcode") == OPS["OP_Camp"]:
                 r["body"] = "01000000"
-        other = session_rows(native=True)  # the client targets something that is not the rat that dies
-        for r in other:
-            if r.get("opcode") == OPS["OP_TargetMouse"] and r["body"] == "02000000":
-                r["body"] = "05000000"
-        for rows in (swapped, payload, other):
+        others = []
+        for changed in ("05000000", "02000100"):  # another spawn, or the rat's ID with high bytes set
+            rows = session_rows(native=True)
+            for r in rows:
+                if r.get("opcode") == OPS["OP_TargetMouse"] and r["body"] == "02000000":
+                    r["body"] = changed
+            others.append(rows)
+        for rows in (swapped, payload, *others):
             self.assertIn("sequence", {d["check"] for d in SC.compare(self.facts(rows), [native])})
 
     def test_the_death_contents_are_checked_by_role(self):
@@ -161,6 +166,14 @@ class Relog(unittest.TestCase):
         one = dict(native, rounds=native["rounds"][:1], relog_xy_offsets=[])
         self.assertIn("rounds", {d["check"] for d in SC.compare(one, [native], rounds=2)})
 
+    def test_a_relog_needs_a_measured_position_and_references_with_two_rounds(self):
+        native = self.two_rounds()
+        unmeasured = dict(native, relog_xy_offsets=[])
+        self.assertFalse(SC.relog_ok(unmeasured, 2))
+        self.assertIn("relog_at_camp_position", {d["check"] for d in SC.compare(unmeasured, [native], rounds=2)})
+        one = dict(native, rounds=native["rounds"][:1], relog_xy_offsets=[])
+        self.assertEqual({d["check"] for d in SC.compare(native, [one], rounds=2)}, {"references"})
+
     def test_a_one_round_run_compares_with_the_references_first_round(self):
         native = self.two_rounds()
         one = dict(native, rounds=native["rounds"][:1], relog_xy_offsets=[])
@@ -184,6 +197,15 @@ class Copy(unittest.TestCase):
             exe.write_bytes(bytes(512))
             with self.assertRaises(host.UsageError):
                 stock.set_large_address_aware(exe)
+            source = Path(tmp) / "source.exe"  # a link back to a source file is never patched
+            source.write_bytes(bytes(body))
+            for make in (lambda dst: dst.symlink_to(source), lambda dst: os.link(source, dst)):
+                link = Path(tmp) / "linked.exe"
+                link.unlink(missing_ok=True)
+                make(link)
+                with self.assertRaises(host.UsageError):
+                    stock.set_large_address_aware(link)
+                self.assertEqual(source.read_bytes(), bytes(body))
 
     def test_ini_values_replace_existing_keys_only(self):
         text = "[Defaults]\r\nLog=FALSE\r\nWidth=3440\r\n"
@@ -244,7 +266,8 @@ class Copy(unittest.TestCase):
             (Path(tmp) / "stock-client").mkdir()
             (Path(tmp) / "stock-client/prepared.json").write_text("{}")
             (Path(tmp) / "stock-client/patch_RoF2.conf").write_text("")
-            args = argparse.Namespace(state_root=tmp, native=None, server="/s", server_revision="a" * 40)
+            args = argparse.Namespace(state_root=tmp, native=None, server="/s", server_revision="a" * 40, relog=False,
+                                      fight_cap=90)
             with self.assertRaises(host.UsageError):
                 stock.stock_run(args)
 

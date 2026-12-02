@@ -72,13 +72,18 @@ def command_stock_prepare(args) -> int:
 def set_large_address_aware(exe: Path) -> None:
     """Sets IMAGE_FILE_LARGE_ADDRESS_AWARE (0x0020) in the copy's PE header, so the 32-bit client may use up to
     4 GB of address space under 64-bit Wine (central-igif). Only ever called on the prepared copy."""
+    # Only a regular file of its own: a symlink or a hard link could lead back to the source (rsync -a keeps both).
+    if exe.is_symlink() or not exe.is_file() or exe.stat().st_nlink != 1:
+        raise H.UsageError(f"{exe} is not a regular, independent file; refusing to patch it")
     data = bytearray(exe.read_bytes())
     pe = int.from_bytes(data[0x3C:0x40], "little")
     if data[pe:pe + 4] != b"PE\0\0":
         raise H.UsageError(f"{exe} has no PE header at {pe:#x}")
     flags = int.from_bytes(data[pe + 22:pe + 24], "little") | 0x0020
     data[pe + 22:pe + 24] = flags.to_bytes(2, "little")
-    exe.write_bytes(bytes(data))
+    patched = exe.with_name(exe.name + ".laa-tmp")
+    patched.write_bytes(bytes(data))
+    patched.replace(exe)  # a new file in the copy, whatever the old one was linked to
 
 
 def prepare(args) -> int:
@@ -200,9 +205,12 @@ def stock_run(args) -> int:
     names = SC.opcode_names(root / "patch_RoF2.conf")
     # Native runs promoted by hand (README): with none, a native run still plays and reports, without comparing.
     references = sorted(p for p in (root / "references").glob("*") if (p / "transcript.jsonl").is_file())
-    if not references and not args.native:
-        raise H.UsageError(f"no native references in {root / 'references'}: a Rust run is compared with native, "
-                           "so promote a native stock-run first (README, Scripted stock client)")
+    rounds = 2 if args.relog else 1
+    if not args.native and not any(
+            len(SC.facts(p / "transcript.jsonl", names, args.fight_cap).get("rounds", [])) >= rounds
+            for p in references):
+        raise H.UsageError(f"no native reference in {root / 'references'} plays {rounds} round(s): a Rust run is "
+                           "compared with native, so promote a native stock-run first (README, Scripted stock client)")
     out = root / "runs" / f"{H.stamp()}-{'native' if args.native else 'rust'}"
     (out / "client").mkdir(parents=True, mode=0o700)
     reset_game(root)
@@ -211,8 +219,10 @@ def stock_run(args) -> int:
     hold_argv = [sys.executable, "-I", "-B", str(H.REPO / "scripts/qeynos2-journey"), "--state-root", args.state_root,
                  "run", *server, "--variant", "hold", "--sealed", "--stock-client", str(root / "game"),
                  "--client", args.client, "--maps", args.maps, "--label", f"stock-run-{out.name}"]
-    if args.client_revision:
-        hold_argv += ["--client-revision", args.client_revision]
+    # The pinned revision goes only with the pinned client; another client's revision is the caller's to give.
+    revision = args.client_revision or (DEFAULT_CLIENT_REVISION if args.client == DEFAULT_CLIENT else None)
+    if revision:
+        hold_argv += ["--client-revision", revision]
     result = {"schema": "qeynos2-stock-run/v1", "started_utc": H.utc(), "dir": str(out), "image": args.image,
               "server": "native" if args.native else "rust", "server_revision": args.server_revision,
               "relog": bool(args.relog),
@@ -279,13 +289,15 @@ def stock_run(args) -> int:
         result["facts"] = facts
         if references:
             refs = [SC.facts(p / "transcript.jsonl", names, args.fight_cap) for p in references]
-            result["differences"] = SC.compare(facts, refs, rounds=2 if args.relog else 1)
+            result["differences"] = SC.compare(facts, refs, rounds=rounds)
     # The session must reach every step, the hold must pass, and the fight must end within the cap: on
     # native the kill, on a server without the death set the rat's despawn.
-    rounds = (result.get("facts") or {}).get("rounds") or []
+    played = (result.get("facts") or {}).get("rounds") or []
     result["status"] = ("PASS" if client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
-                        and len(rounds) == (2 if args.relog else 1)
-                        and all(r.get("kill_within_cap") for r in rounds) else "FAIL")
+                        and len(played) == (2 if args.relog else 1)
+                        and all(r.get("kill_within_cap") for r in played)
+                        # the log-back-in round must start where the camp left the client, measured
+                        and (not args.relog or SC.relog_ok(result["facts"], 2)) else "FAIL")
     result["finished_utc"] = H.utc()
     H.write_json(out / "stock-result.json", result)
     (out / "report.md").write_text(report(result))
