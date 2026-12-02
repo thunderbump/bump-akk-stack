@@ -409,3 +409,30 @@ class LiveObserverTests(unittest.TestCase):
         self.assertEqual(observer.correlate(observation), [
             {"reply": reply, "ack": ack_row, "coverage": "exact"},
         ])
+
+
+class StripCrc(unittest.TestCase):
+    """Native and bump-eqemu-rust PR 43 sessions append a 2-byte CRC (central-ojv4.2)."""
+    ZONE, CLIENT = 7001, 40000
+
+    def test_a_session_response_sets_the_size_for_that_client_only(self):
+        sizes = {}
+        response = b"\x00\x02" + bytes(8) + bytes([2, 0, 0]) + bytes(4)
+        self.assertEqual(observer.strip_crc(response, self.ZONE, self.CLIENT, self.ZONE, sizes), response)
+        self.assertEqual(sizes, {self.CLIENT: 2})
+        update = struct.pack("<H", observer.OPCODE_POSITION) + bytes(46)
+        self.assertEqual(observer.strip_crc(update + b"\xbe\xef", self.CLIENT, self.ZONE, self.ZONE, sizes), update)
+        ack = b"\x00\x15\x00\x07"
+        self.assertEqual(observer.strip_crc(ack + b"\xbe\xef", self.ZONE, self.CLIENT, self.ZONE, sizes), ack)
+        for raw in (b"\x00\x06", b"\x00\x1d\x00\x00\x00\x00", b"\x00\x01" + bytes(22)):  # never carry one
+            self.assertEqual(observer.strip_crc(raw, self.ZONE, self.CLIENT, self.ZONE, sizes), raw)
+        self.assertEqual(observer.strip_crc(ack, self.ZONE, 40001, self.ZONE, sizes), ack)  # another session
+
+    def test_a_crc_session_decodes_like_a_plain_one(self):
+        sizes = {}
+        observer.strip_crc(b"\x00\x02" + bytes(8) + bytes([2, 0, 0]) + bytes(4), self.ZONE, self.CLIENT, self.ZONE, sizes)
+        update = struct.pack("<H", observer.OPCODE_POSITION) + bytes(46)
+        plain = observer.decode_datagram(update, self.CLIENT, self.ZONE, self.ZONE, "Clientab")
+        stripped = observer.strip_crc(update + b"\x12\x34", self.CLIENT, self.ZONE, self.ZONE, sizes)
+        self.assertIsNotNone(plain)
+        self.assertEqual(observer.decode_datagram(stripped, self.CLIENT, self.ZONE, self.ZONE, "Clientab"), plain)
