@@ -292,6 +292,12 @@ class RunVerdict(unittest.TestCase):
                 code = quiet(host.main, self.argv + ["--variant", "hold", "--stock-client", stock] + extra)
             self.assertEqual(code, host.EXIT_USAGE, extra)
 
+    def test_native_rule_is_native_only_and_validated(self):
+        for extra in (["--native-rule", "Network:CompressZoneStream=false"],  # a Rust server
+                      ["--native", str(self.root), "--native-rule", "Network:Compress'; DROP TABLE x;--=1"]):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(quiet(host.main, self.argv + extra), host.EXIT_USAGE, extra)
+
     def test_hold_manifest_copies_the_result(self):
         result = {"run_id": "r", "status": "PASS", "stock_client": {"files": {"eqgame.exe": {"sha256": "a"}}},
                   "identity": {"native": {"source": {"commit": "bf5"}, "binaries": {"zone": "z"}, "db_sha256": "d",

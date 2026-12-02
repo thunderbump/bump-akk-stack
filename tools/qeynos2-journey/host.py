@@ -520,6 +520,7 @@ def hold_manifest(result: dict, guest_rows) -> dict:
         "server_kind": result.get("server_kind"),
         "native": {k: native.get(k) for k in ("source", "binaries", "manifest_sha256", "perl_image")} if native else None,
         "dump_sha256": native.get("db_sha256"),
+        "native_rules": result.get("native_rules") or [],
         "rust": {"revision": rust.get("revision"), "sha256": rust.get("sha256"), "pin": result.get("server_pin")}
         if rust else None,
         "stack": {k: result["harness"].get(k) for k in ("commit", "dirty")},
@@ -605,6 +606,12 @@ def command_run(args) -> int:
             if args.native and (args.variant not in F.NATIVE_VARIANTS or args.evidence != "observer" or args.census
                                 or args.ctl or parked):
                 raise UsageError(f"--native runs {sorted(F.NATIVE_VARIANTS)} with observer evidence only")
+            if args.native_rule and not args.native:
+                raise UsageError("--native-rule needs --native")
+            for rule in args.native_rule:
+                if not re.fullmatch(F.NATIVE_RULE, rule):
+                    raise UsageError(f"--native-rule {rule!r}: give Category:Name=value")
+            result["native_rules"] = list(args.native_rule)
             hold = args.variant == "hold"
             if hold != bool(args.stock_client):
                 raise UsageError("the hold variant needs --stock-client; the others do not take it")
@@ -686,6 +693,7 @@ def command_run(args) -> int:
                                     "--launcher-contract", result["launcher_contract"]]
                             if args.sealed:
                                 argv += ["--hold-address", "127.0.0.1"]
+                            argv += [a for rule in args.native_rule for a in ("--rule", rule)]
                         else:
                             argv = (["python3", "-B", "-s", "-E",
                                      "/journey/census.py" if args.census else "/journey/guest.py", "--output", "/output",
@@ -1091,6 +1099,9 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--sealed", action="store_true",
                      help="hold only: publish nothing and advertise 127.0.0.1; one extra container joins "
                           "the hold's network namespace instead (the ready line names it and the daemon socket)")
+    run.add_argument("--native-rule", action="append", default=[], metavar="CATEGORY:NAME=VALUE",
+                     help="native only, test use: override one rule_values row (diagnostics such as "
+                          "Network:CompressZoneStream=false); recorded in result.json and the manifest")
     run.set_defaults(func=command_run)
     prep = sub.add_parser("prepare-image", help="load the runtime image into the harness data root")
     prep.add_argument("--archive", required=True)

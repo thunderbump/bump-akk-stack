@@ -161,6 +161,8 @@ NATIVE_VARIANTS = {
     "hold": ("observer_self_check", "server_start", "hold"),
 }
 NATIVE_PORTS = (5999, 9000, 7001)  # native login, world and zone UDP ports, published in a hold run
+# A test-only override of one native rule_values row (`run --native-rule`), e.g. Network:CompressZoneStream=false.
+NATIVE_RULE = r"[A-Za-z]+:[A-Za-z0-9_]+=[A-Za-z0-9._-]+"
 HOLD_ADDRESS = "192.168.1.230"  # the one host address a hold run publishes on (Brian, 2026-11-30)
 # Set for the Rust server in a hold run: it advertises this address and binds NATIVE_PORTS (bump-eqemu-rust).
 RUST_PUBLIC_HOST_ENV = "BUMP_EQEMU_RUST_PUBLIC_HOST"
