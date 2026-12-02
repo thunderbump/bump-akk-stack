@@ -1,0 +1,285 @@
+"""The scripted stock RoF2 client against a sealed hold, in one command (central-35hv).
+
+``stock-prepare`` copies the stock client once from Brian's folder (never modifying it) into
+``STATE_ROOT/stock-client/``, edits the copy for a 1024x768 window on 127.0.0.1:5999 with the chat log on, and
+builds the Wine prefix inside the stock-client image. ``stock-run`` resets the copy's logs and settings, starts
+``run --variant hold --sealed`` for native or a Rust build, joins one client container to the hold's network
+namespace, runs ``stock/session.sh``, stops the hold, and compares the transcript with the native references
+(``stockcompare``). No game file, prefix or Microsoft DLL is in the repository or an image.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import host as H
+import stockcompare as SC
+
+SOURCE = Path("/home/bump/Projects/eqclient/Everquest-RoF2")
+DEFAULT_IMAGE = "eqemu-stock-client:1"
+EQGAME_SHA256 = "2a8702ad9f722704f01355c0750be7d6f164a8b9c9128ba0cf286ea32b405b0e"  # the build Brian played
+STOCK_DIR = H.HERE / "stock"
+# eqclient.ini values for the 1024x768 Xvfb display (Brian's are for a 3440-wide desktop), and the chat log,
+# which session.sh reads.
+INI_VALUES = {"Log": "TRUE", "WindowedModeXOffset": "0", "RestoredXOffset": "0", "Width": "1024", "Height": "768",
+              "WindowedWidth": "1024", "WindowedHeight": "768"}
+EQHOST = "[LoginServer]\r\nHost=127.0.0.1:5999\r\n"
+LAYOUT_FILES = ("UI_Clientab_nativeq2.ini", "Clientab_nativeq2.ini")  # client-written settings, not game files
+CLIENT_LIMITS = ["--memory", "1536m", "--memory-swap", "1536m", "--pids-limit", "512"]  # the hold's unit caps 4G in all
+HOLD_READY_TIMEOUT = 600  # native imports its database before the hold runs
+SESSION_TIMEOUT = 1200  # session.sh's own waits add up to about 15 minutes at most
+HOLD_EXIT_TIMEOUT = 300
+
+
+def stock_root(args) -> Path:
+    """STATE_ROOT/stock-client, resolved in full, so a symlink there cannot point the lock or the copy elsewhere."""
+    return (Path(args.state_root).expanduser() / "stock-client").resolve()
+
+
+def set_ini(text: str, values: dict[str, str]) -> str:
+    """Replaces each ``Key=value`` line's value; every key must already be present."""
+    for key, value in values.items():
+        text, n = re.subn(rf"(?m)^{re.escape(key)}=[^\r\n]*", f"{key}={value}", text)
+        if not n:
+            raise H.UsageError(f"eqclient.ini has no {key}=")
+    return text
+
+
+def outside_source(args, source: Path) -> Path:
+    """The resolved stock root, refused (before any lock or write) when it and Brian's folder contain each other."""
+    root = stock_root(args)
+    if root.is_relative_to(source) or source.is_relative_to(root):
+        raise H.UsageError(f"the source {source} and the stock state {root} must not contain each other")
+    return root
+
+
+def command_stock_prepare(args) -> int:
+    with H.harness_lock(outside_source(args, Path(args.source).expanduser().resolve())):  # one stock command at a time
+        return prepare(args)
+
+
+def prepare(args) -> int:
+    root = stock_root(args)
+    source = Path(args.source).expanduser().resolve()
+    game = root / "game"
+    if game.is_relative_to(source) or not (source / "eqgame.exe").is_file():
+        raise H.UsageError(f"--source {source} must hold eqgame.exe and must not contain {game}")
+    if H.sha256(source / "eqgame.exe") != EQGAME_SHA256:
+        raise H.UsageError(f"{source}/eqgame.exe is not the pinned build {EQGAME_SHA256[:12]}")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    record = {"source": str(source), "started_utc": H.utc(), "image": args.image}
+    # Read-only on the source: rsync writes only under game/. /eq is Brian's own Proton prefix.
+    subprocess.run(["rsync", "-a", "--delete", "--exclude=/eq", f"{source}/", f"{game}/"], check=True)
+    ini = game / "eqclient.ini"
+    ini.write_bytes(set_ini(ini.read_bytes().decode("latin-1"), INI_VALUES).encode("latin-1"))
+    (game / "eqhost.txt").write_bytes(EQHOST.encode())
+    # Clientab's window layout and hotbars, as the client wrote them in the hand-tuned session the click positions
+    # were measured in. Without them the client opens its Copy Layout window over the 3D view on every login.
+    for name in LAYOUT_FILES:
+        shutil.copy2(STOCK_DIR / name, game / name)
+    record["eqgame_sha256"] = H.sha256(game / "eqgame.exe")
+    # What stock-run restores before each session: the top-level files and the settings files' contents.
+    pristine = root / "pristine"
+    shutil.rmtree(pristine, ignore_errors=True)
+    pristine.mkdir()
+    names = sorted(p.name for p in game.iterdir() if p.is_file())
+    (pristine / "files.json").write_text(json.dumps(names))
+    for name in names:
+        if name.lower().endswith(".ini"):
+            shutil.copy2(game / name, pristine / name)
+    shutil.copy2(args.opcodes, root / "patch_RoF2.conf")
+    prefix = root / "prefix64"
+    if args.rebuild_prefix:
+        shutil.rmtree(prefix, ignore_errors=True)
+    if not prefix.is_dir():
+        H.install_signal_handlers()
+        with H.harness_lock(Path(args.state_root).expanduser().resolve()):
+            daemon = H.Daemon(Path(args.state_root).expanduser().resolve(), "stock-prepare-" + H.stamp())
+            try:
+                daemon.start()
+                (root / "home").mkdir(exist_ok=True)
+                built = daemon.docker(
+                    "run", "--rm", "--label", H.LABEL, "--pull", "never", "--network", "none", "--cap-drop", "ALL",
+                    "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777",
+                    "--mount", f"type=bind,src={game},dst=/state/game,readonly",
+                    "--mount", f"type=bind,src={root},dst=/state",
+                    "--mount", f"type=bind,src={STOCK_DIR},dst=/stock,readonly",
+                    "--entrypoint", "/bin/sh", args.image, "/stock/prefix.sh", timeout=900)
+                found = re.findall(r"([0-9a-f]{64})\s+\S*d3dx9_30\.dll", built.stdout)
+                record["d3dx9_30_sha256"] = found[-1] if found else None
+            finally:
+                with H.signals_deferred():
+                    record["daemon_cleanup"] = daemon.stop()
+    record["finished_utc"] = H.utc()
+    H.write_json(root / "prepared.json", record)
+    print(json.dumps(record, indent=2))
+    return H.EXIT_PASS
+
+
+def reset_game(root: Path) -> None:
+    """Puts the copy back as stock-prepare left it: no logs, no new top-level files, the settings files restored."""
+    game, pristine = root / "game", root / "pristine"
+    keep = set(json.loads((pristine / "files.json").read_text()))
+    for path in game.iterdir():
+        if path.is_file() and path.name not in keep:
+            path.unlink()
+    for path in pristine.iterdir():
+        if path.name != "files.json":
+            shutil.copy2(path, game / path.name)
+    shutil.rmtree(game / "Logs", ignore_errors=True)
+    (game / "Logs").mkdir()
+
+
+def wait_for(predicate, timeout: float, what: str, process: subprocess.Popen):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        if process.poll() is not None:
+            raise H.EnvironmentFailure(f"the hold ended (exit {process.returncode}) before {what}")
+        time.sleep(0.5)
+    raise H.EnvironmentFailure(f"timed out after {timeout}s waiting for {what}")
+
+
+def hold_running(run_dir: Path) -> bool:
+    try:  # the guest rewrites progress.json in place: a poll can read it half-written
+        progress = H.read_guest_json(run_dir / "output/progress.json") or {}
+    except ValueError:
+        return False
+    return any(m.get("name") == "hold" and m.get("status") == "running" for m in progress.get("milestones", []))
+
+
+def summary(path: Path) -> dict:
+    out = {}
+    for line in (path.read_text().splitlines() if path.is_file() else []):
+        for item in line.split():
+            key, _, value = item.partition("=")
+            out[key] = value
+    return out
+
+
+def command_stock_run(args) -> int:
+    with H.harness_lock(outside_source(args, SOURCE.resolve())):  # one stock command at a time: they share the copy
+        return stock_run(args)
+
+
+def stock_run(args) -> int:
+    root = stock_root(args)
+    if not (root / "prepared.json").is_file():
+        raise H.UsageError(f"{root} is not prepared: run stock-prepare first")
+    if bool(args.native) == bool(args.server):
+        raise H.UsageError("pass exactly one of --native BUNDLE and --server BIN --server-revision SHA")
+    names = SC.opcode_names(root / "patch_RoF2.conf")
+    # Native runs promoted by hand (README): with none, a native run still plays and reports, without comparing.
+    references = sorted(p for p in (root / "references").glob("*") if (p / "transcript.jsonl").is_file())
+    if not references and not args.native:
+        raise H.UsageError(f"no native references in {root / 'references'}: a Rust run is compared with native, "
+                           "so promote a native stock-run first (README, Scripted stock client)")
+    out = root / "runs" / f"{H.stamp()}-{'native' if args.native else 'rust'}"
+    (out / "client").mkdir(parents=True, mode=0o700)
+    reset_game(root)
+    server = (["--native", args.native] if args.native else
+              ["--server", args.server, "--server-revision", args.server_revision or ""])
+    hold_argv = [sys.executable, "-I", "-B", str(H.REPO / "scripts/qeynos2-journey"), "--state-root", args.state_root,
+                 "run", *server, "--variant", "hold", "--sealed", "--stock-client", str(root / "game"),
+                 "--client", args.client, "--maps", args.maps, "--label", f"stock-run-{out.name}"]
+    if args.client_revision:
+        hold_argv += ["--client-revision", args.client_revision]
+    result = {"schema": "qeynos2-stock-run/v1", "started_utc": H.utc(), "dir": str(out), "image": args.image,
+              "server": "native" if args.native else "rust", "server_revision": args.server_revision,
+              "references": [str(p) for p in references], "status": "FAIL"}
+    hold = subprocess.Popen(hold_argv, stdout=subprocess.PIPE, stderr=open(out / "hold.stderr", "wb"), text=True)
+    run_dir, docker, client = None, None, f"eqemu-stock-client-{out.name}"
+    try:
+        ready = json.loads(hold.stdout.readline() or "{}")
+        if "docker_host" not in ready:
+            raise H.EnvironmentFailure("the hold printed no sealed ready line; see hold.stderr")
+        run_dir = Path(ready["hold"]).parent.parent
+        result["hold_run"] = str(run_dir)
+        docker = ["docker", "--host", ready["docker_host"]]
+        wait_for(lambda: hold_running(run_dir), HOLD_READY_TIMEOUT, "the hold milestone", hold)
+        argv = [*docker, "run", "--rm", "--name", client, "--label", ready["join_label"], "--pull", "never",
+                *CLIENT_LIMITS, "--cpus", str(args.cpus), "--network", f"container:{ready['container']}",
+                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777",
+                "--mount", f"type=bind,src={root / 'game'},dst=/state/game",
+                "--mount", f"type=bind,src={root / 'prefix64'},dst=/state/prefix64",
+                "--mount", f"type=bind,src={root / 'home'},dst=/state/home",
+                "--mount", f"type=bind,src={out / 'client'},dst=/out",
+                "--mount", f"type=bind,src={STOCK_DIR},dst=/stock,readonly",
+                "--mount", f"type=bind,src={ready['hold']},dst=/hold.json,readonly",
+                "--env", "HOME=/state/home", "--env", "WINEPREFIX=/state/prefix64", "--env", "WINEARCH=win64",
+                "--env", f"LP_NUM_THREADS={args.cpus}", "--env", "WINEDLLOVERRIDES=winemenubuilder.exe=d;mscoree=d;mshtml=d",
+                "--env", "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json", "--env", f"FIGHT_CAP={args.fight_cap}",
+                "--entrypoint", "/stock/session.sh", args.image]
+        result["client_argv"] = argv
+        try:
+            session = subprocess.run(argv, capture_output=True, text=True, timeout=SESSION_TIMEOUT)
+            result["client_exit"] = session.returncode
+            (out / "client.stderr").write_text(session.stdout + session.stderr)
+        except subprocess.TimeoutExpired:
+            result["client_exit"] = "timeout"
+    except H.EnvironmentFailure as error:
+        result["error"] = str(error)
+    finally:
+        if docker:
+            try:
+                subprocess.run([*docker, "rm", "-f", client], capture_output=True, timeout=60)
+            except subprocess.TimeoutExpired:
+                result["client_cleanup"] = "docker rm timed out"  # the hold's daemon stop removes it
+        if run_dir:
+            (run_dir / "output/hold-stop").touch()
+        try:
+            rest = hold.communicate(timeout=HOLD_EXIT_TIMEOUT)[0]
+        except subprocess.TimeoutExpired:
+            hold.terminate()
+            rest = hold.communicate(timeout=120)[0]
+        result["hold_exit"] = hold.returncode
+        (out / "hold.stdout").write_text(rest or "")
+    client_summary = summary(out / "client" / "summary.txt")
+    result["client"] = client_summary
+    hold_result = H.read_guest_json(run_dir / "result.json") if run_dir else None
+    result["hold_status"] = (hold_result or {}).get("status")
+    transcript = run_dir / "output/evidence/transcript.jsonl" if run_dir else None
+    if transcript and transcript.is_file():
+        facts = SC.facts(transcript, names, args.fight_cap)
+        result["facts"] = facts
+        if references:
+            refs = [SC.facts(p / "transcript.jsonl", names, args.fight_cap) for p in references]
+            result["differences"] = SC.compare(facts, refs)
+    # The session must reach every step, the hold must pass, and the fight must end within the cap: on
+    # native the kill, on a server without the death set the rat's despawn.
+    result["status"] = ("PASS" if client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
+                        and (result.get("facts") or {}).get("kill_within_cap") else "FAIL")
+    result["finished_utc"] = H.utc()
+    H.write_json(out / "stock-result.json", result)
+    (out / "report.md").write_text(report(result))
+    print(json.dumps({k: result.get(k) for k in ("status", "dir", "hold_run", "client")}
+                     | {"differences": [d["check"] for d in result.get("differences", [])]}, indent=1))
+    return H.EXIT_PASS if result["status"] == "PASS" else H.EXIT_FAIL
+
+
+def report(result: dict) -> str:
+    facts = result.get("facts") or {}
+    lines = [f"# Stock-client run: {result['status']} ({result['server']})", "",
+             f"- Hold: `{result.get('hold_run')}` ({result.get('hold_status')}); client: "
+             f"`{' '.join(f'{k}={v}' for k, v in (result.get('client') or {}).items())}`",
+             f"- Compared with {len(result['references'])} native reference runs." if result["references"] else
+             "- No native references: nothing compared (README, Scripted stock client).", "", "## Facts", ""]
+    for key, value in facts.items():
+        if key != "server_types":
+            lines.append(f"- {key}: `{json.dumps(value)}`")
+    lines += ["", "## Differences from native", ""]
+    diffs = result.get("differences")
+    lines += [f"- {d['check']}: run `{json.dumps(d['run'])}`, native `{json.dumps(d['native'])}`" for d in diffs or []]
+    if diffs == []:
+        lines.append("- none")
+    elif diffs is None:
+        lines.append("- not compared")
+    return "\n".join(lines) + "\n"
