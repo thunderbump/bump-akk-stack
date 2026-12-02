@@ -124,7 +124,7 @@ class NativeJourney(guest.Journey):
         self.milestones = F.NATIVE_VARIANTS[self.variant]
         self.db = None
         # The address native gives clients for world and zone. Loopback, except in a hold run.
-        self.address = F.HOLD_ADDRESS if self.variant == "hold" else "127.0.0.1"
+        self.address = self.hold_address if self.variant == "hold" else "127.0.0.1"
 
     # ---- native processes -------------------------------------------------
     def sql(self, text: str, capture=False) -> str:
@@ -432,6 +432,8 @@ def main(argv=None) -> int:
     parser.add_argument("--maps", required=True)
     parser.add_argument("--variant", choices=sorted(F.NATIVE_VARIANTS), default="routine")
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
+    parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
+                        help="hold only: the address native advertises (127.0.0.1 for a sealed hold)")
     args = parser.parse_args(argv)
     args.server, args.evidence, args.attack_confirmation = None, "observer", "auto"
     os.umask(0o077)

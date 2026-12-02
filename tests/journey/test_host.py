@@ -264,6 +264,13 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual([p["parentPort"] for p in manifest["published"]], list(F.NATIVE_PORTS))
         self.assertEqual({p["parentIP"] for p in manifest["published"]}, {F.HOLD_ADDRESS})
 
+    def test_sealed_is_a_native_hold_option_only(self):
+        stock = str(self.root / "stock")
+        for extra in (["--sealed"], ["--sealed", "--variant", "hold", "--stock-client", stock,
+                                     "--server-revision", "a" * 40]):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(quiet(host.main, self.argv + extra), host.EXIT_USAGE, extra)
+
     def test_a_rust_hold_needs_its_revision_and_plain_observer_evidence(self):
         stock = str(self.root / "stock")
         for extra in ([], ["--server-revision", "main"], ["--server-revision", "a" * 40, "--census"],
@@ -574,6 +581,13 @@ class NativeVariants(unittest.TestCase):
             self.assertEqual(journey.milestones, F.NATIVE_VARIANTS[variant])
             self.assertEqual(journey.address, F.HOLD_ADDRESS if variant == "hold" else "127.0.0.1")
             self.assertEqual(journey.undecoded_fails, variant != "hold")
+
+    def test_a_sealed_hold_advertises_loopback(self):
+        import native  # noqa: E402
+        args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m", variant="hold",
+                                  launcher_contract="auto", server=None, evidence="observer",
+                                  attack_confirmation="auto", hold_address="127.0.0.1")
+        self.assertEqual(native.NativeJourney(args).address, "127.0.0.1")
 
     def test_a_hold_journey_logs_in_with_the_hosts_account(self):
         import guest  # noqa: E402

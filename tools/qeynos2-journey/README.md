@@ -653,6 +653,21 @@ hashes (`--stock-client`, never copied), the native release and dump or the
 Rust revision and binary hash, the
 published ports, the hold's start and stop, and the Stack commit.
 
+#### Sealed hold (native only)
+
+`--sealed` keeps the same native hold with no network: the container runs
+with `--network none`, nothing is published, and native gives clients
+127.0.0.1 for world and zone (`manifest.json` `sealed: true`, `published`
+null, `hold.address` 127.0.0.1). The live containers keep 192.168.1.230 and
+need no stopping. The ready line adds `docker_host` (the run's rootless
+daemon socket), `container` and `join_label`. One extra container joins on
+that daemon with `--network container:NAME --label LABEL`. It sees only `lo`
+and reaches login on 127.0.0.1:5999, world 9000 and zone 7001 (all UDP).
+Whoever runs it touches `output/hold-stop` when done. The run's daemon
+lives at most an hour (`RuntimeMaxSec`), and the whole unit, joiner
+included, is capped at 4 GB memory and 1024 tasks. Images loaded into the
+daemon persist in the harness data root.
+
 ## Transcripts
 
 Every observer-mode run, Rust or native, writes
