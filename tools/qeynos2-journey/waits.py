@@ -512,7 +512,7 @@ class CtlWaitMilestones:
             waits.append(rec)
         ev["waits"] = [self.public(r) for r in waits]
         ev["trace_since_target"] = [l.raw for l in self.trace(self.server).gameplay(
-            "targeted", "attack_armed", "melee_hit", "melee_refused", "attack_off")]
+            "targeted", "attack_armed", "melee_hit", "melee_miss", "melee_refused", "attack_off")]
 
     def confirmation(self, rec: dict, attack: dict, target_id: str, rat: int, sent: float, mark: int) -> None:
         """Time `confirmed` against the swing the receipt names, as the observer and the server saw it.
@@ -537,15 +537,18 @@ class CtlWaitMilestones:
                                  sent, f"server OP_Damage with sequence {swing['wire_seq']}")
         require(damage.get("damage") == swing["fields"]["damage"] and damage.get("source") == self.player
                 and damage.get("target") == rat, f"observer damage {damage.get('damage')} != the named swing's")
-        # Pair by order: this server logs a melee_hit per hit and none per miss, so the named swing is the
-        # k-th of this attack's melee_hit lines, k counting the player's earlier hits (damage > 0) on the rat.
+        # Pair by order: the server logs a melee_hit per hit and, from central-yzof.13 (native's combat), a
+        # melee_miss per miss, so the named swing is the k-th of this attack's lines of its kind, k counting
+        # the player's earlier swings of that kind on the rat (damage > 0, or 0 for a miss).
+        landed = swing["fields"]["damage"] > 0
+        outcome = "melee_hit" if landed else "melee_miss"
         earlier = checks.earlier_hits(self.wire_source.rows, player=self.player, rat=rat, start=sent,
-                                      before=damage["monotonic"])
-        require(swing["fields"]["damage"] > 0, "the named swing is a miss: no server melee_hit pairs with it")
-        hits = [l for l in self.trace(self.server).lines[mark:] if l.kind == "gameplay" and l.outcome == "melee_hit"
+                                      before=damage["monotonic"], landed=landed)
+        hits = [l for l in self.trace(self.server).lines[mark:] if l.kind == "gameplay" and l.outcome == outcome
                 and int(l.fields["source_entity"]) == self.player and int(l.fields["target_entity"]) == rat]
-        require(len(hits) > len(earlier) and int(hits[len(earlier)].fields["damage"]) == swing["fields"]["damage"],
-                f"server melee_hit {len(earlier) + 1} after the attack does not pair with the named swing: "
+        require(len(hits) > len(earlier)
+                and (not landed or int(hits[len(earlier)].fields["damage"]) == swing["fields"]["damage"]),
+                f"server {outcome} {len(earlier) + 1} after the attack does not pair with the named swing: "
                 f"{[l.raw for l in hits]}")
         rec["server_hit"] = hits[len(earlier)].raw
         rec["named_swing"] = {"trace_n": swing["n"], "wire_seq": swing["wire_seq"], "damage": swing["fields"]["damage"],

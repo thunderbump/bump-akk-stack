@@ -258,7 +258,6 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         self.max_datagrams = HOLD_MAX_DATAGRAMS if hold else T.MAX_DATAGRAMS
         self.undecoded_fails = not hold  # a hold run keeps undecoded datagrams as findings
         self.hold_watch: list = []  # the server processes a hold run requires alive
-        self.hit_misses: list = []  # the routine swing, when it missed
 
     # ---- plumbing -------------------------------------------------------
     def scrub(self, text: str) -> str:
@@ -838,7 +837,6 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
                     f"hit arithmetic {swing.raw}")
             expected = checks.hp_percent(after, F.RAT_MAX_HP)
         ev["swing"] = swing.outcome
-        self.hit_misses = misses
         require([l for l in trace.gameplay("attack_off") if l.index > swing.index],
                 "server logged no attack_off after the swing")
         state = self.api.state()
@@ -998,7 +996,7 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
 
         proof = self.wire(effects, "the kill's replies ACKed")
         damage_rows, health_rows = checks.melee_wire(hits, proof, player=self.player, rat=self.rat,
-                                                     max_hp=F.RAT_MAX_HP, misses=self.hit_misses + misses)
+                                                     max_hp=F.RAT_MAX_HP, misses=misses)
         ev["wire_health_percents"] = [h["percent"] for h in health_rows]
         ev["wire_evidence"] = self.wire_source.mode
         pattern = re.compile(rf"EQ: combat: {F.CHARACTER} hits (\S+) for (\d+) damage")
@@ -1027,7 +1025,7 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         names is a reliable inbound OP_Damage in its own trace, and the same
         sequence and body as one ACKed OP_Damage in the wire evidence, with
         no conflicting copy (checked again at camp). That reply pairs with a
-        server `melee_hit` on incarnation 1 (this server logs no misses).
+        server `melee_hit` on incarnation 1 (a confirming swing that missed has no hit to pair with).
         The receipt confirmed at least the 250 ms riposte hold after the
         swing arrived (receipts and trace share the client's clock origin,
         a297c1a control.rs:340,391). In observer mode the observer's own
