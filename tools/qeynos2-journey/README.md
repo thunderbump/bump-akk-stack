@@ -684,6 +684,88 @@ The harness sets neither. The pinned dump's rats have no path grid or roam
 box, native's content SQL gives the rat type FleeingImmunity, and the Rust
 server's NPCs never path or flee.
 
+### Scripted stock client (central-35hv)
+
+`stock-run` is the stock RoF2 client in one command. It does four things:
+1. starts a sealed hold, native or a Rust build;
+2. joins one client container to the hold's namespace;
+3. plays a fixed session: log in, sit, stand, run, walk, click a_large_rat001, `/attack on`, camp, back to
+   character select, quit;
+4. compares the transcript with native.
+
+The session was handed off by the stock-client automation thread (Brian approved, 2026-12-02).
+
+```sh
+# once: the image (system daemon, needs the network), then into the journey daemon
+docker build -t eqemu-stock-client:1 tools/qeynos2-journey/stock
+docker save -o /private/eqemu-stock-client-1.tar eqemu-stock-client:1
+scripts/qeynos2-journey prepare-image --archive /private/eqemu-stock-client-1.tar --image eqemu-stock-client:1
+# once: the client copy and Wine prefix, under STATE_ROOT/stock-client/
+scripts/qeynos2-journey stock-prepare --opcodes /abs/bump-EQEmu/utils/patches/patch_RoF2.conf
+# each run, Rust (build-server's binary) or native (--native BUNDLE in place of --server/--server-revision)
+scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA \
+  --client /abs/eqoxide-headless-eb68b87 --client-revision eb68b874… --maps /abs/maps
+```
+
+**stock-prepare** reads `/home/bump/Projects/eqclient/Everquest-RoF2`, which it never modifies, and requires the
+pinned `eqgame.exe` (`2a8702ad…`).
+- It copies the folder (without Brian's `/eq` Proton prefix) to `stock-client/game/`.
+- In `eqclient.ini` it sets a 1024x768 window at offset 0 and `Log=TRUE`, because the session reads the chat log.
+  `eqhost.txt` points at 127.0.0.1:5999.
+- It installs Clientab's window layout and hotbars (`stock/UI_Clientab_nativeq2.ini`, `stock/Clientab_nativeq2.ini`,
+  written by the client in the session the click positions were measured in). Without them the client opens
+  its Copy Layout window over the 3D view on every login.
+- It records the top-level files and the `.ini` contents. `stock-run` restores them and empties `Logs/` before
+  each session.
+- It builds the 64-bit Wine prefix once, offline, inside the image (`stock/prefix.sh`), with two replacements:
+  - DXVK on lavapipe replaces Wine's Direct3D 9, which crashes the client at character select.
+  - Microsoft's `d3dx9_30.dll`, from the copy's own `redists`, replaces Wine's, which fails the client's model
+    setup ("Failed to init HMD").
+
+None of these files is in git or in the image.
+
+**stock-run**, one command for both servers:
+- **The hold:** `run --variant hold --sealed` with the copy as `--stock-client`, so the manifest hashes it.
+- **The client:** once the hold is running, `stock/session.sh` runs in a container on the hold's daemon with
+  `--network container:HOLD`, `--cap-drop ALL`, 1536 MB, `--cpus 16` and the hold's label. It reads the account
+  from the hold's `hold.json`, read-only.
+- **Sealed check:** before Xvfb or Wine starts, the session records the namespace and refuses (exit 3) unless the
+  only interface is `lo` and there are no IPv4 routes.
+- **No LaunchPad:** `eqgame.exe patchme` is started directly; LaunchPad.exe never is.
+- **Screen steps:** clicks are by position, for the 1024x768 default UI. Enter World is retried until the client
+  logs `Zone Connect`.
+- **Tied to the fixture:** after a 1.2 s run and a 1.5 s walk, the click at (602, 500) lands on a_large_rat001.
+  Any change to the seed, the rat or the window needs those numbers measured again from `07-before-click.png`.
+- **The fight:** after `/attack on`, each "too far away" line triggers a 0.3 s forward tap, at most 12. The fight
+  ends on "You have slain", when the rat leaves the target window, or at `--fight-cap` (90 s).
+- **Afterwards:** stock-run touches `hold-stop`, waits for the hold's result, and writes
+  `stock-client/runs/STAMP-native|rust/`:
+  - `stock-result.json`, `report.md`;
+  - `client/`: screenshots, timeline, `summary.txt`, chat log, `dbg.txt`, network before and after.
+- **Status:** `PASS` (exit 0) when the session reached every step and the hold passed; otherwise `FAIL` (exit 1).
+  Differences from native are listed either way.
+
+**Comparison** (`stockcompare.py`, the rules from the 2026-12-02 native runs 1-3), against every run folder in
+`stock-client/references/` (its `transcript.jsonl`):
+- **Exact**, where all references agree:
+  - the target answered with `OP_MobHealth`;
+  - one `OP_AutoAttack` on;
+  - `OP_Death`, and the death set's opcodes in order;
+  - the logout set;
+  - the client's login and world session_disconnects answered.
+- **Bounded:**
+  - the kill (death or despawn) within the fight cap;
+  - attack off within 1 s;
+  - camp to logout 29.5-30.5 s;
+  - character select within 2 s of `OP_Logout`.
+- **Server packet types** that every reference sent and the run did not, per stream, and the reverse.
+- **Reported, not checked:**
+  - the hit counts: native's are random;
+  - the movement sampling: it follows the client's 20-26 fps;
+  - the corpse's lifetime: an empty corpse decays after 1 s, one with loot stays.
+
+A native run should list no differences.
+
 ## Transcripts
 
 Every observer-mode run, Rust or native, writes
