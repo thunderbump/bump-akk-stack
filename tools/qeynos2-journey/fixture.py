@@ -291,6 +291,16 @@ LOG_LIMIT_BYTES = 64 * 1024 * 1024
 
 MOTION_SETTLE = 0.2  # let the server's movement lines catch up after a client stop
 RAT_XYZ = (-935.0, 1194.0, 9.125)  # spawn 10863's position
+# What a stock-client hold's NPCs do, the same on both servers (Brian, 2026-12-02, for the scripted client);
+# hold manifests copy it. Neither is set by the harness: the pinned dump's two rats have spawn2 pathgrid 0
+# and spawngroup 7678 has no roam box, and native.content_sql gives npc_type 2011 FleeingImmunity
+# (special ability 21). The Rust server's NPCs never move or flee.
+HOLD_FIXTURE = {
+    "rats": [{"name": "a_large_rat000", "entity": 1, "native_spawn": 10863, "xyz": [-935.0, 1194.0, 9.0], "heading": 0},
+             {"name": "a_large_rat001", "entity": 2, "native_spawn": 10865, "xyz": [-928.0, 1279.0, 9.0], "heading": 0}],
+    "rats_move": False,
+    "npcs_flee": False,
+}
 
 
 def fixture_rats(entities: list[dict], *, live: bool = True) -> list[dict]:

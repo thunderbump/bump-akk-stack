@@ -218,7 +218,7 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         self.client_bin = args.client
         self.maps = Path(args.maps)
         self.variant = getattr(args, "variant", "routine")
-        self.hold_address = getattr(args, "hold_address", F.HOLD_ADDRESS)  # native's --sealed hold: 127.0.0.1
+        self.hold_address = getattr(args, "hold_address", F.HOLD_ADDRESS)  # a --sealed hold: 127.0.0.1
         self.server_mode = F.VARIANTS.get(self.variant, {}).get("server_mode")  # None for native-only variants
         self.milestones = F.VARIANTS.get(self.variant, {}).get("milestones")  # native.py sets its own
         # Exact `entry ... stage=gameplay outcome=rejected <detail>` texts a
@@ -473,7 +473,7 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
 
     # ---- helpers for journey steps --------------------------------------
     def start_server(self, name: str) -> tuple[Child, object]:
-        env = {**os.environ, F.RUST_PUBLIC_HOST_ENV: F.HOLD_ADDRESS} if self.variant == "hold" else None
+        env = {**os.environ, F.RUST_PUBLIC_HOST_ENV: self.hold_address} if self.variant == "hold" else None
         server = Child(name, [self.server_bin, self.server_mode, str(self.credentials), str(self.state_dir)],
                        self.logs / f"{name}.log", env=env)
         self.children.append(server)
@@ -1576,6 +1576,8 @@ def main(argv=None) -> int:
     parser.add_argument("--client", required=True)
     parser.add_argument("--maps", required=True)
     parser.add_argument("--variant", choices=sorted(F.VARIANTS), default="routine")
+    parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
+                        help="hold only: the address the server advertises (127.0.0.1 for a sealed hold)")
     parser.add_argument("--evidence", choices=("observer", "client-api"), default="observer")
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
     parser.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto")

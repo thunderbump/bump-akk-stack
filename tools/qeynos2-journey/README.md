@@ -653,11 +653,12 @@ hashes (`--stock-client`, never copied), the native release and dump or the
 Rust revision and binary hash, the
 published ports, the hold's start and stop, and the Stack commit.
 
-#### Sealed hold (native only)
+#### Sealed hold
 
-`--sealed` keeps the same native hold with no network: the container runs
-with `--network none`, nothing is published, and native gives clients
-127.0.0.1 for world and zone (`manifest.json` `sealed: true`, `published`
+`--sealed` keeps the same hold, native or Rust, with no network: the
+container runs with `--network none`, nothing is published, and the server
+gives clients 127.0.0.1 for world and zone (the Rust server through
+`BUMP_EQEMU_RUST_PUBLIC_HOST=127.0.0.1`, on native's ports) (`manifest.json` `sealed: true`, `published`
 null, `hold.address` 127.0.0.1). The live containers keep 192.168.1.230 and
 need no stopping. The ready line adds `docker_host` (the run's rootless
 daemon socket), `container` and `join_label`. One extra container joins on
@@ -667,6 +668,12 @@ Whoever runs it touches `output/hold-stop` when done. The run's daemon
 lives at most an hour (`RuntimeMaxSec`), and the whole unit, joiner
 included, is capped at 4 GB memory and 1024 tasks. Images loaded into the
 daemon persist in the harness data root.
+
+Every hold manifest copies `fixture.HOLD_FIXTURE`: the two rats' names,
+entities and positions, and that no NPC moves or flees on either server.
+The harness sets neither. The pinned dump's rats have no path grid or roam
+box, native's content SQL gives the rat type FleeingImmunity, and the Rust
+server's NPCs never move or flee.
 
 ## Transcripts
 

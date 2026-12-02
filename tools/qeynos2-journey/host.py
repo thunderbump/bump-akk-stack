@@ -524,6 +524,7 @@ def hold_manifest(result: dict, guest_rows) -> dict:
         if rust else None,
         "stack": {k: result["harness"].get(k) for k in ("commit", "dirty")},
         "sealed": result.get("sealed"),
+        "fixture": F.HOLD_FIXTURE,
         "published": ((result.get("environment") or {}).get("daemon") or {}).get("published"),
         "hold": {k: (hold.get("evidence") or {}).get(k) for k in ("address", "ready_utc", "stop_utc")},
         "transcript": ((result.get("guest") or {}).get("transcript")),
@@ -610,8 +611,8 @@ def command_run(args) -> int:
             if hold and (args.census or args.ctl or parked or args.evidence != "observer"):
                 raise UsageError("the hold variant runs with observer evidence only, without --census, --ctl or "
                                  "--parked-waits")
-            if args.sealed and not (hold and args.native):
-                raise UsageError("--sealed is a native hold option: it needs --native and --variant hold")
+            if args.sealed and not hold:
+                raise UsageError("--sealed is a hold option: it needs --variant hold")
             if hold and args.server and not re.fullmatch(r"[0-9a-f]{40}", args.server_revision or ""):
                 raise UsageError("a Rust hold needs --server-revision FULL_40_CHARACTER_SHA: the manifest names the "
                                  "Rust commit")
@@ -696,7 +697,8 @@ def command_run(args) -> int:
                                     + (["--parked-waits", str(args.parked_waits)] if parked else [])
                                     + (["--no-wait-route"] if (result["identity"]["client"].get("validation_pin")
                                                                or {"wait_route": True}).get("wait_route") is not True
-                                       else []))
+                                       else [])
+                                    + (["--hold-address", "127.0.0.1"] if args.sealed else []))
                         if hold:
                             ready = {"hold": str(run_dir / "inputs/hold.json"),
                                      "ready_when": str(out / "progress.json") + " shows hold running",
@@ -1087,7 +1089,7 @@ def parser() -> argparse.ArgumentParser:
                           "for a hand-played stock client")
     run.add_argument("--stock-client", help="hold only: the stock RoF2 client directory, hashed for the manifest")
     run.add_argument("--sealed", action="store_true",
-                     help="native hold only: publish nothing and advertise 127.0.0.1; one extra container joins "
+                     help="hold only: publish nothing and advertise 127.0.0.1; one extra container joins "
                           "the hold's network namespace instead (the ready line names it and the daemon socket)")
     run.set_defaults(func=command_run)
     prep = sub.add_parser("prepare-image", help="load the runtime image into the harness data root")

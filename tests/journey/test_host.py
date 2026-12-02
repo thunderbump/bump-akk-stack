@@ -166,6 +166,7 @@ class FakeDaemon:
         self.started = False
         self.record = {}
         self.network = network
+        self.socket = Path("/run/fake.sock")
         type(self).last = self
 
     def publish_udp(self, address, ports):
@@ -186,6 +187,7 @@ class FakeContainer:
     scenario = {}
 
     def __init__(self, daemon, name):
+        self.name = name
         self.created = False
         self.argv = ["fake"]
 
@@ -264,12 +266,23 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual([p["parentPort"] for p in manifest["published"]], list(F.NATIVE_PORTS))
         self.assertEqual({p["parentIP"] for p in manifest["published"]}, {F.HOLD_ADDRESS})
 
-    def test_sealed_is_a_native_hold_option_only(self):
-        stock = str(self.root / "stock")
-        for extra in (["--sealed"], ["--sealed", "--variant", "hold", "--stock-client", stock,
-                                     "--server-revision", "a" * 40]):
-            with contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(quiet(host.main, self.argv + extra), host.EXIT_USAGE, extra)
+    def test_sealed_is_a_hold_option_only(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(quiet(host.main, self.argv + ["--sealed"]), host.EXIT_USAGE)
+
+    def test_a_sealed_rust_hold_publishes_nothing_and_advertises_loopback(self):
+        stock = self.root / "stock"
+        stock.mkdir()
+        for name in host.STOCK_CLIENT_FILES:
+            (stock / name).write_bytes(name.encode())
+        self.argv += ["--variant", "hold", "--sealed", "--stock-client", str(stock), "--server-revision", "a" * 40]
+        code, result = self.run_with(guest=guest_result(names=F.VARIANTS["hold"]["milestones"]))
+        self.assertEqual((code, result["status"], result["sealed"]), (0, "PASS", True))
+        self.assertFalse(FakeDaemon.last.network)
+        self.assertEqual(FakeContainer.last_network, "none")
+        self.assertEqual(FakeContainer.last_argv[-2:], ["--hold-address", "127.0.0.1"])
+        manifest = json.loads((next((self.root / "runs").glob("*")) / "manifest.json").read_text())
+        self.assertEqual((manifest["sealed"], manifest["published"], manifest["fixture"]), (True, None, F.HOLD_FIXTURE))
 
     def test_a_rust_hold_needs_its_revision_and_plain_observer_evidence(self):
         stock = str(self.root / "stock")
