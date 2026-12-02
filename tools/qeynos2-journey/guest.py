@@ -1499,7 +1499,7 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         pose = checks.parse_pose(raw)
         ev["saved_pose"] = {"raw_ascii": raw.decode(), "sha256": hashlib.sha256(raw).hexdigest(),
                             "mode": oct(pose_file.stat().st_mode & 0o777)}
-        require(pose["format"] == F.POSE_FORMAT and pose["character"] == F.CHARACTER and pose["zone"] == F.ZONE_ID,
+        require(pose["format"] in F.POSE_FORMATS and pose["character"] == F.CHARACTER and pose["zone"] == F.ZONE_ID,
                 "pose record identity")
         require(checks.pose_line_matches(saves[0], pose), "save line differs from pose file")
         require(pose["xyz"] == self.stop_line.xyz(), f"saved {pose['xyz']} != stop {self.stop_line.xyz()}")

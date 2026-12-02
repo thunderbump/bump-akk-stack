@@ -97,16 +97,19 @@ def no_self_updates(rows: list[dict], player: int) -> list[dict]:
 
 
 def parse_pose(raw: bytes) -> dict:
-    """Parse the server's ``clientab.pose`` record."""
+    """Parse the server's ``clientab.pose`` record: v1 has seven fields, v2 (bump-eqemu-rust central-yzof.14)
+    adds the character's experience as an eighth."""
     text = raw.decode("ascii")
     fields = text.strip().split()
-    require(text.endswith("\n") and len(fields) == 7, f"pose record shape: {text!r}")
+    shape = {"qeynos2-pose-v1": 7, "qeynos2-pose-v2": 8}.get(fields[0] if fields else None)
+    require(text.endswith("\n") and len(fields) == shape, f"pose record shape: {text!r}")
     return {
         "format": fields[0],
         "character": fields[1],
         "zone": int(fields[2]),
         "xyz": [float(v) for v in fields[3:6]],
         "heading": int(fields[6]),
+        "experience": int(fields[7]) if shape == 8 else None,
     }
 
 
