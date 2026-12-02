@@ -11,6 +11,10 @@ received copy avoids duplicates. (The first movement run kept only
 ``PACKET_OUTGOING`` while registered for IPv4 and saw nothing; the self check
 exists to catch that class of bug.)
 
+A zone session's CRC (native, and the Rust server from bump-eqemu-rust PR 43) is
+stripped first (``strip_crc``), so the layouts below are those of the datagram
+without it.
+
 Selected rows (everything else is discarded and never retained):
 
 Server-to-client reliable packets from ``zone_port`` whose UDP payload starts
@@ -182,6 +186,27 @@ def encode_client_update(sequence: int, entity: int, position, delta, heading: i
     struct.pack_into("<f", payload, 38, delta[1])
     struct.pack_into("<I", payload, 42, heading_delta & 0x3ff)
     return OPCODE_POSITION.to_bytes(2, "little") + bytes(payload)
+
+
+def strip_crc(udp_payload: bytes, src_port: int, dst_port: int, zone_port: int, crc_sizes: dict) -> bytes:
+    """A zone datagram without its session CRC, for ``decode_datagram``.
+
+    ``crc_sizes`` maps the client port to the CRC size its zone session response
+    (``00 02``, byte 10) announced; this records it. Native, and the Rust server from
+    bump-eqemu-rust PR 43, append a 2-byte CRC to every datagram but the session
+    request and response and out-of-session packets
+    (common/net/reliable_stream_connection.cpp ``PacketCanBeEncoded``; keepalives carry
+    one too, though native's receive path skips checking it). Sessions with none
+    announced, as before PR 43, are unchanged.
+    """
+    client = dst_port if src_port == zone_port else src_port
+    if udp_payload[:2] == b"\x00\x02" and src_port == zone_port and len(udp_payload) >= 15:
+        crc_sizes[client] = udp_payload[10]
+        return udp_payload
+    size = crc_sizes.get(client, 0)
+    if not size or udp_payload[:2] in (b"\x00\x01", b"\x00\x1d") or len(udp_payload) < size:
+        return udp_payload
+    return udp_payload[:-size]
 
 
 def decode_datagram(
@@ -377,6 +402,7 @@ class Observer:
             self._socket = None
 
     def _capture(self, capture_socket: socket.socket) -> None:
+        crc_sizes: dict = {}  # client port -> zone session CRC size (strip_crc)
         try:
             while not self._done.is_set():
                 try:
@@ -389,6 +415,9 @@ class Observer:
                 if datagram is None:
                     continue
                 src_port, dst_port, payload = datagram
+                if self._zone_port not in (src_port, dst_port):
+                    continue
+                payload = strip_crc(payload, src_port, dst_port, self._zone_port, crc_sizes)
                 row = decode_datagram(payload, src_port, dst_port, self._zone_port, self._character)
                 if row is None:
                     continue
