@@ -1139,8 +1139,10 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         require(len(proof) == 1 and proof[0]["reply"]["entity"] == rat, f"delete spawn replies {proof}")
         ev["wire_delete"] = proof
         self.delete_row = proof[0]["reply"]
-        # No spawn of the rat between the first hit and its death (the zone-entry spawns come before the hit).
-        early = [r for r in self.npc_spawns_after(self.first_damage_sequence) if r["entity"] == rat]
+        # No rat spawn between the first hit and its death (the zone-entry spawns come before the hit). Any ID:
+        # a respawn may take a new ID from native's spawn-ID queue (bump-eqemu-rust PR 42).
+        early = [r for r in self.npc_spawns_after(self.first_damage_sequence)
+                 if r["name"].startswith(F.RAT_NAME_PREFIX)]
         require(not early, f"rat spawn before its respawn: {early}")
         def roster_without_rat():
             st = self.api.state()
@@ -1240,7 +1242,7 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         # Native gives the respawn a new spawn ID from its queue (freed IDs go to the back), as the Rust server does
         # from bump-eqemu-rust PR 42; before that the Rust rat kept its ID with incarnation + 1. Either is a new rat.
         new_rat = int(line.fields["entity_id"])
-        require(line.index > died.index and (new_rat, incarnation) != (self.rat, F.RAT_INCARNATION)
+        require(line.index > died.index and (new_rat != self.rat or incarnation > F.RAT_INCARNATION)
                 and int(line.fields["spawn_id"]) == F.RAT_SPAWN_ID
                 and int(line.fields["npc_type"]) == F.RAT_NPC_TYPE, f"respawn identity {line.raw}")
         ev["incarnation"], ev["entity_before"], ev["entity_after"] = incarnation, self.rat, new_rat
