@@ -117,9 +117,11 @@ class Convert(unittest.TestCase):
                                                  "position": [0, 0, 0], "heading": 0}, 21, body=300)
         self.assertIsNone(wire.convert_api_row(long_spawn, CHARACTER))
 
-    def test_self_spawn_must_be_entity_one(self):
-        wrong = api_row(1, "OP_ZONE_ENTRY", {"entity": 5, "name": CHARACTER, "position": [0, 0, 0], "heading": 0}, 0)
-        self.assertIsNone(wire.convert_api_row(wrong, CHARACTER))
+    def test_self_spawn_is_the_characters_name_with_any_entity(self):
+        other = api_row(1, "OP_ZONE_ENTRY", {"entity": 5, "name": "Someone", "position": [0, 0, 0], "heading": 0}, 0)
+        self.assertIsNone(wire.convert_api_row(other, CHARACTER))
+        own = api_row(1, "OP_ZONE_ENTRY", {"entity": 76, "name": CHARACTER, "position": [0, 0, 0], "heading": 0}, 0)
+        self.assertEqual(wire.convert_api_row(own, CHARACTER)["entity"], 76)
 
     def test_missing_fields_raise(self):
         with self.assertRaises(observer.ObserverError):
