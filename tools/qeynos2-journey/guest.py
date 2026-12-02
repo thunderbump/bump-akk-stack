@@ -1142,7 +1142,7 @@ class Journey(C.CtlMilestones, WT.CtlWaitMilestones):
         # No rat spawn between the first hit and its death (the zone-entry spawns come before the hit). Any ID:
         # a respawn may take a new ID from native's spawn-ID queue (bump-eqemu-rust PR 42).
         early = [r for r in self.npc_spawns_after(self.first_damage_sequence)
-                 if r["name"].startswith(F.RAT_NAME_PREFIX)]
+                 if r["entity"] == rat or r["name"].startswith(F.RAT_NAME_PREFIX)]
         require(not early, f"rat spawn before its respawn: {early}")
         def roster_without_rat():
             st = self.api.state()
