@@ -8,8 +8,9 @@ sealed hold, compared with native ([Scripted stock client](#scripted-stock-clien
 
 For a bump-eqemu-rust change, build the exact commit, then run the stock client against it (central-3ohd, Brian,
 2026-12-03). One round, about 3.2 minutes. It needs a one-time `stock-prepare` and a native reference (see
-[Scripted stock client](#scripted-stock-client-central-35hv)). Its status covers the session, the hold and the fight;
-the differences from native it lists do not fail the run, so read them (`stock-result.json`, `report.md`):
+[Scripted stock client](#scripted-stock-client-central-35hv)). Its status covers the session, the hold, the fight
+within the cap and, with `--relog`, the log-back-in position. Those gates fail the run. Every other difference from
+native it lists does not, so read them (`stock-result.json`, `report.md`):
 
 ```sh
 scripts/qeynos2-journey build-server --repo /abs/bump-eqemu-rust --commit FULL_SERVER_SHA
@@ -568,8 +569,9 @@ scripts/qeynos2-journey run --native BUNDLE --variant routine \
   --client /abs/eqoxide-headless-eb68b87 --client-revision eb68b874… --maps /abs/maps
 ```
 
-For the optional `compare`, run this twice (two native routine runs) and then
-the Rust routine run.
+For the optional `compare`, prepare the bundle once, run
+`run --native BUNDLE --variant routine` twice (two native routine runs), and
+then run the Rust routine run.
 
 `prepare-native` copies `loginserver`, `world`, `zone` and `shared_memory`
 and the source's RoF2 and login opcode files and login schema at the named
@@ -1057,8 +1059,8 @@ entry stage on that attempt.
 raw-socket observer. A client ACK datagram covering the reply must be seen on
 the wire, and the proof is labelled `wire_observed`. It is the only evidence
 not reported by the client under test, and it keeps the known-traffic
-self-check. Use it for Rust changes that touch wire or transport and at every
-client pin move.
+self-check. Use it when the optional headless routine check is run for a Rust
+change that touches wire or transport, and at any client pin move.
 
 `run --evidence client-api` takes the same evidence from the running client's
 `GET /v2/player/packets` (bump-eqoxide 9623e8a, docs/headless-player.md
