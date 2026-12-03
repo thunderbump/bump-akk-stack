@@ -679,8 +679,10 @@ overrides (`native_rules`). Camp diagnostic A used
 Every hold manifest copies `fixture.HOLD_FIXTURE`: the two rats' names,
 entities and spawn points, and that no NPC paths while idle or flees on
 either server (a native rat still settles to the ground and turns to face
-its attacker).
-The harness sets neither. The pinned dump's rats have no path grid or roam
+its attacker), and that both rats respawn after 10 s. The respawn is set by the harness
+(central-expg): native's content SQL gives spawns 10863 and 10865 a 10 s respawn in a hold, and a Rust hold runs
+`qeynos2-hunting-fast`, whose rats respawn after 10 s, so the stock client's second round has a live rat.
+The harness sets neither of the others. The pinned dump's rats have no path grid or roam
 box, native's content SQL gives the rat type FleeingImmunity, and the Rust
 server's NPCs never path or flee.
 
@@ -689,8 +691,10 @@ server's NPCs never path or flee.
 `stock-run` is the stock RoF2 client in one command. It does four things:
 1. starts a sealed hold, native or a Rust build;
 2. joins one client container to the hold's namespace;
-3. plays a fixed session: log in, sit, stand, run, walk, click a_large_rat001, `/attack on`, camp, back to
-   character select, quit;
+3. plays a fixed session: log in, sit, stand, run, walk, click a_large_rat001, `/attack on`, kill, camp, back to
+   character select, then leave for server select. With `--relog` it first plays a second round, the log-back-in
+   path (central-expg, Brian's session G): Enter World again at the camp position, target the respawned rat001
+   with F8 (nearest NPC, which sends `OP_TargetMouse` as a click does), kill it, camp again;
 4. compares the transcript with native.
 
 The session was handed off by the stock-client automation thread (Brian approved, 2026-12-02).
@@ -703,15 +707,22 @@ scripts/qeynos2-journey prepare-image --archive /private/eqemu-stock-client-1.ta
 # once: the client copy and Wine prefix, under STATE_ROOT/stock-client/
 scripts/qeynos2-journey stock-prepare --opcodes /abs/bump-EQEmu/utils/patches/patch_RoF2.conf
 # each run, Rust (build-server's binary) or native (--native BUNDLE in place of --server/--server-revision)
-scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA \
-  --client /abs/eqoxide-headless-eb68b87 --client-revision eb68b874… --maps /abs/maps
+scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA
 ```
+
+`--client`, `--client-revision` and `--maps` default to the fixture's pinned eb68b87 headless client and the
+2026-11-03 maps (central-2m8p). The hold needs them, not the stock session: native's hold logs that client in once
+so native creates Clientab (`native.py`, `client0-seed`), and it must reach Ready with the maps. The Rust server
+seeds Clientab itself and takes them only because `run` requires them.
 
 **stock-prepare** reads `/home/bump/Projects/eqclient/Everquest-RoF2`, which it never modifies, and requires the
 pinned `eqgame.exe` (`2a8702ad…`).
 - It copies the folder (without Brian's `/eq` Proton prefix) to `stock-client/game/`.
 - In `eqclient.ini` it sets a 1024x768 window at offset 0 and `Log=TRUE`, because the session reads the chat log.
   `eqhost.txt` points at 127.0.0.1:5999.
+- `--large-address-aware` sets that PE flag in the copy's `eqgame.exe` (central-igif), never in the source;
+  `prepared.json` and each run's `stock-result.json` (`client_build`) record both hashes, and the hold manifest
+  hashes the copy the client ran.
 - It installs Clientab's window layout and hotbars (`stock/UI_Clientab_nativeq2.ini`, `stock/Clientab_nativeq2.ini`,
   written by the client in the session the click positions were measured in). Without them the client opens
   its Copy Layout window over the 3D view on every login.
@@ -736,36 +747,51 @@ None of these files is in git or in the image.
   logs `Zone Connect`.
 - **Tied to the fixture:** after a 1.2 s run and a 1.5 s walk, the click at (602, 500) lands on a_large_rat001.
   Any change to the seed, the rat or the window needs those numbers measured again from `07-before-click.png`.
-- **The fight:** after `/attack on`, each "too far away" line triggers a 0.3 s forward tap, at most 12. The fight
-  ends on "You have slain", when the rat leaves the target window, or at `--fight-cap` (90 s).
+- **The fight**, in each round: after `/attack on`, each "too far away" line triggers a 0.3 s forward tap, at most
+  12. The fight ends on "You have slain", when the rat leaves the target window, or at `--fight-cap` (90 s).
+- **Round 2 (`--relog`):** the client records `/loc` before the first camp and after logging back in
+  (`summary.txt`), as evidence; the gate uses the client's own `OP_ClientUpdate` positions. The rat respawned 10 s
+  after the first kill, at its spawn point beside the camp, and F8 targets it.
+- **Known freeze (central-igif):** in 3 of 8 two-round runs on 2026-12-02 (native and Rust alike) the client froze
+  while loading its third character select of the session, the one after the second camp. Its log stops at
+  "Clearing display buffers." or "Resetting game UI.", the screen is black, and it never sends
+  `OP_WorldClientReady`; the server side had completed. The first return never froze (18 runs). The exit to server
+  select requires the client's "Quitting normally" after the Quit click, so a freeze is a FAIL at `server_select`,
+  not a pass. This is why the second round is opt-in.
 - **Afterwards:** stock-run touches `hold-stop`, waits for the hold's result, and writes
   `stock-client/runs/STAMP-native|rust/`:
   - `stock-result.json`, `report.md`;
   - `client/`: screenshots, timeline, `summary.txt`, chat log, `dbg.txt`, network before and after.
-- **Status:** `PASS` (exit 0) when the session reached every step, the hold passed and the fight ended within
-  the cap (the kill, or the rat's despawn on a server without the death set); otherwise `FAIL` (exit 1).
+- **Status:** `PASS` (exit 0) when the session reached every step, the hold passed, it played the rounds asked for
+  and each round's fight ended within the cap (the kill, or the rat's despawn on a server without the death set); otherwise `FAIL` (exit 1).
   Differences from native are listed either way.
 
 **Comparison** (`stockcompare.py`, the rules from the 2026-12-02 native runs 1-3), against every run folder in
-`stock-client/references/` (its `transcript.jsonl`):
+`stock-client/references/` (its `transcript.jsonl`). Each zone session that camped is a round, and each round is
+compared with the references' same round: one round by default, two with `--relog`. Round 2's checks are named
+`round2.<check>`. References may play more rounds than the run:
 - **References** are native `stock-run`s promoted by hand. On a fresh state root the first native run plays and
-  reports with nothing to compare; a Rust run refuses to start until a reference exists. Copy a passing run's `output/evidence/transcript.jsonl` and `manifest.json`
-  into `stock-client/references/RUN_ID/`. The 2026-12-02 references are the native runs `174911Z-320c05`,
-  `175303Z-002a8e` and `180628Z-5f3286`.
+  reports with nothing to compare; a Rust run refuses to start until a reference plays the rounds asked for
+  (two for `--relog`), and only such references are compared and listed. Copy a passing run's `output/evidence/transcript.jsonl` and `manifest.json`
+  into `stock-client/references/RUN_ID/`. The references are the 2026-12-02 two-round native runs
+  `222211Z-403bc5`, `223303Z-2c942d` and `225007Z-c90a62`, so they serve one-round runs too.
 - **Exact**, where all references agree:
+  - the number of rounds: the one or two asked for;
   - the order of the required events from the target to the logout, with the client's payloads: the target,
     native's health reply, every `OP_AutoAttack`, the death set (with `OP_Death`'s fields: the target killed by
     the player, every other field exactly except the damage roll), `OP_Camp`, `OP_Logout` and the logout set;
   - the target answered with `OP_MobHealth`;
   - one `OP_AutoAttack` on;
   - `OP_Death`, and the death set's opcodes in order;
+  - the death set's `OP_ExpUpdate` body: the saved experience carries into round 2;
   - the logout set;
   - the client's login and world session_disconnects answered.
 - **Bounded:**
   - the kill (death or despawn) within the fight cap;
   - attack off within 1 s;
   - camp to logout 29.5-30.5 s;
-  - character select within 2 s of `OP_Logout`.
+  - character select within 2 s of `OP_Logout`;
+  - with `--relog`, the log-back-in round's first client position within 1 unit (x, y) of the first round's last.
 - **Server packet types** that every reference sent and the run did not, per stream, and the reverse. Timer-driven
   types (`OP_Stamina`) depend on the session's length and are left out.
 - **Reported, not checked:**

@@ -147,7 +147,8 @@ VARIANTS = {
                  "milestones": ("observer_self_check", "server_start", "wait_launch", "wait_motion", "wait_combat",
                                 "wait_timeout", "wait_limit", "wait_cli", "wait_report")},
     # One hand-played stock RoF2 client session on published ports (central-ojv4.3), as NATIVE_VARIANTS["hold"].
-    "hold": {"server_mode": SERVER_MODE, "milestones": ("observer_self_check", "server_start", "hold")},
+    # Both rats respawn after 10 s, as native's hold does (native.content_sql), for the stock client's second round.
+    "hold": {"server_mode": "qeynos2-hunting-fast", "milestones": ("observer_self_check", "server_start", "hold")},
 }
 CTL_VARIANTS = ("ctl", "ctl-short", "ctl-wait")
 
@@ -307,6 +308,7 @@ HOLD_FIXTURE = {
               "spawn_heading": 0}],
     "rats_path_when_idle": False,
     "npcs_flee": False,
+    "respawn_seconds": 10,  # both rats, both servers: the log-back-in round fights the respawned rat (central-expg)
 }
 
 

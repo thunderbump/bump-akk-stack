@@ -1,6 +1,7 @@
 """stock.py and stockcompare.py: the client copy's reset and the comparison rules, on synthetic rows."""
 import argparse
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ import host  # noqa: E402
 import stock  # noqa: E402
 import stockcompare as SC  # noqa: E402
 
-NAMES = {"0x000b": "OP_ClientUpdate", "0x0001": "OP_TargetMouse", "0x0002": "OP_MobHealth", "0x0003": "OP_AutoAttack", "0x0004": "OP_Death",
+NAMES = {"0x000d": "OP_ZoneEntry", "0x000c": "OP_ExpUpdate", "0x000b": "OP_ClientUpdate", "0x0001": "OP_TargetMouse", "0x0002": "OP_MobHealth", "0x0003": "OP_AutoAttack", "0x0004": "OP_Death",
          "0x0005": "OP_DeleteSpawn", "0x0006": "OP_Camp", "0x0007": "OP_Logout", "0x0008": "OP_CancelTrade",
          "0x0009": "OP_WorldClientReady", "0x000a": "OP_Damage"}
 OPS = {v: k for k, v in NAMES.items()}
@@ -23,15 +24,16 @@ def app(t, stream, direction, name, body="", client=1):
             "client": client, "crc": "ok"}
 
 
-def update(entity: int) -> str:
-    """A 46-byte client OP_ClientUpdate at rest for ``entity``."""
+def update(entity: int, x: float = 0.0) -> str:
+    """A 46-byte client OP_ClientUpdate at rest for ``entity`` at (x, 0, 0)."""
     import observer as O
-    return O.encode_client_update(1, entity, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0, 0)[2:].hex()  # body after the opcode
+    return O.encode_client_update(1, entity, (x, 0.0, 0.0), (0.0, 0.0, 0.0), 0, 0)[2:].hex()  # body after the opcode
 
 
 def session_rows(*, native: bool) -> list[dict]:
     """A zone session: target rat 2, attack, kill at 20 s, camp, logout, back to world; plus disconnects."""
-    rows = [app(1.0, "zone", "c2s", "OP_TargetMouse", "02000000"),
+    rows = [app(0.5, "zone", "s2c", "OP_ZoneEntry", (b"a_large_rat001\0" + (2).to_bytes(4, "little")).hex()),
+            app(1.0, "zone", "c2s", "OP_TargetMouse", "02000000"),
             app(2.0, "zone", "c2s", "OP_AutoAttack", "01000000"),
             app(10.0, "zone", "s2c", "OP_Damage", "02004d00"),
             app(22.0, "zone", "c2s", "OP_AutoAttack", "00000000"),
@@ -59,27 +61,28 @@ class Compare(unittest.TestCase):
 
     def test_a_native_run_matches_native(self):
         native = self.facts(session_rows(native=True))
-        self.assertEqual((native["target_answered"], native["death"], native["kill_s"], native["attack_off_s"]),
+        one = native["rounds"][0]
+        self.assertEqual((one["target_answered"], one["death"], one["kill_s"], one["attack_off_s"]),
                          (True, True, 19.9, 0.1))
         self.assertEqual(SC.compare(native, [native]), [])
 
     def test_a_server_without_the_death_set_is_listed_not_failed_by_hits(self):
         native = self.facts(session_rows(native=True))
         rust = self.facts(session_rows(native=False))
-        self.assertTrue(rust["kill_within_cap"])  # the despawn ends the fight
+        self.assertTrue(rust["rounds"][0]["kill_within_cap"])  # the despawn ends the fight
         checks = {d["check"] for d in SC.compare(rust, [native])}
         self.assertEqual(checks, {"sequence", "target_answered", "death", "death_set", "logout_set",
                                   "login_disconnects_answered", "zone_server_types_missing"})
 
     def test_only_what_every_reference_agrees_on_is_exact(self):
         native = self.facts(session_rows(native=True))
-        other = dict(native, death_set=["OP_Death"])
+        other = dict(native, rounds=[dict(native["rounds"][0], death_set=["OP_Death"])])
         self.assertNotIn("death_set", {d["check"] for d in SC.compare(native, [native, other])})
 
     def test_the_order_and_the_client_payloads_are_checked(self):
         native = self.facts(session_rows(native=True))
-        self.assertEqual(native["sequence"][:3], ["c2s OP_TargetMouse 02000000", "s2c OP_MobHealth (target reply)",
-                                                  "c2s OP_AutoAttack 01000000"])
+        self.assertEqual(native["rounds"][0]["sequence"][:3], ["c2s OP_TargetMouse (a_large_rat001; )",
+                                                                "s2c OP_MobHealth (target reply)", "c2s OP_AutoAttack 01000000"])
         swapped = session_rows(native=True)
         for r in swapped:  # attack before target
             if r.get("opcode") == OPS["OP_AutoAttack"] and r["body"] == "01000000":
@@ -88,7 +91,14 @@ class Compare(unittest.TestCase):
         for r in payload:
             if r.get("opcode") == OPS["OP_Camp"]:
                 r["body"] = "01000000"
-        for rows in (swapped, payload):
+        others = []
+        for changed in ("05000000", "02000100"):  # another spawn, or the rat's ID with high bytes set
+            rows = session_rows(native=True)
+            for r in rows:
+                if r.get("opcode") == OPS["OP_TargetMouse"] and r["body"] == "02000000":
+                    r["body"] = changed
+            others.append(rows)
+        for rows in (swapped, payload, *others):
             self.assertIn("sequence", {d["check"] for d in SC.compare(self.facts(rows), [native])})
 
     def test_the_death_contents_are_checked_by_role(self):
@@ -116,12 +126,88 @@ class Compare(unittest.TestCase):
 
     def test_a_late_logout_or_a_missed_cap_is_a_difference(self):
         native = self.facts(session_rows(native=True))
-        slow = dict(native, camp_to_logout_s=31.0, kill_within_cap=False)
+        slow = dict(native, rounds=[dict(native["rounds"][0], camp_to_logout_s=31.0, kill_within_cap=False)])
         checks = {d["check"] for d in SC.compare(slow, [native])}
         self.assertTrue({"camp_to_logout_29.5_30.5s", "kill_within_cap"} <= checks)
 
 
+class Relog(unittest.TestCase):
+    """central-expg: the log-back-in round is a second zone session, compared under the same rules."""
+
+    def two_rounds(self, *, x2=0.0, exp2="6401000000000000"):
+        first = session_rows(native=True) + [app(29.0, "zone", "c2s", "OP_ClientUpdate", update(0x4D))]
+        second = []
+        for r in session_rows(native=True):
+            if r["stream"] == "zone":
+                second.append(dict(r, t=r["t"] + 100, client=9))
+        second.append(app(100.5, "zone", "c2s", "OP_ClientUpdate", update(0x4D, x2), client=9))
+        second.append(app(160.7, "world", "c2s", "OP_WorldClientReady", client=8))  # character select again
+        for r in first + second:
+            if r.get("opcode") == OPS["OP_Death"]:
+                r["body"] = "02000000"
+        second.append(app(121.9, "zone", "s2c", "OP_ExpUpdate", exp2, client=9))
+        rows = sorted(first + second, key=lambda r: r["t"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transcript.jsonl"
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            return SC.facts(path, NAMES, 90)
+
+    def test_two_rounds_match_and_the_relog_position_is_checked(self):
+        native = self.two_rounds()
+        self.assertEqual((len(native["rounds"]), native["relog_xy_offsets"]), (2, [0.0]))
+        self.assertEqual(SC.compare(native, [native], rounds=2), [])
+        moved = self.two_rounds(x2=5.0)
+        self.assertIn("relog_at_camp_position", {d["check"] for d in SC.compare(moved, [native], rounds=2)})
+
+    def test_round_two_is_compared_under_its_own_names(self):
+        native = self.two_rounds()
+        checks = {d["check"] for d in SC.compare(self.two_rounds(exp2="3a00000000000000"), [native], rounds=2)}
+        self.assertEqual(checks, {"round2.exp_update"})
+        one = dict(native, rounds=native["rounds"][:1], relog_xy_offsets=[])
+        self.assertIn("rounds", {d["check"] for d in SC.compare(one, [native], rounds=2)})
+
+    def test_a_relog_needs_a_measured_position_and_references_with_two_rounds(self):
+        native = self.two_rounds()
+        unmeasured = dict(native, relog_xy_offsets=[])
+        self.assertFalse(SC.relog_ok(unmeasured, 2))
+        self.assertFalse(SC.relog_ok(dict(native, relog_xy_offsets=[1.003]), 2))  # not rounded down to 1.0
+        self.assertIn("relog_at_camp_position", {d["check"] for d in SC.compare(unmeasured, [native], rounds=2)})
+        one = dict(native, rounds=native["rounds"][:1], relog_xy_offsets=[])
+        self.assertEqual({d["check"] for d in SC.compare(native, [one], rounds=2)}, {"references"})
+
+    def test_a_one_round_run_compares_with_the_references_first_round(self):
+        native = self.two_rounds()
+        one = dict(native, rounds=native["rounds"][:1], relog_xy_offsets=[])
+        self.assertEqual(SC.compare(one, [native]), [])  # the default: one round
+        self.assertEqual({d["check"] for d in SC.compare(native, [native])}, {"rounds"})  # two played, one asked
+
+
 class Copy(unittest.TestCase):
+    def test_large_address_aware_sets_only_that_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "eqgame.exe"
+            body = bytearray(512)
+            body[0x3C:0x40] = (0x80).to_bytes(4, "little")
+            body[0x80:0x84] = b"PE\0\0"
+            body[0x80 + 22:0x80 + 24] = (0x0102).to_bytes(2, "little")
+            exe.write_bytes(bytes(body))
+            stock.set_large_address_aware(exe)
+            after = exe.read_bytes()
+            self.assertEqual(int.from_bytes(after[0x80 + 22:0x80 + 24], "little"), 0x0122)
+            self.assertEqual([i for i, (a, b) in enumerate(zip(body, after)) if a != b], [0x80 + 22])
+            exe.write_bytes(bytes(512))
+            with self.assertRaises(host.UsageError):
+                stock.set_large_address_aware(exe)
+            source = Path(tmp) / "source.exe"  # a link back to a source file is never patched
+            source.write_bytes(bytes(body))
+            for make in (lambda dst: dst.symlink_to(source), lambda dst: os.link(source, dst)):
+                link = Path(tmp) / "linked.exe"
+                link.unlink(missing_ok=True)
+                make(link)
+                with self.assertRaises(host.UsageError):
+                    stock.set_large_address_aware(link)
+                self.assertEqual(source.read_bytes(), bytes(body))
+
     def test_ini_values_replace_existing_keys_only(self):
         text = "[Defaults]\r\nLog=FALSE\r\nWidth=3440\r\n"
         self.assertEqual(stock.set_ini(text, {"Log": "TRUE", "Width": "1024"}), "[Defaults]\r\nLog=TRUE\r\nWidth=1024\r\n")
@@ -181,7 +267,8 @@ class Copy(unittest.TestCase):
             (Path(tmp) / "stock-client").mkdir()
             (Path(tmp) / "stock-client/prepared.json").write_text("{}")
             (Path(tmp) / "stock-client/patch_RoF2.conf").write_text("")
-            args = argparse.Namespace(state_root=tmp, native=None, server="/s", server_revision="a" * 40)
+            args = argparse.Namespace(state_root=tmp, native=None, server="/s", server_revision="a" * 40, relog=False,
+                                      fight_cap=90)
             with self.assertRaises(host.UsageError):
                 stock.stock_run(args)
 

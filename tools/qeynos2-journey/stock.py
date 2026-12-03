@@ -10,10 +10,12 @@ namespace, runs ``stock/session.sh``, stops the hold, and compares the transcrip
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -22,6 +24,12 @@ import stockcompare as SC
 
 SOURCE = Path("/home/bump/Projects/eqclient/Everquest-RoF2")
 DEFAULT_IMAGE = "eqemu-stock-client:1"
+# The hold's own headless client and maps (central-2m8p). The native hold needs them: its seed client logs in once so
+# native creates Clientab (native.py, client0-seed) and must reach Ready with the maps. The Rust server seeds Clientab
+# itself; it takes them only because `run` requires them. Both are the fixture's pins (a run folder kept with .keep).
+DEFAULT_CLIENT = "/home/bump/.local/state/runs/bump-akk-stack/20261129-client-eb68b87/eqoxide-headless-eb68b87"
+DEFAULT_CLIENT_REVISION = "eb68b874a8cc2eb785511f712b4a572e23616e1c"
+DEFAULT_MAPS = "/home/bump/.local/state/eqoxide-headless-interface/2026-11-03/maps"
 EQGAME_SHA256 = "2a8702ad9f722704f01355c0750be7d6f164a8b9c9128ba0cf286ea32b405b0e"  # the build Brian played
 STOCK_DIR = H.HERE / "stock"
 # eqclient.ini values for the 1024x768 Xvfb display (Brian's are for a 3440-wide desktop), and the chat log,
@@ -63,6 +71,27 @@ def command_stock_prepare(args) -> int:
         return prepare(args)
 
 
+def set_large_address_aware(exe: Path) -> None:
+    """Sets IMAGE_FILE_LARGE_ADDRESS_AWARE (0x0020) in the copy's PE header, so the 32-bit client may use up to
+    4 GB of address space under 64-bit Wine (central-igif). Only ever called on the prepared copy."""
+    # Only a regular file of its own: a symlink or a hard link could lead back to the source (rsync -a keeps both).
+    if exe.is_symlink() or not exe.is_file() or exe.stat().st_nlink != 1:
+        raise H.UsageError(f"{exe} is not a regular, independent file; refusing to patch it")
+    data = bytearray(exe.read_bytes())
+    pe = int.from_bytes(data[0x3C:0x40], "little")
+    if data[pe:pe + 4] != b"PE\0\0":
+        raise H.UsageError(f"{exe} has no PE header at {pe:#x}")
+    flags = int.from_bytes(data[pe + 22:pe + 24], "little") | 0x0020
+    data[pe + 22:pe + 24] = flags.to_bytes(2, "little")
+    # A temporary file created exclusively in the copy (never a path rsync could have brought in as a link), then
+    # renamed over the copy: a new file, whatever the old one was linked to.
+    fd, patched = tempfile.mkstemp(dir=exe.parent, prefix=".eqgame-laa-")
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(bytes(data))
+    os.chmod(patched, exe.stat().st_mode & 0o777)
+    os.replace(patched, exe)
+
+
 def prepare(args) -> int:
     root = stock_root(args)
     source = Path(args.source).expanduser().resolve()
@@ -82,7 +111,11 @@ def prepare(args) -> int:
     # were measured in. Without them the client opens its Copy Layout window over the 3D view on every login.
     for name in LAYOUT_FILES:
         shutil.copy2(STOCK_DIR / name, game / name)
-    record["eqgame_sha256"] = H.sha256(game / "eqgame.exe")
+    record["eqgame_sha256_source"] = H.sha256(source / "eqgame.exe")
+    if args.large_address_aware:
+        set_large_address_aware(game / "eqgame.exe")
+    record["large_address_aware"] = bool(args.large_address_aware)
+    record["eqgame_sha256"] = H.sha256(game / "eqgame.exe")  # the copy the client runs
     # What stock-run restores before each session: the top-level files and the settings files' contents.
     pristine = root / "pristine"
     shutil.rmtree(pristine, ignore_errors=True)
@@ -177,10 +210,15 @@ def stock_run(args) -> int:
         raise H.UsageError("pass exactly one of --native BUNDLE and --server BIN --server-revision SHA")
     names = SC.opcode_names(root / "patch_RoF2.conf")
     # Native runs promoted by hand (README): with none, a native run still plays and reports, without comparing.
-    references = sorted(p for p in (root / "references").glob("*") if (p / "transcript.jsonl").is_file())
-    if not references and not args.native:
-        raise H.UsageError(f"no native references in {root / 'references'}: a Rust run is compared with native, "
-                           "so promote a native stock-run first (README, Scripted stock client)")
+    rounds = 2 if args.relog else 1
+    # The references that play the rounds asked for, parsed once: the same set is checked here, compared and reported.
+    found = sorted(p for p in (root / "references").glob("*") if (p / "transcript.jsonl").is_file())
+    parsed = [(p, SC.facts(p / "transcript.jsonl", names, args.fight_cap)) for p in found]
+    eligible = [(p, f) for p, f in parsed if len(f.get("rounds", [])) >= rounds]
+    references = [p for p, _ in eligible]
+    if not args.native and not eligible:
+        raise H.UsageError(f"no native reference in {root / 'references'} plays {rounds} round(s): a Rust run is "
+                           "compared with native, so promote a native stock-run first (README, Scripted stock client)")
     out = root / "runs" / f"{H.stamp()}-{'native' if args.native else 'rust'}"
     (out / "client").mkdir(parents=True, mode=0o700)
     reset_game(root)
@@ -189,10 +227,16 @@ def stock_run(args) -> int:
     hold_argv = [sys.executable, "-I", "-B", str(H.REPO / "scripts/qeynos2-journey"), "--state-root", args.state_root,
                  "run", *server, "--variant", "hold", "--sealed", "--stock-client", str(root / "game"),
                  "--client", args.client, "--maps", args.maps, "--label", f"stock-run-{out.name}"]
-    if args.client_revision:
-        hold_argv += ["--client-revision", args.client_revision]
+    # The pinned revision goes only with the pinned client; another client's revision is the caller's to give.
+    revision = args.client_revision or (DEFAULT_CLIENT_REVISION if args.client == DEFAULT_CLIENT else None)
+    if revision:
+        hold_argv += ["--client-revision", revision]
     result = {"schema": "qeynos2-stock-run/v1", "started_utc": H.utc(), "dir": str(out), "image": args.image,
               "server": "native" if args.native else "rust", "server_revision": args.server_revision,
+              "relog": bool(args.relog),
+              # The client build: Brian's eqgame.exe and the copy's (the large-address-aware flag, if set, changes it).
+              "client_build": {k: v for k, v in json.loads((root / "prepared.json").read_text()).items()
+                               if k in ("eqgame_sha256_source", "eqgame_sha256", "large_address_aware")},
               "references": [str(p) for p in references], "status": "FAIL"}
     hold = subprocess.Popen(hold_argv, stdout=subprocess.PIPE, stderr=open(out / "hold.stderr", "wb"), text=True)
     run_dir, docker, client = None, None, f"eqemu-stock-client-{out.name}"
@@ -217,6 +261,7 @@ def stock_run(args) -> int:
                 "--env", "HOME=/state/home", "--env", "WINEPREFIX=/state/prefix64", "--env", "WINEARCH=win64",
                 "--env", f"LP_NUM_THREADS={args.cpus}", "--env", "WINEDLLOVERRIDES=winemenubuilder.exe=d;mscoree=d;mshtml=d",
                 "--env", "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json", "--env", f"FIGHT_CAP={args.fight_cap}",
+                "--env", f"RELOG={1 if args.relog else 0}",
                 "--entrypoint", "/stock/session.sh", args.image]
         result["client_argv"] = argv
         try:
@@ -251,12 +296,15 @@ def stock_run(args) -> int:
         facts = SC.facts(transcript, names, args.fight_cap)
         result["facts"] = facts
         if references:
-            refs = [SC.facts(p / "transcript.jsonl", names, args.fight_cap) for p in references]
-            result["differences"] = SC.compare(facts, refs)
+            result["differences"] = SC.compare(facts, [f for _, f in eligible], rounds=rounds)
     # The session must reach every step, the hold must pass, and the fight must end within the cap: on
     # native the kill, on a server without the death set the rat's despawn.
+    played = (result.get("facts") or {}).get("rounds") or []
     result["status"] = ("PASS" if client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
-                        and (result.get("facts") or {}).get("kill_within_cap") else "FAIL")
+                        and len(played) == (2 if args.relog else 1)
+                        and all(r.get("kill_within_cap") for r in played)
+                        # the log-back-in round must start where the camp left the client, measured
+                        and (not args.relog or SC.relog_ok(result["facts"], 2)) else "FAIL")
     result["finished_utc"] = H.utc()
     H.write_json(out / "stock-result.json", result)
     (out / "report.md").write_text(report(result))
@@ -273,8 +321,11 @@ def report(result: dict) -> str:
              f"- Compared with {len(result['references'])} native reference runs." if result["references"] else
              "- No native references: nothing compared (README, Scripted stock client).", "", "## Facts", ""]
     for key, value in facts.items():
-        if key != "server_types":
+        if key not in ("server_types", "rounds"):
             lines.append(f"- {key}: `{json.dumps(value)}`")
+    for i, facts_round in enumerate(facts.get("rounds") or [], 1):
+        lines += ["", f"### Round {i}", ""]
+        lines += [f"- {key}: `{json.dumps(value)}`" for key, value in facts_round.items()]
     lines += ["", "## Differences from native", ""]
     diffs = result.get("differences")
     lines += [f"- {d['check']}: run `{json.dumps(d['run'])}`, native `{json.dumps(d['native'])}`" for d in diffs or []]

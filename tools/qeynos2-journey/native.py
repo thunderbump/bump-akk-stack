@@ -86,6 +86,10 @@ def content_sql(variant: str) -> str:
                f"'21,1', CONCAT(special_abilities, '^21,1')) WHERE id={F.RAT_NPC_TYPE}")
     if variant == "kill-respawn":
         sql.append(f"UPDATE spawn2 SET respawntime=10, variance=0 WHERE id={F.RAT_SPAWN_ID}")
+    if variant == "hold":
+        # The stock client's log-back-in round fights the rat it killed before its camp (central-expg): both rats
+        # respawn after 10 s, as the Rust server's qeynos2-hunting-fast mode does.
+        sql.append(f"UPDATE spawn2 SET respawntime=10, variance=0 WHERE id IN ({F.RAT_SPAWN_ID},{SECOND_RAT_SPAWN_ID})")
     return ";\n".join(sql) + ";\n"
 
 
