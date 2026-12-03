@@ -183,6 +183,82 @@ class Relog(unittest.TestCase):
         self.assertEqual({d["check"] for d in SC.compare(native, [native])}, {"rounds"})  # two played, one asked
 
 
+
+def zone_entry(name: str) -> str:
+    """A client OP_ZoneEntry: four bytes, then the character's name."""
+    return (bytes(4) + name.encode() + b"\0").hex()
+
+
+def spawn(name: str, entity: int) -> str:
+    return (name.encode() + b"\0" + entity.to_bytes(4, "little")).hex()
+
+
+def two_client_rows(*, second: bool = True, peer_id: int = 78) -> list[dict]:
+    """Clientab logs in and enters the zone as 77; then Clientcd logs in and enters as 78 (``peer_id``: the ID
+    Clientab is sent for it); each targets rat 1. A seed leftover (no CRC) comes first. ``second=False``: Clientcd's
+    login fails, as on a server that admits one account."""
+    rows = [dict(app(0.5, "login", "s2c", "OP_CancelTrade", client=5), crc=None),
+            app(1.0, "login", "s2c", "OP_CancelTrade", client=11), app(2.0, "world", "s2c", "OP_CancelTrade", client=12),
+            app(10.0, "zone", "c2s", "OP_ZoneEntry", zone_entry("Clientab"), client=13),
+            app(10.1, "zone", "s2c", "OP_ZoneEntry", spawn("Clientab", 77), client=13),
+            app(10.1, "zone", "s2c", "OP_ZoneEntry", spawn("a_large_rat000", 1), client=13),
+            app(11.0, "zone", "c2s", "OP_ClientUpdate", update(77), client=13),
+            app(50.0, "login", "s2c", "OP_CancelTrade", client=21)]
+    if second:
+        rows += [app(51.0, "world", "s2c", "OP_CancelTrade", client=22),
+                 app(60.0, "zone", "c2s", "OP_ZoneEntry", zone_entry("Clientcd"), client=23),
+                 app(60.1, "zone", "s2c", "OP_ZoneEntry", spawn("Clientcd", 78), client=23),
+                 app(60.1, "zone", "s2c", "OP_ZoneEntry", spawn("Clientab", 77), client=23),
+                 app(60.1, "zone", "s2c", "OP_ZoneEntry", spawn("a_large_rat000", 1), client=23),
+                 app(60.2, "zone", "s2c", "OP_ZoneEntry", spawn("Clientcd", peer_id), client=13),
+                 app(61.0, "zone", "c2s", "OP_ClientUpdate", update(78), client=23),
+                 app(80.0, "zone", "c2s", "OP_TargetMouse", "01000000", client=23),
+                 app(80.02, "zone", "s2c", "OP_MobHealth", "010064", client=23)]
+    rows += [app(80.0, "zone", "c2s", "OP_TargetMouse", "01000000", client=13),
+             app(80.02, "zone", "s2c", "OP_MobHealth", "010064", client=13)]
+    return sorted(rows, key=lambda r: r["t"])
+
+
+class TwoClients(unittest.TestCase):
+    CHARACTERS = ["Clientab", "Clientcd"]
+
+    def facts(self, rows):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transcript.jsonl"
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            return SC.two_facts(path, NAMES, self.CHARACTERS)
+
+    def test_sessions_split_by_name_and_by_the_first_zone_entry(self):
+        parts = SC.split(two_client_rows(), NAMES, self.CHARACTERS)
+        ports = {c: sorted({(r["stream"], r["client"]) for r in rows}) for c, rows in parts.items()}
+        self.assertEqual(ports, {"Clientab": [("login", 11), ("world", 12), ("zone", 13)],
+                                 "Clientcd": [("login", 21), ("world", 22), ("zone", 23)]})  # the seed's in neither
+
+    def test_a_native_run_matches_native_and_each_sees_the_other(self):
+        native = self.facts(two_client_rows())
+        for me, peer, ids in (("Clientab", 78, [78]), ("Clientcd", 77, [77])):
+            mine = native["clients"][me]
+            self.assertEqual((mine["peer_seen"], mine["peer_spawn_ids"], mine["target"], mine["target_answered"]),
+                             (True, ids, "a_large_rat000", True))
+        self.assertEqual(SC.compare_two(native, [native]), [])
+
+    def test_a_spawn_that_is_not_the_live_client_is_not_seen(self):
+        native = self.facts(two_client_rows())
+        stale = self.facts(two_client_rows(peer_id=90))
+        self.assertFalse(stale["clients"]["Clientab"]["peer_seen"])
+        self.assertEqual({d["check"] for d in SC.compare_two(stale, [native])}, {"Clientab.peer_seen"})
+
+    def test_a_second_account_refused_at_login_is_listed(self):
+        native = self.facts(two_client_rows())
+        rust = self.facts(two_client_rows(second=False))
+        self.assertEqual({d["check"] for d in SC.compare_two(rust, [native])},
+                         {"Clientab.peer_seen", "Clientcd.zone_sessions", "Clientcd.peer_seen", "Clientcd.target",
+                          "Clientcd.target_answered", "Clientcd.world_server_types_missing",
+                          "Clientcd.zone_server_types_missing"})
+        self.assertEqual(SC.compare_two(rust, []), [{"check": "references", "run": "two clients",
+                                                      "native": "no two-client reference"}])
+
+
 class Copy(unittest.TestCase):
     def test_large_address_aware_sets_only_that_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -208,6 +284,21 @@ class Copy(unittest.TestCase):
                 with self.assertRaises(host.UsageError):
                     stock.set_large_address_aware(link)
                 self.assertEqual(source.read_bytes(), bytes(body))
+
+    def test_the_second_instance_links_archives_and_copies_the_rest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "game", Path(tmp) / "game2"
+            (src / "uifiles").mkdir(parents=True)
+            for name in ("qeynos2.s3d", "Global.EQG", "eqclient.ini", "eqgame.exe", "uifiles/a.xml"):
+                (src / name).write_text(name)
+            (src / "linked").symlink_to("uifiles")
+            self.assertEqual(stock.link_copy(src, dst), {"linked": 2, "copied": 3})
+            same = lambda name: (src / name).stat().st_ino == (dst / name).stat().st_ino
+            self.assertEqual([same(n) for n in ("qeynos2.s3d", "Global.EQG", "eqclient.ini", "eqgame.exe",
+                                                "uifiles/a.xml")], [True, True, False, False, False])
+            self.assertEqual(os.readlink(dst / "linked"), "uifiles")
+            self.assertEqual(stock.instance(Path(tmp), 1), Path(tmp))
+            self.assertEqual(stock.instance(Path(tmp), 2), Path(tmp) / "client2")
 
     def test_ini_values_replace_existing_keys_only(self):
         text = "[Defaults]\r\nLog=FALSE\r\nWidth=3440\r\n"
@@ -291,6 +382,26 @@ class Copy(unittest.TestCase):
                                       fight_cap=90)
             with self.assertRaises(host.UsageError):
                 stock.stock_run(args)
+
+    def test_two_clients_need_the_second_instance_their_own_references_and_no_relog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "stock-client"
+            root.mkdir()
+            (root / "prepared.json").write_text("{}")
+            (root / "patch_RoF2.conf").write_text("")
+            args = argparse.Namespace(state_root=tmp, native=None, server="/s", server_revision="a" * 40, relog=False,
+                                      fight_cap=90, clients=2)
+            for prepare_second in (False, True):
+                if prepare_second:
+                    (root / "client2/pristine").mkdir(parents=True)
+                    (root / "client2/pristine/files.json").write_text("[]")
+                    (root / "references/one").mkdir(parents=True)  # a one-client reference does not serve
+                    (root / "references/one/transcript.jsonl").write_text("")
+                with self.assertRaises(host.UsageError) as raised:
+                    stock.stock_run(args)
+                self.assertIn("references-two" if prepare_second else "client2", str(raised.exception))
+            with self.assertRaises(host.UsageError):
+                stock.stock_run(argparse.Namespace(**{**vars(args), "relog": True}))
 
     def test_stock_run_needs_a_prepared_copy_and_one_server(self):
         with tempfile.TemporaryDirectory() as tmp:

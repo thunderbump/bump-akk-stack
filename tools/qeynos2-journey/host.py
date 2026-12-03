@@ -53,6 +53,10 @@ GUEST_TIMEOUT = 900
 NATIVE_GUEST_TIMEOUT = 1800  # the native database import takes minutes
 HOLD_GUEST_TIMEOUT = 3300  # native.HOLD_TIMEOUT plus startup, inside DAEMON_RUNTIME_MAX
 HOLD_ACCOUNT = "stockcap"
+# The second stock client's account and character (central-enys), on a hold run with --second-account. Native's
+# seed creates the character; the Rust server does not admit a second account before central-obxs.
+HOLD_ACCOUNT_2, HOLD_CHARACTER_2 = "stockcap2", "Clientcd"
+HOLD_MEMORY_MAX = {False: "4G", True: "6G"}  # the hold's daemon unit, by --second-account: a second 1536 MB client
 STOCK_CLIENT_FILES = ("eqgame.exe", "eqmain.dll", "EQGraphicsDX9.dll")
 NATIVE_BINARIES = ("loginserver", "world", "zone", "shared_memory")
 DAEMON_START_TIMEOUT = 60
@@ -146,12 +150,13 @@ class Daemon:
     while the unit is being created still leads to a stop attempt.
     """
 
-    def __init__(self, state_root: Path, run_id: str, network: bool = False):
+    def __init__(self, state_root: Path, run_id: str, network: bool = False, memory_max: str = "4G"):
         uid = os.getuid()
         # With RootlessKit's default --detach-netns, `--network host` is the real host namespace. Without it,
         # dockerd and a host-network container share RootlessKit's own namespace (loopback plus a slirp4netns
         # tap), and only ports added through its API reach it; they arrive from 127.0.0.1 (builtin port driver).
         self.network = network
+        self.memory_max = memory_max
         self.unit = f"{UNIT_PREFIX}{run_id}.service"
         runtime = Path(f"/run/user/{uid}")
         self.data_root = state_root / "docker-data"
@@ -178,7 +183,7 @@ class Daemon:
         self.data_root.mkdir(mode=0o700, exist_ok=True)
         argv = [
             "systemd-run", "--user", "--quiet", f"--unit={self.unit}", "--collect",
-            "--property=Delegate=yes", "--property=MemoryMax=4G", "--property=TasksMax=1024",
+            "--property=Delegate=yes", f"--property=MemoryMax={self.memory_max}", "--property=TasksMax=1024",
             f"--property=RuntimeMaxSec={DAEMON_RUNTIME_MAX}", "--property=TimeoutStopSec=60",
             f"--setenv=DOCKERD_ROOTLESS_ROOTLESSKIT_STATE_DIR={self.rootlesskit_dir}",
             *(["--setenv=DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false"] if self.network else []),
@@ -590,6 +595,8 @@ def command_run(args) -> int:
                 raise UsageError("the hold variant needs --stock-client; the others do not take it")
             if args.sealed and not hold:
                 raise UsageError("--sealed is a hold option: it needs --variant hold")
+            if args.second_account and not args.sealed:
+                raise UsageError("--second-account is a sealed hold option: it needs --variant hold --sealed")
             if hold and args.server and not re.fullmatch(r"[0-9a-f]{40}", args.server_revision or ""):
                 raise UsageError("a Rust hold needs --server-revision FULL_40_CHARACTER_SHA: the manifest names the "
                                  "Rust commit")
@@ -621,6 +628,11 @@ def command_run(args) -> int:
                 hold_file = run_dir / "inputs/hold.json"
                 hold_file.write_text(json.dumps({"account": HOLD_ACCOUNT, "password": secrets.token_hex(6)}))
                 hold_file.chmod(0o600)
+                if args.second_account:  # the second stock client's login, which native's seed gives a character
+                    second = run_dir / "inputs/hold2.json"
+                    second.write_text(json.dumps({"account": HOLD_ACCOUNT_2, "password": secrets.token_hex(6),
+                                                  "character": HOLD_CHARACTER_2}))
+                    second.chmod(0o600)
             if result["harness"].get("dirty"):
                 result["harness"]["warning"] = "harness files differ from the recorded commit"
             pre["inputs"] = {"name": "inputs", "status": "pass", "seconds": round(time.monotonic() - at, 3)}
@@ -633,7 +645,8 @@ def command_run(args) -> int:
             try:
                 with harness_lock(state_root):
                     try:
-                        state["daemon"] = daemon = Daemon(state_root, run_id, network=hold and not args.sealed)
+                        state["daemon"] = daemon = Daemon(state_root, run_id, network=hold and not args.sealed,
+                                                       memory_max=HOLD_MEMORY_MAX[bool(args.second_account)])
                         daemon.start()
                         if daemon.docker("image", "inspect", args.image, check=False).returncode != 0:
                             raise EnvironmentFailure(f"image {args.image} missing; run 'prepare-image' first")
@@ -667,6 +680,8 @@ def command_run(args) -> int:
                                 # on this daemon and reaches native on 127.0.0.1 (central-ojv4 automation).
                                 ready |= {"docker_host": f"unix://{daemon.socket}", "container": container.name,
                                           "join_label": LABEL}
+                                if args.second_account:
+                                    ready["hold2"] = str(run_dir / "inputs/hold2.json")
                             else:
                                 daemon.publish_udp(F.HOLD_ADDRESS, F.NATIVE_PORTS)
                             print(json.dumps(ready), flush=True)
@@ -779,7 +794,8 @@ def command_run(args) -> int:
                 shutil.rmtree(path, ignore_errors=True)
             result.setdefault("artifacts", {})["native_private_removed"] = not any(p.exists() for p in private)
         if run_dir:
-            (run_dir / "inputs/hold.json").unlink(missing_ok=True)  # the stock client's throwaway password
+            for name in ("hold.json", "hold2.json"):  # the stock clients' throwaway passwords
+                (run_dir / "inputs" / name).unlink(missing_ok=True)
         if run_dir and run_dir.exists():
             logs = run_dir / "output" / "logs"
             artifacts = result.setdefault("artifacts", {})
@@ -1036,6 +1052,10 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--sealed", action="store_true",
                      help="hold only: publish nothing and advertise 127.0.0.1; one extra container joins "
                           "the hold's network namespace instead (the ready line names it and the daemon socket)")
+    run.add_argument("--second-account", action="store_true",
+                     help=f"sealed hold only: also a login for a second stock client ({HOLD_ACCOUNT_2}, "
+                          f"{HOLD_CHARACTER_2}, in the ready line's hold2), which native seeds; the unit's memory "
+                          f"cap is {HOLD_MEMORY_MAX[True]}")
     run.add_argument("--native-rule", action="append", default=[], metavar="CATEGORY:NAME=VALUE",
                      help="native only, test use: override one rule_values row (diagnostics such as "
                           "Network:CompressZoneStream=false); recorded in result.json and the manifest")
@@ -1060,7 +1080,10 @@ def parser() -> argparse.ArgumentParser:
     srun.add_argument("--maps", default=stock.DEFAULT_MAPS, help="directory with qeynos2.map and qeynos2.wtr "
                       "(default: the 2026-11-03 maps)")
     srun.add_argument("--image", default=stock.DEFAULT_IMAGE, help="the stock-client image")
-    srun.add_argument("--cpus", type=int, default=16, help="CPU quota for the client's software rendering")
+    srun.add_argument("--clients", type=int, choices=(1, 2), default=1,
+                      help="2: a second stock client on a second account in the same hold (central-enys); both enter "
+                           "the zone, target an NPC and see each other, compared with references-two/")
+    srun.add_argument("--cpus", type=int, default=16, help="CPU quota for each client's software rendering")
     srun.add_argument("--fight-cap", type=int, default=90, help="seconds from attack on before the script moves on")
     srun.add_argument("--relog", action="store_true", help="also play the log-back-in round (central-expg): Enter "
                       "World again, kill the respawned rat, camp again; the client can crash at its third character select "

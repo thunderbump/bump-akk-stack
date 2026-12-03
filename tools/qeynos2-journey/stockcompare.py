@@ -273,3 +273,108 @@ def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
         if mine - anyone:
             out.append({"check": f"{stream}_server_types_extra", "run": sorted(mine - anyone), "native": "not sent"})
     return out
+
+
+# ---- two clients (central-enys) ------------------------------------------------------------------------------------
+# A two-client stock-run: the first client enters the zone, then the second logs in (session.sh waits for the first's
+# zone entry before it launches); both target an NPC with F8 while both are in the zone, then both exit. Each client's
+# rows are split out of the one hold transcript (``split``) and compared with the same client's rows in two-client
+# native references (``compare_two``).
+
+def split(rows: list[dict], names: dict[str, str], characters: list[str]) -> dict[str, list[dict]]:
+    """Each client's rows, by session (stream and client port). A zone session belongs to the character its
+    OP_ZoneEntry names. Login and world sessions carry no name in the clear, so they go by time: those that start
+    before the first client's first zone session are its own, the rest the second's (the second launches only after
+    the first is in the zone). Sessions without a checked CRC are the native seed clients' leftovers: in neither."""
+    nm = lambda r: names.get(r.get("opcode"), r.get("opcode"))
+    sessions: dict[tuple, list[dict]] = {}
+    for r in rows:
+        if r.get("layer") in ("app", "session") and "stream" in r:
+            sessions.setdefault((r["stream"], r["client"]), []).append(r)
+    owner = {}
+    for key, rs in sessions.items():
+        if key[0] != "zone" or not any(r.get("crc") is not None for r in rs):
+            continue
+        for r in rs:
+            if r.get("layer") == "app" and r["dir"] == "c2s" and nm(r) == "OP_ZoneEntry":
+                name = bytes.fromhex(r.get("body") or "")[4:].split(b"\0")[0].decode("latin-1")
+                if name in characters:
+                    owner[key] = name
+                break
+    first_zone = [rs[0]["t"] for key, rs in sessions.items() if owner.get(key) == characters[0]]
+    t1 = min(first_zone) if first_zone else float("inf")
+    for key, rs in sessions.items():
+        if key[0] != "zone" and any(r.get("crc") is not None for r in rs):
+            owner[key] = characters[0] if rs[0]["t"] < t1 else characters[1]
+    return {c: [r for r in rows if r.get("layer") in ("app", "session") and "stream" in r
+                and owner.get((r["stream"], r["client"])) == c] for c in characters}
+
+
+def client_facts(rows: list[dict], names: dict[str, str]) -> dict:
+    """One client's zone session in a two-client run: its own spawn ID, every spawn it was sent, its target
+    (by the name the server spawned it under) and native's health reply, and the server types per stream."""
+    nm = lambda r: names.get(r["opcode"], r["opcode"])
+    app = [r for r in rows if r.get("layer") == "app"]
+    zone = [r for r in app if r["stream"] == "zone"]
+    body = lambda r: bytes.fromhex(r.get("body") or "")
+    out = {"server_types": {s: sorted({nm(r) for r in app if r["stream"] == s and r["dir"] == "s2c"
+                                    and r.get("crc") is not None})
+                            for s in ("login", "world", "zone")},
+           "zone_sessions": len({r["client"] for r in zone})}
+    own = {O.decode_client_update(body(r))["entity"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate"}
+    out["player"] = own.pop() if len(own) == 1 else None
+    spawns = spawn_names(zone, nm)
+    out["spawns"] = {str(k): v for k, v in sorted(spawns.items())}
+    targets = [r for r in zone if r["dir"] == "c2s" and nm(r) in ("OP_TargetMouse", "OP_TargetCommand")
+               and body(r)[:4] != bytes(4)]
+    target = targets[-1] if targets else None
+    entity = r_entity(target) if target else None
+    out["target"] = spawns.get(entity, f"entity {entity}") if target else None
+    out["target_answered"] = bool(target) and any(
+        nm(r) == "OP_MobHealth" and r["dir"] == "s2c" and target["t"] <= r["t"] <= target["t"] + TARGET_REPLY_S
+        and int.from_bytes(body(r)[:2], "little") == entity for r in zone)
+    return out
+
+
+def two_facts(transcript: Path, names: dict[str, str], characters: list[str]) -> dict:
+    """Both clients' facts, and whether each was sent the other's spawn under the ID the other's own
+    OP_ClientUpdates carry (so the spawn is the live client, not a stale one)."""
+    rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
+    clients = {c: client_facts(rs, names) for c, rs in split(rows, names, characters).items()}
+    for me, peer in (characters, characters[::-1]):
+        ids = [int(k) for k, v in clients[me]["spawns"].items() if v == peer]
+        clients[me]["peer_spawn_ids"] = ids
+        clients[me]["peer_seen"] = clients[peer]["player"] is not None and clients[peer]["player"] in ids
+    return {"characters": list(characters), "clients": clients}
+
+
+def compare_two(run: dict, references: list[dict]) -> list[dict]:
+    """Differences between a two-client run and two-client native references, per client (``CHARACTER.check``):
+    one zone session; the other player's spawn seen as the live client; the target's name and native's health reply
+    where every reference agrees; and the server packet types per stream as in ``compare``."""
+    if not references:
+        return [{"check": "references", "run": "two clients", "native": "no two-client reference"}]
+    out = []
+    for c in run["characters"]:
+        mine = run["clients"][c]
+        theirs = [r["clients"][c] for r in references]
+
+        def check(name, value, expected):
+            if value != expected:
+                out.append({"check": f"{c}.{name}", "run": value, "native": expected})
+
+        check("zone_sessions", mine["zone_sessions"], 1)
+        check("peer_seen", mine["peer_seen"], True)
+        for key in ("target", "target_answered"):
+            texts = {json.dumps(t.get(key)) for t in theirs}
+            if len(texts) == 1:
+                check(key, mine.get(key), theirs[0].get(key))
+        for stream in ("login", "world", "zone"):
+            every = set.intersection(*[set(t["server_types"][stream]) for t in theirs]) - TIMER_TYPES
+            anyone = set.union(*[set(t["server_types"][stream]) for t in theirs]) | TIMER_TYPES
+            have = set(mine["server_types"][stream])
+            if every - have:
+                check(f"{stream}_server_types_missing", sorted(every - have), "sent")
+            if have - anyone:
+                check(f"{stream}_server_types_extra", sorted(have - anyone), "not sent")
+    return out

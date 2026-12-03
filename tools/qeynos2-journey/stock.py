@@ -6,6 +6,9 @@ builds the Wine prefix inside the stock-client image. ``stock-run`` resets the c
 ``run --variant hold --sealed`` for native or a Rust build, joins one client container to the hold's network
 namespace, runs ``stock/session.sh``, stops the hold, and compares the transcript with the native references
 (``stockcompare``). No game file, prefix or Microsoft DLL is in the repository or an image.
+
+``stock-run --clients 2`` (central-enys) plays two clients on two accounts in one hold: the second client has its
+own instance under ``STATE_ROOT/stock-client/client2/`` (``instance``), which stock-prepare makes from the first.
 """
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import fixture as F
 import host as H
 import stockcompare as SC
 
@@ -38,6 +42,9 @@ INI_VALUES = {"Log": "TRUE", "WindowedModeXOffset": "0", "RestoredXOffset": "0",
               "WindowedWidth": "1024", "WindowedHeight": "768"}
 EQHOST = "[LoginServer]\r\nHost=127.0.0.1:5999\r\n"
 LAYOUT_FILES = ("UI_Clientab_nativeq2.ini", "Clientab_nativeq2.ini")  # client-written settings, not game files
+# The second instance's game copy hardlinks these archive types to the first's (7.8 of 9.1 GB): the client only reads
+# them. Every other file is its own copy, so whatever the client writes stays in its own instance.
+LINKED_SUFFIXES = {".eqg", ".s3d", ".mp3", ".zon", ".pfs"}
 CLIENT_LIMITS = ["--memory", "1536m", "--memory-swap", "1536m", "--pids-limit", "512"]  # the hold's unit caps 4G in all
 HOLD_READY_TIMEOUT = 600  # native imports its database before the hold runs
 SESSION_TIMEOUT = 1200  # session.sh's own waits add up to about 15 minutes at most
@@ -47,6 +54,11 @@ HOLD_EXIT_TIMEOUT = 300
 def stock_root(args) -> Path:
     """STATE_ROOT/stock-client, resolved in full, so a symlink there cannot point the lock or the copy elsewhere."""
     return (Path(args.state_root).expanduser() / "stock-client").resolve()
+
+
+def instance(root: Path, n: int) -> Path:
+    """Client n's folder: its game/, pristine/, prefix64/ and home/. The first is the stock root itself."""
+    return root if n == 1 else root / f"client{n}"
 
 
 def set_ini(text: str, values: dict[str, str]) -> str:
@@ -155,10 +167,58 @@ def prepare(args) -> int:
             finally:
                 with H.signals_deferred():
                     record["daemon_cleanup"] = daemon.stop()
+    record["client2"] = prepare_second(root, record, args.rebuild_prefix)
     record["finished_utc"] = H.utc()
     H.write_json(root / "prepared.json", record)
     print(json.dumps(record, indent=2))
     return H.EXIT_PASS
+
+
+def link_copy(src: Path, dst: Path) -> dict:
+    """``dst`` as a copy of ``src``: files with LINKED_SUFFIXES hardlinked, every other file copied, links kept."""
+    counts = {"linked": 0, "copied": 0}
+    for folder, dirs, files in os.walk(src):
+        here = dst / Path(folder).relative_to(src)
+        here.mkdir(exist_ok=True)
+        for name in dirs + files:
+            path, target = Path(folder) / name, here / name
+            if path.is_symlink():
+                target.symlink_to(os.readlink(path))
+            elif name in files and path.suffix.lower() in LINKED_SUFFIXES:
+                os.link(path, target)
+                counts["linked"] += 1
+            elif name in files:
+                shutil.copy2(path, target)
+                counts["copied"] += 1
+        dirs[:] = [d for d in dirs if not (Path(folder) / d).is_symlink()]
+    return counts
+
+
+def prepare_second(root: Path, record: dict, rebuild_prefix: bool) -> dict:
+    """The second client's instance (central-enys): the game copy remade from the first (link_copy) with the second
+    character's layout files, its own pristine record, and a copy of the first's Wine prefix."""
+    second = instance(root, 2)
+    second.mkdir(mode=0o700, exist_ok=True)
+    game = second / "game"
+    shutil.rmtree(game, ignore_errors=True)
+    out = link_copy(root / "game", game)
+    for name in LAYOUT_FILES:
+        shutil.copy2(STOCK_DIR / name, game / name.replace(F.CHARACTER, H.HOLD_CHARACTER_2))
+    pristine = second / "pristine"
+    shutil.rmtree(pristine, ignore_errors=True)
+    pristine.mkdir()
+    names = sorted(p.name for p in game.iterdir() if p.is_file())
+    (pristine / "files.json").write_text(json.dumps(names))
+    for name in names:
+        if name.lower().endswith(".ini"):
+            shutil.copy2(game / name, pristine / name)
+    if rebuild_prefix:
+        shutil.rmtree(second / "prefix64", ignore_errors=True)
+    if not (second / "prefix64").is_dir():  # Wine's drive links (dosdevices) stay links
+        shutil.copytree(root / "prefix64", second / "prefix64", symlinks=True)
+    (second / "home").mkdir(exist_ok=True)
+    out["eqgame_sha256"] = H.sha256(game / "eqgame.exe")
+    return out
 
 
 def reset_game(root: Path) -> None:
@@ -215,76 +275,114 @@ def stock_run(args) -> int:
         raise H.UsageError(f"{root} is not prepared: run stock-prepare first")
     if bool(args.native) == bool(args.server):
         raise H.UsageError("pass exactly one of --native BUNDLE and --server BIN --server-revision SHA")
+    two = getattr(args, "clients", 1) == 2
+    if two and args.relog:
+        raise H.UsageError("--relog is a one-client session: not with --clients 2")
+    if two and not (instance(root, 2) / "pristine/files.json").is_file():
+        raise H.UsageError(f"{instance(root, 2)} is not prepared: run stock-prepare again for the second client")
     names = SC.opcode_names(root / "patch_RoF2.conf")
+    characters = [F.CHARACTER, H.HOLD_CHARACTER_2]
     # Native runs promoted by hand (README): with none, a native run still plays and reports, without comparing.
     rounds = 2 if args.relog else 1
     # The references that play the rounds asked for, parsed once: the same set is checked here, compared and reported.
-    found = sorted(p for p in (root / "references").glob("*") if (p / "transcript.jsonl").is_file())
-    parsed = [(p, SC.facts(p / "transcript.jsonl", names, args.fight_cap)) for p in found]
-    eligible = [(p, f) for p, f in parsed if len(f.get("rounds", [])) >= rounds]
+    # Two-client runs have their own (references-two/).
+    found = sorted(p for p in (root / ("references-two" if two else "references")).glob("*")
+                   if (p / "transcript.jsonl").is_file())
+    if two:
+        eligible = [(p, SC.two_facts(p / "transcript.jsonl", names, characters)) for p in found]
+    else:
+        parsed = [(p, SC.facts(p / "transcript.jsonl", names, args.fight_cap)) for p in found]
+        eligible = [(p, f) for p, f in parsed if len(f.get("rounds", [])) >= rounds]
     references = [p for p, _ in eligible]
     if not args.native and not eligible:
-        raise H.UsageError(f"no native reference in {root / 'references'} plays {rounds} round(s): a Rust run is "
-                           "compared with native, so promote a native stock-run first (README, Scripted stock client)")
-    out = root / "runs" / f"{H.stamp()}-{'native' if args.native else 'rust'}"
-    (out / "client").mkdir(parents=True, mode=0o700)
-    reset_game(root)
+        raise H.UsageError(f"no native reference in {root / ('references-two' if two else 'references')} "
+                           f"{'has two clients' if two else f'plays {rounds} round(s)'}: a Rust run is compared "
+                           "with native, so promote a native stock-run first (README, Scripted stock client)")
+    out = root / "runs" / f"{H.stamp()}-{'native' if args.native else 'rust'}{'-two' if two else ''}"
+    clients = [1, 2] if two else [1]
+    evidence = {n: out / ("client" if n == 1 else f"client{n}") for n in clients}
+    for n in clients:
+        evidence[n].mkdir(parents=True, mode=0o700)
+        reset_game(instance(root, n))
+    if two:
+        (out / "barrier").mkdir(mode=0o700)
     server = (["--native", args.native] if args.native else
               ["--server", args.server, "--server-revision", args.server_revision or ""])
     hold_argv = [sys.executable, "-I", "-B", str(H.REPO / "scripts/qeynos2-journey"), "--state-root", args.state_root,
                  "run", *server, "--variant", "hold", "--sealed", "--stock-client", str(root / "game"),
                  "--client", args.client, "--maps", args.maps, "--label", f"stock-run-{out.name}"]
+    if two:
+        hold_argv.append("--second-account")
     # The pinned revision goes only with the pinned client; another client's revision is the caller's to give.
     revision = args.client_revision or (DEFAULT_CLIENT_REVISION if args.client == DEFAULT_CLIENT else None)
     if revision:
         hold_argv += ["--client-revision", revision]
+    prepared = json.loads((root / "prepared.json").read_text())
     result = {"schema": "qeynos2-stock-run/v1", "started_utc": H.utc(), "dir": str(out), "image": args.image,
               "server": "native" if args.native else "rust", "server_revision": args.server_revision,
-              "relog": bool(args.relog),
+              "relog": bool(args.relog), "clients": len(clients),
               # The client build: Brian's eqgame.exe and the copy's (the large-address-aware flag, if set, changes it).
-              "client_build": {k: v for k, v in json.loads((root / "prepared.json").read_text()).items()
+              "client_build": {k: v for k, v in prepared.items()
                                if k in ("eqgame_sha256_source", "eqgame_sha256", "large_address_aware")},
               "references": [str(p) for p in references], "status": "FAIL"}
+    if two:
+        result["characters"] = characters
+        result["client_build"]["client2_eqgame_sha256"] = (prepared.get("client2") or {}).get("eqgame_sha256")
     hold = subprocess.Popen(hold_argv, stdout=subprocess.PIPE, stderr=open(out / "hold.stderr", "wb"), text=True)
-    run_dir, docker, client = None, None, f"eqemu-stock-client-{out.name}"
+    run_dir, docker = None, None
+    container = {n: f"eqemu-stock-client-{out.name}" + ("" if n == 1 else f"-{n}") for n in clients}
     try:
         ready = json.loads(hold.stdout.readline() or "{}")
-        if "docker_host" not in ready:
+        if "docker_host" not in ready or (two and "hold2" not in ready):
             raise H.EnvironmentFailure("the hold printed no sealed ready line; see hold.stderr")
         run_dir = Path(ready["hold"]).parent.parent
         result["hold_run"] = str(run_dir)
         docker = ["docker", "--host", ready["docker_host"]]
         wait_for(lambda: hold_running(run_dir), HOLD_READY_TIMEOUT, "the hold milestone", hold)
-        argv = [*docker, "run", "--rm", "--name", client, "--label", ready["join_label"], "--pull", "never",
-                *CLIENT_LIMITS, "--cpus", str(args.cpus), "--network", f"container:{ready['container']}",
-                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777",
-                "--mount", f"type=bind,src={root / 'game'},dst=/state/game",
-                "--mount", f"type=bind,src={root / 'prefix64'},dst=/state/prefix64",
-                "--mount", f"type=bind,src={root / 'home'},dst=/state/home",
-                "--mount", f"type=bind,src={out / 'client'},dst=/out",
-                "--mount", f"type=bind,src={STOCK_DIR},dst=/stock,readonly",
-                "--mount", f"type=bind,src={ready['hold']},dst=/hold.json,readonly",
-                "--env", "HOME=/state/home", "--env", "WINEPREFIX=/state/prefix64", "--env", "WINEARCH=win64",
-                "--env", f"LP_NUM_THREADS={args.cpus}", "--env", "WINEDLLOVERRIDES=winemenubuilder.exe=d;mscoree=d;mshtml=d",
-                "--env", "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json", "--env", f"FIGHT_CAP={args.fight_cap}",
-                "--env", f"RELOG={1 if args.relog else 0}",
-                "--entrypoint", "/stock/session.sh", args.image]
-        result["client_argv"] = argv
-        try:
-            session = subprocess.run(argv, capture_output=True, text=True, timeout=SESSION_TIMEOUT)
-            result["client_exit"] = session.returncode
-            (out / "client.stderr").write_text(session.stdout + session.stderr)
-        except subprocess.TimeoutExpired:
-            result["client_exit"] = "timeout"
+        sessions = {}
+        for n in clients:
+            inst = instance(root, n)
+            argv = [*docker, "run", "--rm", "--name", container[n], "--label", ready["join_label"], "--pull", "never",
+                    *CLIENT_LIMITS, "--cpus", str(args.cpus), "--network", f"container:{ready['container']}",
+                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                    "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777",
+                    "--mount", f"type=bind,src={inst / 'game'},dst=/state/game",
+                    "--mount", f"type=bind,src={inst / 'prefix64'},dst=/state/prefix64",
+                    "--mount", f"type=bind,src={inst / 'home'},dst=/state/home",
+                    "--mount", f"type=bind,src={evidence[n]},dst=/out",
+                    "--mount", f"type=bind,src={STOCK_DIR},dst=/stock,readonly",
+                    "--mount", f"type=bind,src={ready['hold' if n == 1 else 'hold2']},dst=/hold.json,readonly",
+                    "--env", "HOME=/state/home", "--env", "WINEPREFIX=/state/prefix64", "--env", "WINEARCH=win64",
+                    "--env", f"LP_NUM_THREADS={args.cpus}", "--env", "WINEDLLOVERRIDES=winemenubuilder.exe=d;mscoree=d;mshtml=d",
+                    "--env", "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json", "--env", f"FIGHT_CAP={args.fight_cap}",
+                    "--env", f"RELOG={1 if args.relog else 0}"]
+            if two:  # its own display (X's abstract socket is per network namespace), the barrier, the other client
+                argv += ["--env", f"DISPLAY_NUM={98 + n}", "--env", f"PEER={characters[2 - n]}",
+                         "--env", f"AFTER_PEER={1 if n == 2 else 0}",
+                         "--mount", f"type=bind,src={out / 'barrier'},dst=/barrier"]
+            argv += ["--entrypoint", "/stock/session.sh", args.image]
+            result["client_argv" if n == 1 else f"client{n}_argv"] = argv
+            sessions[n] = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        deadline = time.monotonic() + SESSION_TIMEOUT
+        for n, session in sessions.items():
+            key = "client_exit" if n == 1 else f"client{n}_exit"
+            try:
+                output = session.communicate(timeout=max(1, deadline - time.monotonic()))[0]
+                result[key] = session.returncode
+                (out / ("client.stderr" if n == 1 else f"client{n}.stderr")).write_text(output)
+            except subprocess.TimeoutExpired:
+                session.kill()
+                session.communicate()
+                result[key] = "timeout"
     except H.EnvironmentFailure as error:
         result["error"] = str(error)
     finally:
         if docker:
-            try:
-                subprocess.run([*docker, "rm", "-f", client], capture_output=True, timeout=60)
-            except subprocess.TimeoutExpired:
-                result["client_cleanup"] = "docker rm timed out"  # the hold's daemon stop removes it
+            for n in clients:
+                try:
+                    subprocess.run([*docker, "rm", "-f", container[n]], capture_output=True, timeout=60)
+                except subprocess.TimeoutExpired:
+                    result["client_cleanup"] = "docker rm timed out"  # the hold's daemon stop removes it
         if run_dir:
             (run_dir / "output/hold-stop").touch()
         try:
@@ -294,42 +392,63 @@ def stock_run(args) -> int:
             rest = hold.communicate(timeout=120)[0]
         result["hold_exit"] = hold.returncode
         (out / "hold.stdout").write_text(rest or "")
-    client_summary = summary(out / "client" / "summary.txt")
+    client_summary = summary(evidence[1] / "summary.txt")
     result["client"] = client_summary
+    if two:
+        result["client2"] = summary(evidence[2] / "summary.txt")
     hold_result = H.read_guest_json(run_dir / "result.json") if run_dir else None
     result["hold_status"] = (hold_result or {}).get("status")
     transcript = run_dir / "output/evidence/transcript.jsonl" if run_dir else None
-    if transcript and transcript.is_file():
+    if transcript and transcript.is_file() and two:
+        rows = [json.loads(line) for line in transcript.read_text().splitlines()]
+        for character, mine in SC.split(rows, names, characters).items():  # one transcript per client
+            (out / f"transcript-{character}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in mine))
+        facts = SC.two_facts(transcript, names, characters)
+        result["facts"] = facts
+        if references:
+            result["differences"] = SC.compare_two(facts, [f for _, f in eligible])
+    elif transcript and transcript.is_file():
         facts = SC.facts(transcript, names, args.fight_cap)
         result["facts"] = facts
         if references:
             result["differences"] = SC.compare(facts, [f for _, f in eligible], rounds=rounds)
-    # The session must reach every step, the hold must pass, and the fight must end within the cap: on
-    # native the kill, on a server without the death set the rat's despawn.
-    played = (result.get("facts") or {}).get("rounds") or []
-    result["status"] = ("PASS" if client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
-                        and len(played) == rounds
-                        and all(r.get("kill_within_cap") for r in played)
-                        # the log-back-in round must start where the camp left the client, measured
-                        and (rounds == 1 or SC.relog_ok(result["facts"], 2)) else "FAIL")
+    if two:
+        # Both sessions reached every step, the hold passed, and each client was sent the other's live spawn.
+        seen = [c.get("peer_seen") for c in ((result.get("facts") or {}).get("clients") or {}).values()]
+        result["status"] = ("PASS" if client_summary.get("result") == "pass" and result["client2"].get("result") == "pass"
+                            and result["hold_status"] == "PASS" and seen == [True, True] else "FAIL")
+    else:
+        # The session must reach every step, the hold must pass, and the fight must end within the cap: on
+        # native the kill, on a server without the death set the rat's despawn.
+        played = (result.get("facts") or {}).get("rounds") or []
+        result["status"] = ("PASS" if client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
+                            and len(played) == rounds
+                            and all(r.get("kill_within_cap") for r in played)
+                            # the log-back-in round must start where the camp left the client, measured
+                            and (rounds == 1 or SC.relog_ok(result["facts"], 2)) else "FAIL")
     result["finished_utc"] = H.utc()
     H.write_json(out / "stock-result.json", result)
     (out / "report.md").write_text(report(result))
-    print(json.dumps({k: result.get(k) for k in ("status", "dir", "hold_run", "client")}
+    keys = ("status", "dir", "hold_run", "client") + (("client2",) if two else ())
+    print(json.dumps({k: result.get(k) for k in keys}
                      | {"differences": [d["check"] for d in result.get("differences", [])]}, indent=1))
     return H.EXIT_PASS if result["status"] == "PASS" else H.EXIT_FAIL
 
 
 def report(result: dict) -> str:
     facts = result.get("facts") or {}
+    line = lambda d: " ".join(f"{k}={v}" for k, v in (d or {}).items())
     lines = [f"# Stock-client run: {result['status']} ({result['server']})", "",
-             f"- Hold: `{result.get('hold_run')}` ({result.get('hold_status')}); client: "
-             f"`{' '.join(f'{k}={v}' for k, v in (result.get('client') or {}).items())}`",
+             f"- Hold: `{result.get('hold_run')}` ({result.get('hold_status')}); client: `{line(result.get('client'))}`"
+             + (f"; client 2: `{line(result.get('client2'))}`" if "client2" in result else ""),
              f"- Compared with {len(result['references'])} native reference runs." if result["references"] else
              "- No native references: nothing compared (README, Scripted stock client).", "", "## Facts", ""]
     for key, value in facts.items():
-        if key not in ("server_types", "rounds"):
+        if key not in ("server_types", "rounds", "clients"):
             lines.append(f"- {key}: `{json.dumps(value)}`")
+    for character, client in (facts.get("clients") or {}).items():  # a two-client run
+        lines += ["", f"### {character}", ""]
+        lines += [f"- {key}: `{json.dumps(value)}`" for key, value in client.items() if key != "server_types"]
     for i, facts_round in enumerate(facts.get("rounds") or [], 1):
         lines += ["", f"### Round {i}", ""]
         lines += [f"- {key}: `{json.dumps(value)}`" for key, value in facts_round.items()]

@@ -17,7 +17,8 @@ evidence. Client receipts are never evidence.
 The ``hold`` variant (central-9lwd) runs no headless journey. Native
 advertises ``fixture.HOLD_ADDRESS``, the host publishes the UDP login,
 world and zone ports there, and the guest seeds the character on the account
-in ``/inputs/hold.json``, then captures until the host creates
+in ``/inputs/hold.json`` (and a second account's character from ``/inputs/hold2.json``, when the host
+wrote one for a second stock client), then captures until the host creates
 ``/output/hold-stop``, while someone plays the stock RoF2 client by hand.
 """
 from __future__ import annotations
@@ -282,6 +283,20 @@ class NativeJourney(guest.Journey):
         seed.exit = seed.stop(F.CHILD_STOP_TIMEOUT)
         ev["seed_exit"] = seed.exit
         require(seed.exit["group_absent"], "seed client processes remain")
+        if self.variant == "hold" and guest.HOLD_FILE_2.is_file():
+            # The second stock client's account and character (central-enys), seeded the same way.
+            second = json.loads(guest.HOLD_FILE_2.read_text())
+            first = dict(self.profile["login"])
+            self.secrets += [second["account"], second["password"]]
+            self.profile["login"].update(username=second["account"], password=second["password"],
+                                         character_name=second["character"])
+            seed2 = self.start_client("client0-seed2", self.endpoints)
+            state = self.await_ready(self.zone, seed2)
+            ev["seed2"] = {"character": second["character"], "ready_position": state["self"]["server_position"]}
+            seed2.exit = seed2.stop(F.CHILD_STOP_TIMEOUT)
+            ev["seed2_exit"] = seed2.exit
+            require(seed2.exit["group_absent"], "second seed client processes remain")
+            self.profile["login"] = first
         del self.profile["login"]["character_create"]
 
     def m_entry(self, ev):
