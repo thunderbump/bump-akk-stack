@@ -1,9 +1,22 @@
-"""Compare scripted stock-client sessions with native using sealed-hold transcripts.
+"""The scripted stock-client session against native (central-35hv), from sealed-hold transcripts.
 
-The routine compares target, combat and logout events exactly where the references agree, and bounds
-fight, attack-off, camp and character-select timings. Zoning checks the path, transfer replies and
-positions. Two-client runs split the transcript and check that each client saw the other's live spawn.
-Each comparison reports packet types missing from or extra to the references per stream, excluding timers.
+``facts`` reads one transcript: the zone session that sent OP_Camp, its target, attack, kill, attack off,
+camp and logout, the return to world, and movement samples. ``compare`` checks a run's facts against one or
+more native reference runs under the rules agreed on 2026-12-02 (native runs 1-3):
+
+- exact: the order of the required events from the target to the logout, with the client's payloads
+  (``sequence``); the target is answered with OP_MobHealth; one OP_AutoAttack on; the death set and the logout set
+  (opcodes, in order); attack off after the kill; the camp-to-logout interval; the return to character select;
+  the client's login and world session_disconnects answered.
+- a death within the fight cap, not a hit count (native's hits are random).
+- movement and the corpse's lifetime are reported, not checked: movement depends on the client's frame
+  timing, and an empty corpse decays after 1 s while one with loot stays (zone/corpse.cpp:172-173).
+
+It also lists the server packet types every reference sent and the run did not, and the reverse, per stream,
+except timer-driven types (``TIMER_TYPES``). ``zoning_facts``/``compare_zoning`` do the same for the zoning run
+(central-5xob), ``two_facts``/``compare_two`` for two clients (central-enys), and ``two_zoning_facts``/
+``compare_two_zoning`` for two clients in two zones (central-iezo): each client's rows split out (``split``), its
+path and zone transfers, and the routine on the session it camped from.
 """
 import json
 import math
@@ -411,6 +424,8 @@ def compare_zoning(run: dict, references: list[dict]) -> list[dict]:
     return out + server_type_differences(run, references, ZONING_STREAMS)
 
 
+# ---- two clients (central-enys), and in two zones (central-iezo) ------------------------------------------------
+
 def adjacent_world_owner(login: list[dict], worlds: list[tuple[float, float, str]]) -> str | None:
     """Find the closest named world session just before or after a login session."""
     first, last = login[0]["t"], login[-1]["t"]
@@ -423,10 +438,19 @@ def adjacent_world_owner(login: list[dict], worlds: list[tuple[float, float, str
 
 
 def split(rows: list[dict], names: dict[str, str], characters: list[str]) -> dict[str, list[dict]]:
-    """Assign checked sessions by zone entry, world character name and login adjacency.
+    """Each client's rows, by session (stream, client port, restarted by a session request).
 
-    Unnamed login/world sessions fall back to the second client's launch after the first
-    zone entry. Each session is cut at its last client packet.
+    - A zone session (Qeynos2 or the Hills) belongs to the character its OP_ZoneEntry names.
+    - A world session belongs to the one character whose name (NUL-terminated) is in its bodies: native's
+      OP_SendCharInfo, OP_EnterWorld and OP_ZoneChange carry it. Zoning opens a world session per crossing.
+    - A login session belongs to the named world session it hands over to, or that hands over to it (the quit to
+      server select), within LOGIN_WORLD_GAP_S.
+    - Otherwise login and world sessions go by time: those that start before the first client's first zone
+      session are its own, the rest the second's (the second launches only after the first is in the zone).
+    Sessions without a checked CRC are the native seed clients' leftovers: in neither. Each session ends at its
+    client's last packet (Brian, 2026-12-03), plus DISCONNECT_REPLY_S for the server's answer to a final
+    session_disconnect: what the server sends later went to a client that had exited, such as native's
+    world-shutdown kick (OP_GMKick, OP_SimpleMessage) at the hold's stop.
     """
     sessions = []
     active = {}
@@ -468,7 +492,8 @@ def split(rows: list[dict], names: dict[str, str], characters: list[str]) -> dic
             continue
         name = adjacent_world_owner(rs, named_worlds) if stream == "login" else None
         owner[i] = name or (characters[0] if rs[0]["t"] < first_zone else characters[1])
-    ends = {i: max((r["t"] for r in sessions[i] if r["dir"] == "c2s"), default=float("-inf")) for i in owner}
+    ends = {i: max((r["t"] for r in sessions[i] if r["dir"] == "c2s"), default=float("-inf")) + DISCONNECT_REPLY_S
+            for i in owner}
     clients = {name: [] for name in characters}
     for r, i in row_sessions:
         if i in owner and r["t"] <= ends[i]:
