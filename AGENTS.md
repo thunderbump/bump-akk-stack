@@ -105,13 +105,21 @@ Never combine `--profile asan-ubsan-native-v1` with `--profiling` or profiler
 inputs. The combined source has a new exact helper identity; old admitted
 packages remain historical identities and do not qualify this checkout.
 
-# Headless Qeynos2 journey
+# Qeynos2 checks
 
-`scripts/qeynos2-journey run --server BIN --client BIN --maps DIR` runs the
-Rust server's Qeynos2 journey with headless EQOxide in a per-command rootless
-Docker daemon and writes `result.json` naming the first failed milestone. See
-`tools/qeynos2-journey/README.md`. Routine runs neither seal nor run the native
-comparison. Run artifacts stay under `~/.local/state/eqemu-rust-journey/`.
+The check for a Rust server change is the real stock client (central-3ohd):
+`scripts/qeynos2-journey build-server --repo REPO --commit SHA`, then
+`scripts/qeynos2-journey stock-run --server BIN --server-revision SHA`
+(`--relog` for changes that touch logging back in). It starts a sealed hold,
+plays a scripted stock RoF2 session against it and compares the transcript with
+native; see `tools/qeynos2-journey/README.md`. Two headless checks stay optional,
+only for changes that touch them: `run --variant routine` (saving across a
+server restart) and `compare` (the byte-level native comparison). The other
+headless variants (kill-respawn, ctl-wait, ctl, ctl-short, login-failure) are
+retired as checks. The headless client stays only for the native hold's
+character seed and those two optional checks.
+Never modify `/home/bump/Projects/eqclient/Everquest-RoF2`; the client copy,
+prefix and run artifacts stay under `~/.local/state/eqemu-rust-journey/`.
 
 Reviewed, pinned, non-candidate native EQEmu binaries may run in the
 journey's rootless container (Brian's option B, central-92xq):
