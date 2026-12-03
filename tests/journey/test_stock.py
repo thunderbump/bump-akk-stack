@@ -234,8 +234,8 @@ class Zoning(unittest.TestCase):
         self.assertEqual(facts["path"], ["zone", "qeytoqrg", "zone"])
         first, hills, last = facts["sessions"]
         self.assertEqual((first["client"], hills["client"], last["client"]), (13, 14, 13))
-        self.assertEqual(first["zone_change"], {"zone_id": 4, "instance_id": 0, "x": -625.0, "y": 1399.5,
-                                                "z": 3.125, "zone_reason": 7, "success": 0})
+        self.assertEqual(first["zone_change"], {"name": "", "zone_id": 4, "instance_id": 0, "x": -625.0, "y": 1399.5,
+                                                "z": 3.125, "zone_reason": 7, "success": 0, "unknown": [0, 0, 0]})
         self.assertEqual((first["zone_change_reply"]["success"], first["zone_change_reply_s"]), (1, 0.02))
         self.assertEqual((first["first_position"][0], first["last_position"][0]), (-625.0, -626.0))
         self.assertEqual((hills["target"], hills["target_answered"]), ("fixture_rat", True))
@@ -244,6 +244,16 @@ class Zoning(unittest.TestCase):
         self.assertEqual(SC.compare_zoning(facts, [facts]), [])
         report = stock.report({"status": "PASS", "server": "native", "references": [], "facts": facts})
         self.assertIn("### Session 2 (qeytoqrg)", report)
+
+    def test_the_whole_reply_is_compared_name_and_unknown_words_included(self):
+        native = self.facts(zoning_rows())
+        for change in (lambda b: b[:64].replace(bytes(8), b"Wrongone", 1) + b[64:], lambda b: b[:96] + b"\x01\0\0\0"):
+            rows = zoning_rows()
+            for row in rows:
+                if row["t"] == 2.02:
+                    row["body"] = change(bytes.fromhex(row["body"])).hex()
+            checks = {d["check"] for d in SC.compare_zoning(self.facts(rows), [native])}
+            self.assertEqual(checks, {"session1.zone_change_reply"})
 
     def test_comparison_reports_bad_replies_and_timing_and_checks_all_streams(self):
         rows = zoning_rows()

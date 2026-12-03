@@ -304,9 +304,11 @@ def zone_change(row: dict) -> dict | None:
     body = bytes.fromhex(row.get("body") or "")
     if len(body) != 100:
         return None
-    zone_id, instance_id, y, x, z, reason, success = struct.unpack_from("<HH8xfffIi", body, 64)
-    return {"zone_id": zone_id, "instance_id": instance_id, "x": x, "y": y, "z": z,
-            "zone_reason": reason, "success": success}
+    zone_id, instance_id, unknown068, unknown072, y, x, z, reason, success, unknown096 = struct.unpack_from(
+        "<HHIIfffIiI", body, 64)
+    return {"name": body[:64].split(b"\0")[0].decode("latin-1"), "zone_id": zone_id, "instance_id": instance_id,
+            "x": x, "y": y, "z": z, "zone_reason": reason, "success": success,
+            "unknown": [unknown068, unknown072, unknown096]}
 
 
 def zoning_session(zone: list[dict], stream: str, port: int, nm) -> dict:
