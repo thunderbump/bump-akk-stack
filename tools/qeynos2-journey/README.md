@@ -303,7 +303,9 @@ bundle and fixture, or against a Rust server build. The headless client only see
 to `inputs/hold.json` and deletes after the run. A sealed hold with `--second-account` (central-enys) also writes
 `inputs/hold2.json` for a second client: account `stockcap2`, character `Clientcd`, also deleted after the run.
 Native's guest seeds `Clientcd` with a second headless login (`client0-seed2`) before the capture starts; the ready
-line adds `hold2`. The Rust guest does not read it: a Rust hold admits only `stockcap` until central-obxs. Native gives clients the
+line adds `hold2`. The Rust guest adds that account as the second username/password pair of the server's
+credentials file (account 2, which plays the `Clientcd` the Rust fixture seeds; central-obxs). Rust servers
+before central-obxs refuse a two-account file. Native gives clients the
 address `fixture.HOLD_ADDRESS` (192.168.1.230, the one Brian approved) for
 world and zone, so the login server's local-address
 choice and the zone's IP-keyed auth both see one address.
@@ -539,9 +541,10 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clie
     reference agrees;
   - the server packet types per stream that every reference sent this client and the run did not, and the reverse,
     without the timer types.
-- On a server that admits one account (Rust main before central-obxs, `20261203T062343Z-rust-two`), the login
-  server refuses the second account ("username and/or password were not valid"): the second client fails at
-  `charselect`, the first at `peer_zone`, and the report lists both clients' peer and target checks and the second
+- A Rust server before central-obxs refuses the two-account credentials file, so the hold fails at its start.
+  Before the guest wrote the second account (`20261203T062343Z-rust-two`, Rust edee725), the login
+  server refused it ("username and/or password were not valid"): the second client failed at
+  `charselect`, the first at `peer_zone`, and the report listed both clients' peer and target checks and the second
   client's missing login, world and zone packet types.
 
 ## Transcripts
