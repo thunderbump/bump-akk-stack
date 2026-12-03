@@ -539,8 +539,10 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clie
     reference agrees;
   - the server packet types per stream that every reference sent this client and the run did not, and the reverse,
     without the timer types.
-- On a server that admits one account the second client fails at its login (`client2` `step=charselect`), the
-  first at `peer_zone`, and the report lists the second client's checks.
+- On a server that admits one account (Rust main before central-obxs, `20261203T062343Z-rust-two`), the login
+  server refuses the second account ("username and/or password were not valid"): the second client fails at
+  `charselect`, the first at `peer_zone`, and the report lists both clients' peer and target checks and the second
+  client's missing login, world and zone packet types.
 
 ## Transcripts
 
