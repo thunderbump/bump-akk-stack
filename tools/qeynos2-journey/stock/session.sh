@@ -20,8 +20,6 @@
 # result=fail step=client_exited exit_status=N at=NAME), screenshots, chatlog.txt, dbg.txt.
 # Exit 0 = every step reached, 1 = a step failed, 3 = the network check refused (nothing started).
 # Never starts LaunchPad.exe: eqgame.exe is run directly.
-# User-space software rendering. The run uses prepared copies, leaves /home/bump/Projects/eqclient/Everquest-RoF2
-# and the client binary untouched, and keeps game files and Microsoft DLLs out of git.
 E=/out; G=/state/game; D=${DISPLAY_NUM:-99}; export DISPLAY=:$D
 X=/tmp/eqgame-exit  # eqgame.exe's exit status, written when it exits
 CAP=${FIGHT_CAP:-90}; RAT_X=${RAT_X:-602}; RAT_Y=${RAT_Y:-500}; RUN_S=${RUN_S:-1.2}; WALK_S=${WALK_S:-1.5}
