@@ -35,7 +35,7 @@ import compare  # noqa: E402
 import fixture as F  # noqa: E402
 
 REPO = HERE.parent.parent
-HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "wire.py", "launcher.py", "ctl.py",
+HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "wire.py", "launcher.py",
                  "transcript.py", "native.py")
 DEFAULT_STATE_ROOT = Path.home() / ".local/state/eqemu-rust-journey"
 DEFAULT_IMAGE = "sha256:630e294d6568c1b5f253f2967c5704b52ee3d0e5f73db0ba2ab01de77e71e873"
@@ -383,26 +383,6 @@ def stage_inputs(args, run_dir: Path) -> dict:
         if role == "client":
             record["validation_pin"] = F.VALIDATION_CLIENTS.get(record["sha256"])
         identity[role] = record
-    if getattr(args, "ctl", None):
-        # The CLI starts its sibling eqoxide-headless: stage both together.
-        ctl = Path(args.ctl).expanduser().resolve()
-        if not ctl.is_file():
-            raise UsageError(f"--ctl {args.ctl} is not a file")
-        (inputs / "ctl").mkdir(mode=0o700)
-        # The sibling is copied from the verified staged client, so the CLI starts the recorded binary.
-        for source, name in ((ctl, "eqoxide-headless-ctl"), (inputs / "client", "eqoxide-headless")):
-            store_input(source, inputs / "ctl" / name, store)
-        identity["ctl"] = file_identity(ctl)
-        if sha256(inputs / "ctl" / "eqoxide-headless-ctl") != identity["ctl"]["sha256"]:
-            raise UsageError("--ctl changed while copying")
-        if sha256(inputs / "ctl" / "eqoxide-headless") != identity["client"]["sha256"]:
-            raise UsageError("the staged client changed while copying it beside the CLI")
-        pinned = (identity["client"].get("validation_pin") or {}).get("ctl_sha256")
-        identity["ctl"]["matches_client_pin"] = None if pinned is None else pinned == identity["ctl"]["sha256"]
-        if identity["ctl"]["matches_client_pin"] is False:
-            raise UsageError("--ctl is not the eqoxide-headless-ctl pinned with this client")
-    elif getattr(args, "variant", "routine") in F.CTL_VARIANTS:
-        raise UsageError(f"the {args.variant} variant needs --ctl (eqoxide-headless-ctl)")
     maps = Path(args.maps).expanduser().resolve()
     if not maps.is_dir():
         raise UsageError(f"--maps {args.maps} is not a directory")
@@ -598,8 +578,7 @@ def command_run(args) -> int:
         try:
             if bool(args.native) == bool(args.server):
                 raise UsageError("pass exactly one of --server (Rust) and --native (a prepare-native bundle)")
-            if args.native and (args.variant not in F.NATIVE_VARIANTS or args.evidence != "observer"
-                                or args.ctl):
+            if args.native and (args.variant not in F.NATIVE_VARIANTS or args.evidence != "observer"):
                 raise UsageError(f"--native runs {sorted(F.NATIVE_VARIANTS)} with observer evidence only")
             if args.native_rule and not args.native:
                 raise UsageError("--native-rule needs --native")
@@ -610,8 +589,8 @@ def command_run(args) -> int:
             hold = args.variant == "hold"
             if hold != bool(args.stock_client):
                 raise UsageError("the hold variant needs --stock-client; the others do not take it")
-            if hold and (args.ctl or args.evidence != "observer"):
-                raise UsageError("the hold variant uses observer evidence and does not take --ctl")
+            if hold and args.evidence != "observer":
+                raise UsageError("the hold variant uses observer evidence")
             if args.sealed and not hold:
                 raise UsageError("--sealed is a hold option: it needs --variant hold")
             if hold and args.server and not re.fullmatch(r"[0-9a-f]{40}", args.server_revision or ""):
@@ -684,10 +663,6 @@ def command_run(args) -> int:
                                      "--variant", args.variant, "--evidence", args.evidence,
                                      "--launcher-contract", result["launcher_contract"],
                                      "--attack-confirmation", result["attack_confirmation"]]
-                                    + (["--ctl", "/inputs/ctl/eqoxide-headless-ctl"] if getattr(args, "ctl", None) else [])
-                                    + (["--no-wait-route"] if (result["identity"]["client"].get("validation_pin")
-                                                               or {"wait_route": True}).get("wait_route") is not True
-                                       else [])
                                     + (["--hold-address", "127.0.0.1"] if args.sealed else []))
                         if hold:
                             ready = {"hold": str(run_dir / "inputs/hold.json"),
@@ -1066,7 +1041,6 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto",
                      help="in kill-respawn, require the re-arm's receipt to be confirmed by an attributed swing "
                           "(bump-eqoxide a297c1a+): a client check, on request only; it reads the client's packet trace")
-    run.add_argument("--ctl", help="eqoxide-headless-ctl for the ctl variants (staged beside the client)")
     run.add_argument("--variant", choices=sorted(set(F.VARIANTS) | set(F.NATIVE_VARIANTS)), default="routine",
                      help="routine (default, ~40 s) or kill-respawn (fast-respawn mode, ~60 s); hold waits "
                           "for a hand-played stock client")

@@ -28,7 +28,6 @@ from pathlib import Path
 import checks
 import fixture as F
 import launcher as L
-import ctl as C
 import observer as obs
 import transcript as T
 import wire as W
@@ -211,7 +210,7 @@ class LeaseKeeper(threading.Thread):
         require(not self.is_alive(), "lease keeper did not stop")
 
 
-class Journey(C.CtlMilestones):
+class Journey:
     def __init__(self, args):
         self.out = Path(args.output)
         self.logs = self.out / "logs"
@@ -244,9 +243,6 @@ class Journey(C.CtlMilestones):
         self.evidence_mode = getattr(args, "evidence", "observer")
         self.launcher_contract = getattr(args, "launcher_contract", "auto")
         self.attack_confirmation = getattr(args, "attack_confirmation", "auto")
-        self.ctl_bin = getattr(args, "ctl", None)
-        self.wait_route = not getattr(args, "no_wait_route", False)
-        self.ctl_wrong_passwords = []
         self.secrets: list[str] = []
         self.api = None
         self.facts = {}
@@ -374,8 +370,6 @@ class Journey(C.CtlMilestones):
             self.result["finished_utc"] = utc()
             # Run-level checks outside any milestone; the host fails its `guest_verdict` row on them.
             verdict = []
-            if self.result.get("ctl_leak"):
-                verdict.append("credential leak in the final scan after cleanup")
             transcript = self.result.get("transcript") or {}
             if self.result.get("transcript_error") or transcript.get("error"):
                 verdict.append(f"transcript incomplete: {self.result.get('transcript_error') or transcript['error']}")
@@ -410,12 +404,6 @@ class Journey(C.CtlMilestones):
                                                                 if undecoded and self.undecoded_fails else None)}
 
     def cleanup(self):
-        self.ctl_reaped = True
-        try:
-            self.ctl_reaped = self.stop_all_ctl()  # sessions the CLI supervises are not this guest's children
-        except Exception as error:
-            self.result["ctl_stop_error"] = repr(error)
-            self.ctl_reaped = False
         keeper = getattr(self, "lease_keeper", None)
         if keeper:
             try:
@@ -445,7 +433,7 @@ class Journey(C.CtlMilestones):
                 self.result["transcript_error"] = repr(error)
         self.result["guest_processes_reaped"] = all(
             c.exit and c.exit["group_absent"] for c in self.children
-        ) and getattr(self, "ctl_reaped", True)
+        )
         redactions = {}
         for path in sorted(self.logs.glob("*.log")) if self.logs.is_dir() else []:
             raw = path.read_bytes()
@@ -581,7 +569,7 @@ class Journey(C.CtlMilestones):
     def m_server_start(self, ev):
         user, password = self.hold_login(
             "jrny" + secrets.token_hex(8),
-            C.short_password() if self.variant == "ctl-short" else secrets.token_hex(24))
+            secrets.token_hex(24))
         token = secrets.token_hex(32)
         self.secrets = [user, password, token]
         private = Path("/tmp/journey")
@@ -1596,9 +1584,6 @@ def main(argv=None) -> int:
     parser.add_argument("--evidence", choices=("observer", "client-api"), default="observer")
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
     parser.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto")
-    parser.add_argument("--ctl", help="eqoxide-headless-ctl, beside a copy of the client named eqoxide-headless")
-    parser.add_argument("--no-wait-route", action="store_true",
-                        help="a pinned client before POST /v2/player/wait: `ctl wait` exits 8 (wait_not_available)")
     args = parser.parse_args(argv)
     os.umask(0o077)
 
