@@ -195,11 +195,7 @@ move with client fea4596 stopped past the fixture's accepted strip at
 X −934.1 (the strip is X −934 to −924).
 
 The client is frozen at eb68b87 as a test instrument (central-yzof.4), so no
-pin move is planned. If one is ever approved, run the routine journey
-with `--census` for both the previous and the new routine client, and compare
-the `transport-census.json` files. Do not take a "no wire change" claim on
-trust. The census compares ACK, keepalive and session datagrams by count only;
-it records opcode, first payload byte and length for every client packet.
+pin move is planned.
 
 Server move to f44aee1 (2026-11-29), client fb883ca, Stack a9dcfe6. The
 existing journeys were run twice each on f44aee1 and compared with four
@@ -230,34 +226,14 @@ routine), `…170934Z-b3d806`, `…171249Z-980772` (observer kill-respawn),
 `…165921Z-7dedff`, `…171744Z-fb5855`, `…165959Z-217105` and
 `…170058Z-eecd32`.
 
-Census record at the eb68b87 pin (2026-11-29), against Rust 98fc209
-(`box-corrected`), with `run --census` from Stack c2d8454. The candidate was
-run with `--launcher-contract required --attack-confirmation required`
-before its pin. The differences found, all listed:
-
-* **Client reliable packets: identical to 4e01bd7** in both journeys
-  (sequence, opcode, first byte, length: 20 routine, 24 kill-respawn).
-* **Unreliable: one update fewer in each journey** (routine 26 vs 27,
-  kill-respawn 42 vs 43; server ACKs and packets one fewer to match).
-  eb68b87 sent `[rest]` alone and 4e01bd7 `[moving, rest]`. In routine the
-  server logged `moved` and `stopped` at −931.25 (sequence 0), against
-  −931.875 (sequence 1). In kill-respawn both logged −931.875, stopping on
-  sequence 0 against 1. This is the move's known timer-driven variation in
-  when the moving update is sent. The stop-probe runs below sent both forms.
-* No server retransmissions in any of the four runs.
-* **Stop flush, re-measured** because state and events became shared
-  handles on the host's publish path: in six client-api routine runs
-  (`20261129T215124Z-fc7d32`, `…215203Z-7f0235`, `…215243Z-629bbd`,
-  `…215322Z-8e7ab6`, `…215401Z-866ccb`, `…215440Z-808e84`) the rest went
-  out 19–48 ms after the 200 ms move lease ended (accepted + 200 ms, client
-  clock), 6/6 within 280 ms. The earlier figure was 12–42 ms. Four runs sent
-  `[rest]` and two `[moving, rest]`. The server's stop preceded the stop
-  command in all six.
-
-| Run | eb68b87 | 4e01bd7 |
-| --- | --- | --- |
-| Census, routine | `20261129T214805Z-793810` | `…214845Z-d353fb` |
-| Census, kill-respawn | `…214923Z-eedc0f` | `…215024Z-8809b2` |
+At the eb68b87 pin, the stop flush was re-measured after state and events
+became shared handles on the host's publish path. In six client-api routine runs
+(`20261129T215124Z-fc7d32`, `…215203Z-7f0235`, `…215243Z-629bbd`,
+`…215322Z-8e7ab6`, `…215401Z-866ccb`, `…215440Z-808e84`), the rest went
+out 19–48 ms after the 200 ms move lease ended (accepted + 200 ms, client
+clock), 6/6 within 280 ms. The earlier figure was 12–42 ms. Four runs sent
+`[rest]` and two `[moving, rest]`. The server's stop preceded the stop
+command in all six.
 
 Qualification on merged c2d8454:
 
@@ -271,58 +247,19 @@ Qualification on merged c2d8454:
 | Motion, observer | `…214441Z-875174` |
 | Motion, client-api | `…214624Z-d7b134` |
 
-Census record at the 4e01bd7 pin (2026-11-29), against Rust 98fc209, with
-`run --census` from Stack 0d705ee:
-
-* **Kill-and-respawn:** identical to fb883ca in every client packet field,
-  datagram count and server line (24 reliable, 42 unreliable).
-* **Routine:** reliable packets identical (20). Unreliable 26 against 27, and
-  server packets 12 against 13: one stop sample fewer. The move's send
-  reasons were `[rest]` alone against `[moving, rest]`, the known variation.
-* No server retransmissions. All five journeys and the corrected motion
-  variant (both modes) passed on 0d705ee.
-
-Runs:
-
-| Run | 4e01bd7 | fb883ca |
-| --- | --- | --- |
-| Census, routine | `20261129T191454Z-c54261` | `…191532Z-87dbdc` |
-| Census, kill-respawn | `…191611Z-842fe1` | `…191711Z-14ba47` |
-
-Qualification runs (4e01bd7): `…190812Z-4ec048`, `…190851Z-a4eee2`,
+Qualification runs for 4e01bd7 on Stack 0d705ee: `…190812Z-4ec048`, `…190851Z-a4eee2`,
 `…190951Z-3db76c`, `…191029Z-6e77cf`, `…191127Z-ffe3f9`, and motion
 `…191130Z-eaabbd`, `…191313Z-61e683`.
 
-Census record at the fb883ca pin (2026-11-29), against Rust b395aee, with
-`run --census` from Stack d09feeb. The candidate was run with
-`--launcher-contract required --attack-confirmation required` before its
-pin. The differences found, all listed:
-
-* **Kill-and-respawn: identical to ca15a39** in every client packet field,
-  datagram count and server line (24 reliable, 42 unreliable).
-* **Routine:** client packet metadata and every datagram count are
-  identical (20 reliable, 27 unreliable), and both clients sent
-  `[moving, rest]`. The server's samples differ. fb883ca's moving update
-  already carried X −931.875, so the server logged `moved` (sequence 0) and
-  `stopped` (sequence 1) at −931.875. ca15a39's carried −931.25, so the
-  server logged `moved` at −931.25, then `moved` and `stopped` at −931.875
-  (sequence 1). The same reasons with a different first-sample position is
-  the move's timer-driven variation in when the moving update is sent.
-* No server retransmissions. `transactions_blocked_until_relog` false and
-  `transactions_blocked_by` null at both session ends in all four runs.
-* **Stop flush, re-measured** after the unreviewed round-3 commit: in six
-  client-api routine runs (`20261129T162956Z-5ede63`, `…163034Z-382a7d`,
-  `…163112Z-030319`, `…163150Z-8ca073`, `…163228Z-62442c`,
-  `…163307Z-db6330`), the rest went out 12–42 ms after the 200 ms move lease
-  ended (accepted + 200 ms, client clock), 6/6 within 280 ms. Three runs
-  sent `[moving, rest]` and three `[rest]` alone. The server's stop preceded
-  the stop command in all six. The journeys never left the ground, and no
-  airborne behaviour appeared in them.
-
-| Run | fb883ca | ca15a39 |
-| --- | --- | --- |
-| Census, routine | `20261129T162640Z-1f7697` | `…162718Z-77b8ff` |
-| Census, kill-respawn | `…162756Z-c0c60a` | `…162856Z-ce0db0` |
+At the fb883ca pin, the stop flush was re-measured after the unreviewed
+round-3 commit. In six client-api routine runs
+(`20261129T162956Z-5ede63`, `…163034Z-382a7d`,
+`…163112Z-030319`, `…163150Z-8ca073`, `…163228Z-62442c`,
+`…163307Z-db6330`), the rest went out 12–42 ms after the 200 ms move lease
+ended (accepted + 200 ms, client clock), 6/6 within 280 ms. Three runs
+sent `[moving, rest]` and three `[rest]` alone. The server's stop preceded
+the stop command in all six. The journeys never left the ground, and no
+airborne behaviour appeared in them.
 
 Qualification on merged d09feeb:
 
@@ -333,42 +270,6 @@ Qualification on merged d09feeb:
 | Client-api, routine | `…162501Z-93f8e9` |
 | Client-api, kill-respawn | `…162538Z-1dd0fe` |
 | Login-failure | `…162637Z-db41cf` |
-
-Census record at the ca15a39 pin (2026-11-29), against Rust b395aee, with
-`run --census` from Stack ba3f8c3. The candidate was run with
-`--launcher-contract required --attack-confirmation required` before its
-pin. The differences found, all listed:
-
-* **Reliable packets identical** to a297c1a in both journeys (20 and 24).
-* **Routine:** the census's client packet metadata (order, opcode, first
-  payload byte and length) is identical, 26 unreliable in both, and every
-  datagram count matches. Both
-  clients sent the move's update as `[rest]` alone. The server's stop
-  position still differs: X −931.875 for ca15a39 against −931.25 for
-  a297c1a (both one sample, sequence 0). With identical send reasons, the
-  move-to-rest reasons alone do not explain this one.
-* **Kill-and-respawn:** 42 unreliable against 43. The server sent 25
-  `packet` datagrams against 26 (8 fragments in each), and the client sent
-  33 ACKs against 34. The
-  reasons were `[rest]` alone against `[moving, rest]`, the known one-sample
-  variation.
-* There are no server retransmissions.
-* **Admission:** every command in every run was admitted (202) by both
-  clients. That covers the move, stop, targets, attacks, renewals, the
-  dead-ID probe and the camp. No command's admission changed. The journey
-  never relied on a 409: the lease keeper's lock only serializes commands.
-* The census runs predate the session-end transaction check, so they do
-  not record it. The branch runs below, all with ca15a39, do. In each,
-  `transactions_blocked_until_relog` was false and `transactions_blocked_by`
-  present and null at both session ends. a297c1a, which has no
-  `transactions_blocked_by`, was not run with the check.
-
-Runs:
-
-| Run | ca15a39 | a297c1a |
-| --- | --- | --- |
-| Census, routine | `20261129T045056Z-cdd147` | `…045134Z-087faa` |
-| Census, kill-respawn | `…045213Z-78ce14` | `…045312Z-b5c46f` |
 
 With the session-end check, on Stack de8eca7 (client pinned, so both
 contracts are required), all five journeys passed:
@@ -382,7 +283,8 @@ contracts are required), all five journeys passed:
 | Login-failure | `…050509Z-74f295` |
 
 The four gameplay runs record the flag false and `transactions_blocked_by`
-null before camp, during camp and before the relog's logout.
+null before camp, during camp and before the relog's logout. a297c1a has no
+`transactions_blocked_by` and was not run with the check.
 
 Qualification on merged ba3f8c3:
 
@@ -394,27 +296,6 @@ Qualification on merged ba3f8c3:
 | Client-api, kill-respawn | `…044948Z-db4a47` |
 | Login-failure | `…045048Z-436935` |
 
-Census record at the a297c1a pin (2026-11-29), against Rust b395aee, with
-`run --census` from Stack def99c0. The candidate was run with
-`--launcher-contract required` before its pin. The differences found, all
-listed:
-
-* **Kill-and-respawn: identical to ab56712** in every client packet field and
-  every datagram count. That covers 24 reliable and 43 unreliable packets,
-  and the server's first-seen trace lines.
-* **Routine: reliable packets identical** (20). The unreliable count differs by
-  one sample at the stop. a297c1a sent 27 `OP_ClientUpdate`, where ab56712
-  sent 26. The server sent 13 reliable packets against 12, and logged two
-  samples (`moved` sequence 0, `stopped` sequence 1, stop X −931.875)
-  against one (sequence 0 for both, X −931.25). The client sent 21 ACKs
-  against 20. The move's send `reason` was `[moving, rest]` for a297c1a and
-  `[rest]` alone for ab56712. a297c1a itself gave `[rest]` alone in
-  client-api routine run `20261129T012841Z-d024fd`. There are no server
-  retransmissions.
-* **Camp with attack on** is unchanged: `OP_Camp`, the sitting
-  `OP_SpawnAppearance`, then one `OP_AutoAttack 0`. The client documents
-  this order, and it is still not the off-before-camp order coordination
-  asked for.
 * **Attack receipt (new, kill-and-respawn, Stack 3e87f3e, runs
   `20261129T013722Z-8eaf26` observer and `…013822Z-ad6d8c` client-api).** The
   re-arm's receipt ended `confirmed`, with `ack_to_swing_ms` 3646 (observer)
@@ -450,90 +331,16 @@ listed:
   saw the ACK 1.5 ms after the send, and the swing 3652.0 ms after the ACK
   against the claim of 3646. The claim was understated by 6 ms.
 
-Census runs: `20261129T013043Z-9e756b` (a297c1a routine),
-`…013121Z-bb4f8d` (ab56712 routine), `…013200Z-2f46d9` (a297c1a
-kill-respawn) and `…013259Z-7b8464` (ab56712 kill-respawn).
+At the ab56712 pin on Stack b651d0f, the login-failure variant passed with
+exit 4 (`20261128T231102Z-0dd006`).
 
-Census record at the ab56712 pin (2026-11-28), against Rust b395aee, with
-`run --census` from Stack b651d0f. The candidate was run with
-`--launcher-contract required` before its pin:
-
-* **Identical in every client packet field and every datagram count** to
-  1097f46, in both journeys. Reliable packets match in order, opcode, first
-  payload byte and length (20 and 24). Unreliable packets match in order,
-  opcode, first byte and length (27 and 42). There are no server
-  retransmissions. The login-failure variant passed with exit 4
-  (`20261128T231102Z-0dd006`).
-* **Finding, unchanged from 1097f46:** at camp with attack on, the one
-  `OP_AutoAttack 0` comes after `OP_Camp` (`0x28ec`) and
-  `OP_SpawnAppearance` (`0x0971`), not before. There is exactly one off.
-* After each session's `OP_Logout` (`0x4ac6`) the client sends nothing: no
-  reliable or unreliable datagram, and nothing between session 1's logout
-  and session 2's zone entry.
-* Lease-renewal receipts settled to `applied_local` in 1–20 ms. A target for
-  the dead ID settled to `refused` with reason `entity_not_received`.
-* Census runs: `20261128T231104Z-537364` (ab56712 routine),
-  `…231142Z-f0c550` (1097f46 routine), `…231220Z-bc7ef1` (ab56712
-  kill-respawn) and `…231319Z-fb6d90` (1097f46 kill-respawn).
-
-Census record at the 1097f46 pin (2026-11-28), against Rust b395aee, with
-`run --census` from this harness (Stack ece5691). The comparison covers the
-normal journeys only, not loss paths such as link silence:
-
-* **Identical in every client packet field and every datagram count.**
-  Reliable packets are identical in order, opcode, first payload byte and
-  length (20 routine, 24 kill-and-respawn). Unreliable packets are identical
-  in order, opcode, first payload byte and length (26 and 43 46-byte
-  `OP_ClientUpdate`). For `OP_ClientUpdate` the first byte is the low byte
-  of the client's own update sequence, which ran 0, 1, 2, … in both. Every
-  datagram count matched, and there were no server retransmissions. Capture
-  timestamps and zone ports differ per run, as always.
-* **Kill-and-respawn: the stop position differed.** The server's `moved` and
-  `stopped` lines were at X −931.25 (1097f46) against −931.875 (74394d3),
-  with no count change. This is the move-to-rest variation described below.
-  The routine pair's server lines matched.
-* `OP_AutoAttack` in kill-and-respawn, which now camps with attack on: on,
-  off (routine hit), on (re-arm), and off at the camp, tagged
-  `journey-camp-1`, in both clients.
-* Runs: `20261128T223927Z-55b434` (1097f46 routine), `…224006Z-7594d4`
-  (74394d3 routine), `…224044Z-2c7f09` (1097f46 kill-respawn) and
-  `…224145Z-22a205` (74394d3 kill-respawn).
-* An earlier pair on the previous harness (Stack 1f7e7e2: `…222001Z-502a74`,
-  `…222040Z-cce9a5`, `…222118Z-5cb1d7` and `…222216Z-738c4f`) had identical
-  reliable sequences. Its routine runs differed by one sample at the stop:
-  27 vs 26 updates, 13 vs 12 server packets, 21 vs 20 client ACKs, and stop
-  X −931.875 vs −931.25. That is the move-to-rest variation described
-  below.
-
-Census record at the 74394d3 pin, against 64492b6. The only reliable
-difference: 64492b6 sent an `OP_AutoAttack` (first byte 1, 4 bytes) on
-every attack-lease renewal, nine per kill run, and 74394d3 sends none. That
-leaves exactly one on per off-to-on transition. The routine journey showed a
-one-sample stop difference (26 vs 27 updates, 12 vs 13 server packets, 20 vs
-21 client ACKs). Server-to-client ACKs were 24 vs 33 in kill-and-respawn.
-Runs: `20261128T213720Z-df7e89`, `…213759Z-f32fe1`, `…213837Z-28f39b` and
-`…213937Z-5ed491`.
-
-The routine one-sample difference matches the move-to-rest variation the
-client's own send `reason` (bump-eqoxide PR 8) shows with 74394d3. Across 18
-74394d3 runs the move command produced `[moving, rest]` 9 times (two or
-three server samples) and `[rest]` alone 9 times (one sample logged `moved`
-and `stopped`). Examples: `20261128T214219Z-796b96` and `…214257Z-1078ac`
+The client's own send `reason` (bump-eqoxide PR 8) shows the move-to-rest
+variation with 74394d3. Across 18 runs the move command produced
+`[moving, rest]` 9 times (two or three server samples) and `[rest]` alone 9
+times (one sample logged `moved` and `stopped`). Examples: `20261128T214219Z-796b96` and `…214257Z-1078ac`
 (`[rest]`), and `…214335Z-376516` and `…220230Z-74f412`
 (`[moving, rest]`). Camp with attack on is asserted by the kill-and-respawn
 variant from this pin on.
-
-Earlier pin censuses:
-
-* 64492b6 removed the attack-offs that 9623e8a sent after each zone entry
-  (three) and at camp with attack off. Runs: `20261128T044933Z-2225fa`,
-  `…045011Z-4debb1`, `…045050Z-21c252` and `…045151Z-a5885a`.
-* 9623e8a had added a third zone-entry attack-off to fea4596's two. That
-  census used the pre-check-in probe at
-  `~/.local/state/eqemu-rust-journey/probes/transport-census-v3/`, runs
-  `20261128T023827Z-122427` (fea4596 routine), `…023906Z-c4dfaf` (9623e8a
-  routine), `…023944Z-1c44cc` (fea4596 kill-respawn) and `…024045Z-a72a25`
-  (9623e8a kill-respawn).
 
 One-time preparation loads the runtime image into the harness data root:
 
@@ -1096,8 +903,7 @@ change that touches wire or transport, and at any client pin move.
   client session change under one cursor. The client says a retransmit never
   adds a row, and the journey still deduplicates by reliable sequence. Damage
   and health replies are counted again just before camp in both modes, so a
-  late duplicate fails. `--census` opens a raw socket and is refused with
-  `--evidence client-api`.
+  late duplicate fails.
 * The milestones and every assertion are the same in both modes, except in
   `attack_receipt`, and except that client-api mode does not convert an NPC
   spawn on `0x5089`: from bump-eqemu-rust PR 24 (the routine pin a869a55) a

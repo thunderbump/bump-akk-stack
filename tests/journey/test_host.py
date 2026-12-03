@@ -286,7 +286,7 @@ class RunVerdict(unittest.TestCase):
 
     def test_a_rust_hold_needs_its_revision_and_plain_observer_evidence(self):
         stock = str(self.root / "stock")
-        for extra in ([], ["--server-revision", "main"], ["--server-revision", "a" * 40, "--census"],
+        for extra in ([], ["--server-revision", "main"],
                       ["--server-revision", "a" * 40, "--evidence", "client-api"]):
             with contextlib.redirect_stderr(io.StringIO()):
                 code = quiet(host.main, self.argv + ["--variant", "hold", "--stock-client", stock] + extra)
@@ -351,18 +351,6 @@ class RunVerdict(unittest.TestCase):
     def test_unreaped_guest_processes_fail_cleanup(self):
         code, result = self.run_with(guest=guest_result(reaped=False))
         self.assertEqual(code, host.EXIT_CLEANUP)
-
-    def test_census_selects_its_entry_point(self):
-        self.run_with(guest=guest_result())
-        self.assertIn("/journey/guest.py", FakeContainer.last_argv)
-        for p in (self.root / "runs").glob("*/result.json"):
-            p.unlink()
-        self.argv.append("--census")
-        code, result = self.run_with(guest=guest_result())
-        self.assertEqual(code, 0)
-        self.assertTrue(result["census"])
-        self.assertIn("/journey/census.py", FakeContainer.last_argv)
-        self.assertNotIn("/journey/guest.py", FakeContainer.last_argv)
 
     def test_unpinned_client_runs_launcher_contract_auto(self):
         code, result = self.run_with(guest=guest_result())
@@ -519,10 +507,6 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual(result["attack_confirmation"], "required")
         i = FakeContainer.last_argv.index("--attack-confirmation")
         self.assertEqual(FakeContainer.last_argv[i + 1], "required")
-
-    def test_census_refused_in_client_api_mode(self):
-        code = quiet(host.main, self.argv + ["--census", "--evidence", "client-api"])
-        self.assertEqual(code, host.EXIT_USAGE)
 
     def test_symlinked_result_refused(self):
         target = self.root / "elsewhere.json"
