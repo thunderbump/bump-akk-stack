@@ -227,13 +227,13 @@ HOLD_FIXTURE = {
     "respawn_seconds": 10,  # both rats, both servers: the log-back-in round fights the respawned rat (central-expg)
 }
 
-# The pinned dump's spawn2 position and the zoning SQL's pathing and flee settings.
+# The pinned dump's spawn2 position and the zoning SQL's rat settings.
 ZONING_FIXTURE = {
     "start": {"zone_id": ZONE_ID, "xyz": list(ZONING_START_XYZ), "heading": ZONING_START_HEADING},
     "hills": {"zone_id": HILLS_ZONE_ID, "zone": HILLS_ZONE_NAME, "port": HILLS_PORT,
               "rat": {"name": "a_large_field_rat000", "native_spawn": HILLS_RAT_SPAWN_ID,
                       "npc_type": HILLS_RAT_NPC_TYPE, "spawn_xyz": [-624.88, -128.88, -3.4],
-                      "pathgrid": 0, "flees": False}},
+                      "pathgrid": 0, "flees": False, "damage": [1, 1]}},
 }
 
 
