@@ -170,15 +170,19 @@ T walk_down; xdotool keydown Up; sleep $WALK_S; xdotool keyup Up; T walk_up; sle
 T run_toggle; xdotool key --delay 80 ctrl+r; sleep 1.5
 xdotool mousemove 700 250; sleep 0.3; shot 07-before-click
 
-if [ "${ZONING:-0}" = 1 ]; then
-  T target_hills; xdotool key --delay 80 F8
-else
-  T click_rat; click $RAT_X $RAT_Y
-fi
-sleep 1.5; xdotool mousemove 700 250; sleep 0.3; shot 08-targeted
-# The target window draws a red health bar here when something is targeted.
-RED=$(convert $E/08-targeted.png -crop 150x4+412+510 -format "%[fx:mean.r-mean.b]" info:)
-S "target_bar_redness=$RED"
+# The target window draws a red health bar here when something is targeted. A click can go unregistered when two
+# clients share the CPU (central-iezo: Clientcd at 10-12 fps missed its only click), so it is tried up to 3 times.
+for try in 1 2 3; do
+  if [ "${ZONING:-0}" = 1 ]; then
+    T target_hills_$try; xdotool key --delay 80 F8
+  else
+    T click_rat_$try; click $RAT_X $RAT_Y
+  fi
+  sleep 1.5; xdotool mousemove 700 250; sleep 0.3; shot 08-targeted
+  RED=$(convert $E/08-targeted.png -crop 150x4+412+510 -format "%[fx:mean.r-mean.b]" info:)
+  [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] && break
+done
+S "target_bar_redness=$RED target_tries=$try"
 [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] || fail target
 
 # fight ROUND: /attack on, then approach while the client says the target is too far (capped), until the kill.
