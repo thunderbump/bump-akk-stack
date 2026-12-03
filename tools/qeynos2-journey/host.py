@@ -1111,7 +1111,7 @@ def parser() -> argparse.ArgumentParser:
     sprep.add_argument("--rebuild-prefix", action="store_true", help="rebuild the Wine prefix too")
     sprep.add_argument("--no-large-address-aware", action="store_true",
                        help="leave the copy's eqgame.exe as Brian's; by default the copy (never the source) gets the "
-                            "large-address-aware flag, without which the third character select can freeze (central-igif)")
+                            "large-address-aware flag, without which the client can crash at its third character select (central-igif)")
     sprep.set_defaults(func=stock.command_stock_prepare)
     srun = sub.add_parser("stock-run", help="a sealed hold plus the scripted stock client, compared with native")
     srun.add_argument("--native", help="a prepare-native bundle")
@@ -1126,7 +1126,7 @@ def parser() -> argparse.ArgumentParser:
     srun.add_argument("--cpus", type=int, default=16, help="CPU quota for the client's software rendering")
     srun.add_argument("--fight-cap", type=int, default=90, help="seconds from attack on before the script moves on")
     srun.add_argument("--relog", action="store_true", help="also play the log-back-in round (central-expg): Enter "
-                      "World again, kill the respawned rat, camp again; the third character select can freeze "
+                      "World again, kill the respawned rat, camp again; the client can crash at its third character select "
                       "under Wine/DXVK (central-igif)")
     srun.set_defaults(func=stock.command_stock_run)
     prep = sub.add_parser("prepare-image", help="load the runtime image into the harness data root")

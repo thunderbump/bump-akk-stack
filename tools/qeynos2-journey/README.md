@@ -781,18 +781,26 @@ None of these files is in git or in the image.
 - **Round 2 (`--relog`):** the client records `/loc` before the first camp and after logging back in
   (`summary.txt`), as evidence; the gate uses the client's own `OP_ClientUpdate` positions. The rat respawned 10 s
   after the first kill, at its spawn point beside the camp, and F8 targets it.
-- **Known freeze (central-igif):** the client sometimes freezes while loading its third character select of the
-  session, the one after the second camp. Its log stops at "Clearing display buffers." or "Resetting game UI.",
-  the screen is black, and it never sends `OP_WorldClientReady`; the server side had completed. Two-round runs on
-  2026-12-02/03, native and Rust alike:
-  - without the large-address-aware flag: 3 of 8 froze;
-  - with it (`stock-prepare`'s default): 1 of 15 froze, with 4 GB of unfragmented address space, so address space
-    is not the whole cause (`runs/bump-akk-stack/20261202-stock-laa/report.md`, `20261203-stock-defaults`).
+- **Known crash (central-igif; first taken for a freeze):** the client sometimes dies while loading its third
+  character select of the session, the one after the second camp. `eqgame.exe` exits 139: a segfault inside
+  lavapipe, the software Vulkan driver, which uses a failed memory mapping unchecked when the 32-bit address
+  space is nearly full (3588 MB of 4 GB mapped 5 s before one crash). The fault is on the Unix side, so Wine
+  logs no exception. The client's log stops at "Clearing display buffers." or "Resetting game UI.", Xvfb keeps
+  showing black, and the client never sends `OP_WorldClientReady`; the server side had completed
+  (`runs/bump-akk-stack/20261202-igif-repro/findings.md`). Two-round runs on 2026-12-02/03, native and Rust
+  alike:
+  - without the large-address-aware flag: black screen in 3 of 7;
+  - with it (`stock-prepare`'s default): 0 of 15. One of the 15 (`20261203T005802Z-native`) failed another way:
+    a single Quit click went unanswered on a live character select. Quit is not retried.
 
-  The first return to character select has never frozen (more than 30 runs). So `stock-run` stays one round by
-  default and the log-back-in round is opt-in (Brian, 2026-12-03: a player seldom logs straight back in). The
-  exit to server select requires the client's "Quitting normally" after the Quit click, so a freeze is a FAIL at
-  `server_select`, never a pass.
+  It is a known limit of the Wine/lavapipe harness (Brian, 2026-12-03). The first return to character select has
+  never failed (more than 30 runs). So `stock-run` stays one round by default and the log-back-in round is opt-in
+  (Brian, 2026-12-03: a player seldom logs straight back in).
+- **A dead client:** the session keeps `eqgame.exe`'s exit status. When a step is not reached and the client has
+  already exited, `summary.txt` ends `result=fail step=client_exited exit_status=N at=STEP` (139 for the crash
+  above), where STEP is the step that was waiting. A client that is still running fails at the step itself, as
+  before: the exit to server select requires the client's "Quitting normally" after the Quit click, so an
+  unanswered click is a FAIL at `server_select`, never a pass.
 - **Afterwards:** stock-run touches `hold-stop`, waits for the hold's result, and writes
   `stock-client/runs/STAMP-native|rust/`:
   - `stock-result.json`, `report.md`;

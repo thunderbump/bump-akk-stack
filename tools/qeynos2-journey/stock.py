@@ -116,8 +116,9 @@ def prepare(args) -> int:
     for name in LAYOUT_FILES:
         shutil.copy2(STOCK_DIR / name, game / name)
     record["eqgame_sha256_source"] = H.sha256(source / "eqgame.exe")
-    # On by default (central-igif): without it the client froze at its third character select in 3 of 8 two-round
-    # runs; with it, in 1 of 15 (runs/bump-akk-stack/20261202-stock-laa/report.md and 20261203-stock-defaults).
+    # On by default (central-igif): without it the client crashed at its third character select in 3 of 7 two-round
+    # runs; with it, in 0 of 15 (runs/bump-akk-stack/20261202-stock-laa/report.md, 20261203-stock-defaults and
+    # 20261202-igif-repro/findings.md).
     if not args.no_large_address_aware:
         set_large_address_aware(game / "eqgame.exe")
     record["large_address_aware"] = not args.no_large_address_aware
