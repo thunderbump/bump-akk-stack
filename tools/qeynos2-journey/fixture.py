@@ -199,7 +199,6 @@ CHILD_STOP_TIMEOUT = 20.0
 LOG_LIMIT_BYTES = 64 * 1024 * 1024
 
 
-MOTION_SETTLE = 0.2  # let the server's movement lines catch up after a client stop
 RAT_XYZ = (-935.0, 1194.0, 9.125)  # spawn 10863's position
 # What a stock-client hold's NPCs do, the same on both servers (Brian, 2026-12-02, for the scripted client);
 # hold manifests copy it. Neither is set by the harness: the pinned dump's two rats have spawn2 pathgrid 0

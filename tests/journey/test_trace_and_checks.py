@@ -114,7 +114,6 @@ class TraceContract(unittest.TestCase):
         born = parse_line("zone outcome=npc_respawned entity_id=2 incarnation=2 spawn_id=10863 npc_type=2011")
         self.assertEqual((born.kind, born.outcome, born.attempt, born.fields["incarnation"]),
                          ("zone", "npc_respawned", None, "2"))
-        self.assertEqual(len(Trace(born.raw + "\n").zone("npc_respawned")), 1)
         refused = parse_line("gameplay attempt=1 outcome=melee_refused source_entity=1 target_entity=2 "
                              "incarnation=1 reason=stale_target")
         self.assertEqual(refused.fields["reason"], "stale_target")

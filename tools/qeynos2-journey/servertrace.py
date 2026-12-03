@@ -290,9 +290,6 @@ class Trace:
         """Entry-protocol lines, excluding gameplay rejections reported as entry lines."""
         return [line for line in self.of("entry") if line.stage != "gameplay"]
 
-    def zone(self, *outcomes: str) -> list[Line]:
-        return [l for l in self.of("zone") if not outcomes or l.outcome in outcomes]
-
     def rejections(self) -> list[Line]:
         """``entry attempt=N stage=gameplay outcome=rejected <reason>`` lines."""
         return self.of("entry", stage="gameplay")
