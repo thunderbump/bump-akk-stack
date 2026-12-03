@@ -122,37 +122,6 @@ def pose_line_matches(line, pose: dict) -> bool:
     )
 
 
-def hit_chain(hits, died, *, attempt: str, player: int, rat: int, incarnation: int, spawn_id: int,
-              npc_type: int, max_hp: int, damage_range: tuple, hit_range: tuple) -> list[int]:
-    """Check every melee_hit from the first swing to the death.
-
-    All hits are on ``attempt`` from ``player`` to ``rat``'s ``incarnation``
-    and precede ``died``. HP starts at ``max_hp``; each hit_before equals the
-    previous hp_after, hp_after = max(0, hp_before - damage), damage is within
-    ``damage_range``, the chain ends at 0 and the count is within ``hit_range``.
-    Returns the damages.
-    """
-    low, high = hit_range
-    require(low <= len(hits) <= high, f"{len(hits)} hits to kill a {max_hp} HP rat")
-    hp, damages = max_hp, []
-    for line in hits:
-        damage = int(line.fields["damage"])
-        require(line.attempt == attempt and int(line.fields["source_entity"]) == player
-                and int(line.fields["target_entity"]) == rat
-                and int(line.fields["incarnation"]) == incarnation
-                and int(line.fields["spawn_id"]) == spawn_id
-                and int(line.fields["npc_type"]) == npc_type, f"hit attribution {line.raw}")
-        require(damage_range[0] <= damage <= damage_range[1], f"damage {line.raw}")
-        require(hp > 0, f"hit on a rat already at 0 HP: {line.raw}")
-        require(int(line.fields["hp_before"]) == hp and int(line.fields["hp_after"]) == max(0, hp - damage),
-                f"HP chain broken at {line.raw} (expected hp_before={hp})")
-        require(line.index < died.index, f"hit after death: {line.raw}")
-        hp = int(line.fields["hp_after"])
-        damages.append(damage)
-    require(hp == 0, f"rat HP ends at {hp}")
-    return damages
-
-
 def player_damage(rows, player: int) -> list[dict]:
     """The player's own OP_Damage replies, first copy per (peer, sequence): hits (damage > 0) and misses (0).
 
@@ -164,15 +133,10 @@ def player_damage(rows, player: int) -> list[dict]:
 def melee_wire(hits, proof: list[dict], *, player: int, rat: int, max_hp: int, misses=()) -> tuple[list, list]:
     """The player's swings on the wire match the trace's ``melee_hit`` and ``melee_miss`` lines.
 
-    Two server behaviours pass (central-yzof.13/.14 move the Rust server to native's):
-    - Native: a miss is one OP_Damage with damage 0 and no health reply; a landed hit is one OP_Damage with
-      native's skill type (0 for Clientab's club) and a health reply; the killing blow sends neither, only
-      the death set, so its OP_DeleteSpawn (id 0, or the rat's) must be among the replies.
-    - The Rust server before that: type 4, and the killing blow has its OP_Damage and a 0 % health reply.
-    Every landed OP_Damage pairs in sequence order with a trace hit (target, source, type, spell, damage).
-    Each landed hit that left the rat alive, and a killing blow that sent OP_Damage, has a health reply with
-    its percent; every health reply for the rat is 100 % (native answers a target with one) or a percent the
-    HP chain reached (native may repeat one). Returns the landed damage rows and the health rows.
+    A miss has one OP_Damage with damage 0. Each landed hit has one OP_Damage
+    with the matching damage and a health reply with the remaining HP percent.
+    Health replies can repeat a percent the rat reached, including 100 % on target.
+    Returns the landed damage rows and the health rows.
     """
     replies = [p["reply"] for p in proof]
     swings = [r for r in player_damage(replies, player) if r["target"] == rat]
@@ -186,19 +150,14 @@ def melee_wire(hits, proof: list[dict], *, player: int, rat: int, max_hp: int, m
         return sorted(rows, key=lambda r: (r["sequence"] - base) & 0xFFFF)
 
     damage_rows, health_rows = ordered(damage_rows), ordered(health_rows)
-    killed = bool(hits) and int(hits[-1].fields["hp_after"]) == 0
-    with_packets = list(hits)
-    deleted = [r for r in unique_replies(replies, "0x7280") if r["entity"] in (rat, 0)]
-    if killed and len(damage_rows) == len(hits) - 1 and deleted:
-        with_packets = list(hits[:-1])  # native: the killing blow sends the death set, not OP_Damage
-    require(len(damage_rows) == len(with_packets) and len(miss_rows) == len(misses),
+    require(len(damage_rows) == len(hits) and len(miss_rows) == len(misses),
             f"{len(damage_rows)} landed / {len(miss_rows)} missed OP_Damage for {len(hits)} hits "
             f"and {len(misses)} misses")
     for row in miss_rows:
         require(row["damage"] == 0 and row["type"] in PLAYER_DAMAGE_TYPES and row["spell"] == 0xFFFF,
                 f"miss packet {row}")
     percents = {hp_percent(max_hp, max_hp)} | {hp_percent(int(l.fields["hp_after"]), max_hp) for l in hits}
-    for line, d in zip(with_packets, damage_rows):
+    for line, d in zip(hits, damage_rows):
         damage, after = int(line.fields["damage"]), int(line.fields["hp_after"])
         require((d["target"], d["source"], d["spell"], d["damage"]) == (rat, player, 0xFFFF, damage)
                 and d["type"] in PLAYER_DAMAGE_TYPES, f"damage packet {d} for {line.raw}")
@@ -217,216 +176,13 @@ PLAYER_DAMAGE_TYPES = (0, 4)
 def combat_replies_match(rows: list[dict], hits, misses, *, player: int) -> None:
     """The player's OP_Damage replies, counted again late, match the trace's swings.
 
-    Catches a duplicate OP_Damage sent under a new sequence after the hit or kill milestone already
-    checked its counts. A killing blow may have no OP_Damage (native sends the death set instead).
+    Catches a duplicate OP_Damage sent under a new sequence after the hit milestone checked its counts.
     """
     swings = player_damage(rows, player)
     landed = [r for r in swings if r["damage"] > 0]
-    kills = sum(1 for l in hits if int(l.fields["hp_after"]) == 0)
-    require(len(hits) - kills <= len(landed) <= len(hits) and len(swings) - len(landed) == len(misses),
+    require(len(landed) == len(hits) and len(swings) - len(landed) == len(misses),
             f"{len(landed)} landed / {len(swings) - len(landed)} missed OP_Damage for {len(hits)} hits "
-            f"({kills} kills) and {len(misses)} misses at the final check")
-
-
-def auto_attack_window(sources: dict, *, died_at: float, rearm_command: str) -> None:
-    """Exactly one OP_AutoAttack 1 (the re-arm, before the death) and no 0, per source.
-
-    ``sources`` maps a source name to rows with ``on`` (0/1). Observer rows carry
-    ``sequence`` and host-monotonic ``t``. Client-trace rows carry ``command_id``,
-    ``wire_seq`` and ``n``. Any row whose on/off byte is not 0 or 1 fails. When
-    both sources are present, the re-arm must have the same reliable sequence in
-    both.
-    """
-    rearm = {}
-    for source, rows in sources.items():
-        bad = [r for r in rows if r.get("on") not in (0, 1)]
-        require(not bad, f"{source}: undecodable OP_AutoAttack rows {bad}")
-        ons = [r for r in rows if r["on"] == 1]
-        offs = [r for r in rows if r["on"] == 0]
-        require(len(ons) == 1, f"{source}: {len(ons)} OP_AutoAttack 1 between the re-arm and the resumed damage "
-                               f"(expected exactly the re-arm): {rows}")
-        require(not offs, f"{source}: OP_AutoAttack 0 while attack was held: {offs}")
-        on = ons[0]
-        if "t" in on:
-            require(on["t"] < died_at, f"{source}: the only OP_AutoAttack 1 is after the death: {on}")
-            rearm[source] = on["sequence"]
-        else:
-            require(on.get("command_id") == rearm_command,
-                    f"{source}: the only OP_AutoAttack 1 is not the re-arm {rearm_command}: {on}")
-            rearm[source] = on.get("wire_seq")
-    if len(rearm) > 1:
-        require(len(set(rearm.values())) == 1, f"sources disagree on the re-arm sequence: {rearm}")
-
-
-def camp_attack_off(sources: dict, *, command_id: str | None = None) -> None:
-    """Camping with attack on sends exactly one OP_AutoAttack 0 and no 1, per source.
-
-    Rows carry ``on`` (0/1, anything else fails) and a reliable ``sequence``
-    (observer) or ``wire_seq`` (client trace); both sources must agree on it.
-    """
-    seqs = {}
-    for source, rows in sources.items():
-        bad = [r for r in rows if r.get("on") not in (0, 1)]
-        require(not bad, f"{source}: undecodable OP_AutoAttack rows at camp {bad}")
-        offs = [r for r in rows if r["on"] == 0]
-        ons = [r for r in rows if r["on"] == 1]
-        require(len(offs) == 1 and not ons, f"{source}: camp with attack on sent {len(offs)} off / {len(ons)} on: {rows}")
-        off = offs[0]
-        if "command_id" in off and command_id is not None:
-            require(off["command_id"] == command_id and off.get("wire_seq") is not None,
-                    f"{source}: the camp attack-off is not from {command_id}: {off}")
-        seqs[source] = off.get("sequence", off.get("wire_seq"))
-    if len(seqs) > 1:
-        require(len(set(seqs.values())) == 1, f"sources disagree on the camp attack-off sequence: {seqs}")
-
-
-def renewal_ok(receipt: dict, extends: str) -> str | None:
-    """Why a terminal lease-renewal receipt is not a clean `lease_extended`, or None."""
-    if not receipt.get("terminal"):
-        return "not terminal"
-    if receipt.get("status") != "applied_local":
-        return f"status {receipt.get('status')} ({receipt.get('reason')})"
-    evidence = receipt.get("evidence") or {}
-    if evidence.get("kind") != "lease_extended" or evidence.get("extends") != extends:
-        return f"evidence {evidence}"
-    return None
-
-
-def _uint(value) -> bool:
-    return type(value) is int and value >= 0
-
-
-def attack_confirmed(receipt: dict, *, rat: int, target_command: str, min_ack_to_swing_ms: int) -> list[int]:
-    """Check a confirmed attack-on receipt's fields; return its ``packets`` [on, swing].
-
-    The receipt shape is bump-eqoxide a297c1a docs/headless-player.md
-    "Attack receipts". Every field is checked for type and value; bools are
-    not integers here.
-    """
-    require(receipt.get("terminal") is True and receipt.get("status") == "confirmed",
-            f"attack receipt {receipt.get('status')} ({receipt.get('reason')}), terminal={receipt.get('terminal')}, "
-            "expected confirmed")
-    ev = receipt.get("evidence")
-    require(isinstance(ev, dict), f"attack receipt evidence {ev}")
-    keys = {"kind", "target_entity", "target_command", "combat_id", "ack_to_swing_ms", "loss_since_on", "packets"}
-    require(set(ev) == keys, f"attack evidence keys {sorted(ev)} != {sorted(keys)}")
-    require(ev["kind"] == "attributed_swing", f"attack evidence kind {ev['kind']}")
-    require(type(ev["target_entity"]) is int and ev["target_entity"] == rat,
-            f"attack evidence target_entity {ev['target_entity']} != rat {rat}")
-    require(ev["target_command"] == target_command,
-            f"attack evidence target_command {ev['target_command']} != {target_command}")
-    require(_uint(ev["combat_id"]), f"attack evidence combat_id {ev['combat_id']}")
-    require(_uint(ev["ack_to_swing_ms"]) and ev["ack_to_swing_ms"] >= min_ack_to_swing_ms,
-            f"attack evidence ack_to_swing_ms {ev['ack_to_swing_ms']} (< {min_ack_to_swing_ms} or not an integer)")
-    loss = ev["loss_since_on"]
-    require(isinstance(loss, dict) and set(loss) == {"inbound_gaps", "resent"}
-            and loss["inbound_gaps"] == 0 and type(loss["inbound_gaps"]) is int and _uint(loss["resent"]),
-            f"attack evidence loss_since_on {loss}")
-    packets = ev["packets"]
-    require(isinstance(packets, list) and len(packets) == 2 and all(_uint(n) for n in packets)
-            and packets[0] < packets[1], f"attack evidence packets {packets} (expected [on, swing])")
-    return packets
-
-
-def confirming_rows(packets: list[int], rows: list[dict], *, on_command: str, player: int, rat: int,
-                    melee_types: tuple, no_spell: int) -> tuple[dict, dict]:
-    """The client-trace rows the evidence names: its own on and the swing.
-
-    ``rows`` are client packet-trace rows; outbound OP_AUTO_ATTACK rows carry
-    ``first_byte`` (wire.ApiSource.outbound). The on must be the command's
-    reliable OP_AutoAttack 1; the swing a reliable inbound OP_Damage from
-    ``player`` on ``rat``, a weapon type, no spell, a hit or miss (damage >= 0).
-    """
-    by_n = {}
-    for row in rows:
-        require(row.get("n") not in by_n, f"client trace row n={row.get('n')} twice")
-        by_n[row.get("n")] = row
-    on, swing = by_n.get(packets[0]), by_n.get(packets[1])
-    require(on is not None, f"client trace has no row {packets[0]} (the evidence's on)")
-    require(swing is not None, f"client trace has no row {packets[1]} (the evidence's swing)")
-    require(on.get("dir") == "out" and on.get("opcode_name") == "OP_AUTO_ATTACK" and on.get("reliable")
-            and on.get("command_id") == on_command and on.get("first_byte") == 1 and _uint(on.get("wire_seq")),
-            f"evidence on row {on} is not {on_command}'s reliable OP_AutoAttack 1")
-    f = swing.get("fields") or {}
-    require(swing.get("dir") == "in" and swing.get("opcode_name") == "OP_DAMAGE" and swing.get("reliable")
-            and _uint(swing.get("wire_seq")), f"evidence swing row {swing} is not a reliable inbound OP_Damage")
-    require(f.get("source") == player and f.get("target") == rat and f.get("type") in melee_types
-            and f.get("spell") == no_spell and type(f.get("damage")) is int and f["damage"] >= 0,
-            f"evidence swing {f} is not a weapon hit or miss from {player} on {rat}")
-    return on, swing
-
-
-DAMAGE_BODY = ("source", "target", "type", "spell", "damage")
-
-
-def swing_matches_wire(swing: dict, damage_rows: list[dict], hits, *, player: int, rat: int,
-                       incarnation: int, all_rows: list[dict] | None = None) -> dict:
-    """The evidence swing is one wire OP_Damage, paired with one server melee_hit.
-
-    ``damage_rows`` and ``hits`` are the kill's ordered, already-paired damage
-    replies and server ``melee_hit`` lines (``melee_wire``). ``all_rows`` are
-    the evidence source's rows before deduplication: every copy of the
-    swing's sequence to that peer must carry the same body, so a conflicting
-    later copy cannot hide behind the first. Returns the index and the
-    matched pair.
-    """
-    f = swing["fields"]
-    found = [i for i, d in enumerate(damage_rows) if d["sequence"] == swing["wire_seq"]]
-    if found and all_rows is not None:
-        one_damage_body(all_rows, swing["wire_seq"], damage_rows[found[0]].get("dst_port"))
-    require(len(found) == 1, f"{len(found)} wire OP_Damage replies with the evidence swing's sequence "
-                             f"{swing['wire_seq']}")
-    i = found[0]
-    d, hit = damage_rows[i], hits[i]
-    require((d["source"], d["target"], d["type"], d["spell"], d["damage"])
-            == (f["source"], f["target"], f["type"], f["spell"], f["damage"]),
-            f"wire OP_Damage {d} differs from the client's evidence swing {f}")
-    require(d["source"] == player and d["target"] == rat, f"wire OP_Damage {d} is not from {player} on {rat}")
-    require(int(hit.fields["source_entity"]) == player and int(hit.fields["target_entity"]) == rat
-            and int(hit.fields["incarnation"]) == incarnation and int(hit.fields["damage"]) == f["damage"],
-            f"server line {hit.raw} does not match the evidence swing {f}")
-    return {"index": i, "wire": d, "server": hit.raw}
-
-
-def one_damage_body(rows: list[dict], sequence: int, peer) -> None:
-    """Every captured copy of one OP_Damage sequence to ``peer`` carries the same body."""
-    copies = [r for r in rows if r.get("direction") == "server_to_client" and r.get("opcode") == "0x6f15"
-              and r.get("sequence") == sequence and r.get("dst_port") == peer]
-    bodies = {(tuple(r.get(k) for k in DAMAGE_BODY), r.get("payload_hex")) for r in copies}
-    require(len(bodies) == 1, f"{len(copies)} copies of OP_Damage sequence {sequence} with "
-                              f"{len(bodies)} different bodies")
-
-
-def observer_on_ack(rows: list[dict], sequence: int) -> dict | None:
-    """The observer's first copy of the client's OP_AutoAttack 1 ``sequence`` and the server ACK covering it.
-
-    The ACK is the first server-to-client session ACK to that client port,
-    captured at or after the on's first copy, whose wrap-aware value covers
-    ``sequence``. Returns None when the on was not seen; ``ack`` is None when
-    no covering ACK was seen.
-    """
-    sent = [r for r in rows if r.get("opcode") == "0x109d" and r.get("direction") == "client_to_server"
-            and r.get("on") == 1 and r.get("sequence") == sequence]
-    if not sent:
-        return None
-    first = sent[0]
-    acks = [r for r in rows if r.get("direction") == "server_to_client" and "ACK" in r
-            and r.get("dst_port") == first["src_port"] and r["monotonic"] >= first["monotonic"]
-            and ((r["ACK"] - sequence) & 0xFFFF) < 0x8000]
-    return {"on": first, "copies": len(sent), "ack": acks[0] if acks else None}
-
-
-def implied_ack_ms(*, on_at: int, swing_at: int, claimed_ms: int, max_send_to_ack_ms: int) -> int:
-    """Client clock: the ACK time the claim implies, which must follow the on's send by at most the bound.
-
-    With no independent ACK time (client-api mode), this bound stops a false
-    claim from moving the implied ACK past an earlier qualifying swing.
-    """
-    ack = swing_at - claimed_ms
-    require(0 <= ack - on_at <= max_send_to_ack_ms,
-            f"client trace: on sent {on_at} ms, swing {swing_at} ms, claim {claimed_ms} ms implies the ACK "
-            f"{ack - on_at} ms after the send (allowed 0..{max_send_to_ack_ms})")
-    return ack
+            f"and {len(misses)} misses at the final check")
 
 
 def transactions_unblocked(state: dict) -> dict:
@@ -445,52 +201,6 @@ def transactions_unblocked(state: dict) -> dict:
     require(flag is False, f"transactions_blocked_until_relog is {flag!r} (blocked by {by!r})")
     require(by is None, f"transactions_blocked_by is {by!r}")
     return {"transactions_blocked_until_relog": flag, "transactions_blocked_by": by, "by_present": present}
-
-
-def rearm_states(states: list[str]) -> None:
-    """The re-arm's sampled receipt states: accepted (optional), then sent, then confirmed.
-
-    ``states`` is the sequence of distinct consecutive statuses read while
-    the kill ran. `sent` must be seen before `confirmed`; nothing else may
-    appear and no state may come back.
-    """
-    order = ["accepted", "sent", "confirmed"]
-    require(all(s in order for s in states) and states == sorted(states, key=order.index)
-            and len(set(states)) == len(states),
-            f"re-arm receipt states {states} are not accepted -> sent -> confirmed")
-    require(states[-2:] == ["sent", "confirmed"], f"re-arm receipt states {states}: sent never seen before confirmed")
-
-
-def attack_timing(*, ack_t: float, swing_t: float, earlier_ts: list[float], claimed_ms: int, min_ms: int,
-                  slack: float, max_understate: float) -> dict:
-    """The confirming swing's timing in one clock, against the client's claim.
-
-    ``ack_t`` is when the cumulative ACK of the on arrived, ``swing_t`` when
-    the swing arrived, and ``earlier_ts`` when every earlier swing from the
-    player on the rat after the on arrived (all in seconds, one clock).
-    Requires the swing at least ``min_ms`` (less ``slack``) after the ACK,
-    a claim no larger than the measured gap (plus ``slack``) and no more than
-    ``max_understate`` below it, and every earlier swing less than
-    ``min_ms`` (plus ``slack``) after the ACK. The bound is one-sided
-    because the client stamps the ACK when it processes it, so its claim
-    can only understate the gap (bump-eqoxide a297c1a transport.rs
-    ``mark_rows_acked``). In this fixture nothing else disqualifies a
-    swing (no ripostes, no casts, and no inbound gaps, asserted by
-    ``loss_since_on``), so an earlier swing past the bound means the client
-    skipped the first qualifying swing.
-    """
-    gap = swing_t - ack_t
-    require(gap >= min_ms / 1000 - slack, f"swing {gap * 1000:.1f} ms after the on's ACK, under {min_ms} ms")
-    require(claimed_ms / 1000 <= gap + slack,
-            f"swing {gap * 1000:.1f} ms after the on's ACK; the client claims more, {claimed_ms} ms")
-    require(gap - claimed_ms / 1000 <= max_understate,
-            f"swing {gap * 1000:.1f} ms after the on's ACK; the client claims {claimed_ms} ms, "
-            f"more than {max_understate * 1000:.0f} ms less")
-    after = [round(t - ack_t, 4) for t in earlier_ts]
-    early = [a for a in after if a >= min_ms / 1000 + slack]
-    require(not early, f"earlier swings {early} s after the on's ACK already qualified; the client confirmed a later one")
-    return {"ack_to_swing_s": round(gap, 4), "claim_understated_s": round(gap - claimed_ms / 1000, 4),
-            "earlier_swings_after_ack_s": after}
 
 
 def secret_forms(value: str):

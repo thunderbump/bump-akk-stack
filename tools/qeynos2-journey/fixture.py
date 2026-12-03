@@ -51,25 +51,17 @@ POSE_FILE = "clientab.pose"
 
 # Headless clients coordination has selected, by executable SHA-256. Recorded
 # in result.json as identity.client.validation_pin; never used as a gate.
-# `attack_confirmation` marks a client whose attack-on receipt becomes
-# `confirmed` by its first attributed swing (bump-eqoxide PR 13); the
-# kill-respawn variant then asserts that receipt (`attack_receipt`).
 VALIDATION_CLIENTS = {
     "76c7d51109020c95015916c428a73d0658f5867775fd42855bb42392097e19b8": {
-        "revision": "eb68b874a8cc2eb785511f712b4a572e23616e1c", "role": "routine", "launcher_contract": True,
-        "attack_confirmation": True},
+        "revision": "eb68b874a8cc2eb785511f712b4a572e23616e1c", "role": "routine", "launcher_contract": True},
     "453b541394cbbf8f0eefcbe19e426926cc5bbe9e73ceb829e71419745a579665": {
-        "revision": "4e01bd7345576ef511e86f928a5015eeed828653", "role": "previous_routine", "launcher_contract": True,
-        "attack_confirmation": True},
+        "revision": "4e01bd7345576ef511e86f928a5015eeed828653", "role": "previous_routine", "launcher_contract": True},
     "e95528a790a680b976443b4b5be5af3411c48b9606b77df67d5118d00403c7a4": {
-        "revision": "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9", "role": "historical", "launcher_contract": True,
-        "attack_confirmation": True},
+        "revision": "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9", "role": "historical", "launcher_contract": True},
     "d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc": {
-        "revision": "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38", "role": "historical", "launcher_contract": True,
-        "attack_confirmation": True},
+        "revision": "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38", "role": "historical", "launcher_contract": True},
     "a946b53487819d8f84c87dbec09d642850fb7e162b492f6c713ce948fc7e159c": {
-        "revision": "a297c1a2491590dc31f8bfd0fb0a525c45855d4e", "role": "historical", "launcher_contract": True,
-        "attack_confirmation": True},
+        "revision": "a297c1a2491590dc31f8bfd0fb0a525c45855d4e", "role": "historical", "launcher_contract": True},
     "a58dcdcdec6130e36b19192b745b337fd753ae02fb98eebc5f36e57b9ef9cb6b": {
         "revision": "ab56712f65c455990b4d05d882da733a5347e584", "role": "historical", "launcher_contract": True},
     "ae3b5fbb3abadee6b87f174c05636713ec2641ca3b40a4c1df26aab06554e5fd": {
@@ -111,26 +103,17 @@ HOST_POST = ("cleanup",)
 MILESTONES = HOST_PRE + GUEST + HOST_POST
 # Milestone statuses that do not fail a run. `not_applicable` is used for
 # observer_self_check in client-api evidence mode, which has no known-traffic
-# control (the result says so: known_traffic_control: false), and for
-# attack_receipt when attack confirmation is not required (an older client).
-def passing(milestone: dict, evidence_mode: str, attack_confirmation: str = "auto") -> bool:
-    """`not_applicable` passes only for those two milestones in those two modes."""
+# control (the result says so: known_traffic_control: false).
+def passing(milestone: dict, evidence_mode: str) -> bool:
     if milestone.get("status") == "pass":
         return True
     if milestone.get("status") != "not_applicable":
         return False
-    name = milestone.get("name")
-    return ((name == "observer_self_check" and evidence_mode == "client-api")
-            or (name == "attack_receipt" and attack_confirmation != "required"))
+    return milestone.get("name") == "observer_self_check" and evidence_mode == "client-api"
 
-# Journey variants. "routine" is the default ~40 s run. "kill-respawn" uses the
-# server's fast-respawn mode (bump-eqemu-rust 75e8ffd src/main.rs:22-25,
-# src/rof2/content.rs:166) and adds five milestones between hit and camp.
-KILL_RESPAWN = GUEST[:GUEST.index("hit") + 1] + ("kill", "attack_receipt", "death", "no_swing_after_death", "respawn") \
-    + GUEST[GUEST.index("hit") + 1:]
+
 VARIANTS = {
     "routine": {"server_mode": SERVER_MODE, "milestones": GUEST},
-    "kill-respawn": {"server_mode": "qeynos2-hunting-fast", "milestones": KILL_RESPAWN},
     # One hand-played stock RoF2 client session on published ports (central-ojv4.3), as NATIVE_VARIANTS["hold"].
     # Both rats respawn after 10 s, as native's hold does (native.content_sql), for the stock client's second round.
     "hold": {"server_mode": "qeynos2-hunting-fast", "milestones": ("observer_self_check", "server_start", "hold")},
@@ -142,8 +125,6 @@ VARIANTS = {
 NATIVE_VARIANTS = {
     "routine": ("observer_self_check", "server_start", "entry", "move", "stop", "target", "hit", "camp",
                 "restart", "relog"),
-    "kill-respawn": ("observer_self_check", "server_start", "entry", "move", "stop", "target", "hit", "kill",
-                     "respawn", "camp", "restart", "relog"),
     # One hand-played stock RoF2 client session on published ports (central-9lwd): no headless journey.
     "hold": ("observer_self_check", "server_start", "hold"),
 }
@@ -164,10 +145,6 @@ NATIVE_RELEASES = {
         "zone": "14b2d696c349fdf27d225a9371660b1d87223d3fdd6869af230cc6b9557aa36a",
         "shared_memory": "dafd16f3429517db3e2dba35868b59fcb917094a26ff0aec38f00132a8c95323"},
 }
-
-
-def milestones(variant: str) -> tuple:
-    return HOST_PRE + VARIANTS[variant]["milestones"] + HOST_POST
 
 
 # Rust servers by source revision. The binary hash is the build
@@ -203,58 +180,8 @@ SERVER_REVISIONS = {
 }
 
 
-# Kill-and-respawn timing. Swings repeat every 3.5 s (src/rof2/melee.rs:10);
-# fast respawn is 10 s (src/main.rs:22-29, src/rof2/content.rs:166). Lease
-# renewals go at fixed offsets after each observed hit, clear of the next due
-# swing. After the death a LeaseKeeper renews every HOLD_RENEW seconds so the
-# client's attack stays on through the respawn (renewals send nothing from
-# bump-eqoxide 74394d3); the server keeps auto-attack waiting with no target
-# (b395aee src/rof2/zone.rs:535) and resumes it on the re-target.
-KILL_HITS = (1, 11)  # landed hits on the 11 HP rat, counting the routine first hit; native usually needs 1-4
-KILL_LEASE_MS = 5000
-# The camp command's own OP_AutoAttack 0 comes within this of the command; a lease expiry cannot
-# (the lease is renewed just before the camp and lasts KILL_LEASE_MS).
-CAMP_ATTACK_OFF_S = 2.0
-# The camp command must follow the renewal within this, so 1 + 2 s stays well inside the 5 s lease even if the
-# client starts the lease slightly before the renewal request (central-lo29).
-CAMP_COMMAND_AFTER_RENEWAL_S = 1.0
-RENEW_AFTER_HIT = (1.0, 2.0, 3.0)  # seconds after each observed hit; the next swing is due at 3.5
-KILL_TIMEOUT = 60.0
-REPEAT_DELAY = 3.5  # server swing interval, src/rof2/melee.rs:10
-STALE_OBSERVE = 4.5  # observe one swing interval plus margin after the death
-ROSTER_TIMEOUT = 3.0
-RESPAWN_TIMEOUT = 20.0  # after the death was first observed
-RESPAWN_DELAY_RANGE = (5.0, 20.0)  # delete-to-new-spawn wire gap accepted
-STALE_TARGET_WAIT = 2.0
-FAST_RESPAWN = 10.0  # src/rof2/content.rs:166
-RESPAWN_MARGIN = 1.0  # the dead-ID probe must finish this long before it
-HOLD_RENEW = 2.0  # lease renewal interval after the kill (lease 5 s, respawn 10 s)
-RECEIPT_SETTLE = 2.0  # wait for a renewal receipt to become terminal
-REARM_COMMAND = "journey-attack-k1"  # the attack that turns attack on again in `kill`
-TARGET_COMMAND = "journey-target-1"  # the target the re-arm attacks under
-# Attack confirmation (bump-eqoxide a297c1a docs/headless-player.md "Attack
-# receipts"): the confirming swing is a weapon swing (damage type 0, 1, 4 or
-# 36, no spell), a hit or miss, arriving >= 400 ms after the on's cumulative ACK.
-MELEE_DAMAGE_TYPES = (0, 1, 4, 36)
-NO_SPELL = 0xFFFF
-MIN_ACK_TO_SWING_MS = 400
-OBSERVER_TIME_SLACK = 0.010  # observer vs client capture-time jitter, against the client's timing claim
-CLIENT_TIME_SLACK = 0.0005  # client-clock times are whole ms; absorbs float rounding only
-# The client stamps the ACK when it processes it, so it may understate the
-# ACK-to-swing gap by its processing delay (live: about 5 ms); a bound, not a
-# native figure. In client-api mode there is no independent ACK time: the
-# implied ACK (swing arrival minus the claim) must fall within this of the
-# on's send (live: about 11 ms on loopback), or a false claim could hide a
-# skipped swing. A fixture assumption, recorded in the evidence.
-MAX_CLAIM_UNDERSTATE = 0.250
-MAX_SEND_TO_ACK_MS = 250
-RIPOSTE_HOLD_MS = 250  # a qualifying swing is held this long before it confirms (a297c1a docs)
-REARM_POLL = 0.1  # receipt sampling interval for the re-arm during the kill
-RESUME_TIMEOUT = 4.5  # re-target to resumed swing: the timer is already past due
 READY_LINE_TIMEOUT = 2.0  # EQOXIDE_READY after the state poll reports Ready
-CAMP_TRACE_POLL = 0.1  # client-trace refresh interval during the camp (client-api blind window)
 STDOUT_LIMIT = 64 * 1024  # launcher stdout is three short records
-OBSERVER_SETTLE = 0.5  # observer drain after the client exits
 
 # Waits (seconds).
 SERVER_START_TIMEOUT = 10.0

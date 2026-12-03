@@ -6,7 +6,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "qeynos2-journey"))
 
-import checks  # noqa: E402
 import launcher as L  # noqa: E402
 
 READY = 'EQOXIDE_READY {"api_port":18766,"session":"8-123","zone_epoch":1}'
@@ -107,27 +106,6 @@ class ChildText(unittest.TestCase):
                                 Path(tmp) / "b.log", stdout_log=out)
             split.process.wait(); split.handle.close(); split.out_handle.close()
             self.assertEqual(split.text(), "log tail\nAPI_PORT=1")
-
-
-class CampAttackOff(unittest.TestCase):
-    def test_rules(self):
-        good = {"observer": [{"on": 0, "sequence": 30}], "client_trace": [{"on": 0, "wire_seq": 30, "n": 70}]}
-        checks.camp_attack_off(good)
-        checks.camp_attack_off({"client_trace": good["client_trace"]})
-        for bad in ({"observer": []},
-                    {"observer": [{"on": 0, "sequence": 30}, {"on": 0, "sequence": 31}]},
-                    {"observer": [{"on": 0, "sequence": 30}, {"on": 1, "sequence": 31}]},
-                    {"observer": [{"on": None, "sequence": 30}]},
-                    {"observer": [{"on": 0, "sequence": 30}], "client_trace": [{"on": 0, "wire_seq": 29}]}):
-            with self.assertRaises(checks.CheckFailed, msg=bad):
-                checks.camp_attack_off(bad)
-
-    def test_off_must_come_from_the_camp_command(self):
-        expiry = {"client_trace": [{"on": 0, "wire_seq": 30, "n": 70, "command_id": None}]}
-        with self.assertRaises(checks.CheckFailed):
-            checks.camp_attack_off(expiry, command_id="journey-camp-1")
-        checks.camp_attack_off({"client_trace": [{"on": 0, "wire_seq": 30, "n": 70, "command_id": "journey-camp-1"}]},
-                               command_id="journey-camp-1")
 
 
 if __name__ == "__main__":

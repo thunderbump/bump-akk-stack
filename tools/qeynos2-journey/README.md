@@ -42,68 +42,15 @@ native hold's seed login that has native create Clientab (`native.py`, `client0-
 checks above. It is not extended. Adding a server restart and the byte-level comparison to `stock-run`, so the
 headless client can go, is central-90mp.
 
-## Retired headless checks
+## Older client pins
 
-`run --variant kill-respawn` is retired as a check. It is described below as
-it stands until its code is removed (central-amvk). What it covered that `stock-run` does not:
+Routine runs against Rust 4056f6e (`05e6144d…`) on 2026-11-30, using observer evidence:
 
-- **kill-respawn:** no swing after the death, the respawn's timing and new ID, and the re-target resuming attack
-  (candidates for `stock-run --relog`).
-
-### The retired kill-respawn check could fail
-
-`build-server --patch FILE` applies a diff to the exported source before
-building. The patch path and hash are recorded in `build.json`. The unit
-tests still run, but their exit is recorded as `test_exit` instead of
-withholding the binary. `mutants/no-respawn.patch` stops bump-eqemu-rust
-from ever scheduling a respawn (`src/rof2/zone.rs`, line 569 at 4056f6e and
-580 at 4070fad and 78f2d45; `git apply` finds it):
-
-```sh
-scripts/qeynos2-journey build-server --repo /abs/bump-eqemu-rust \
-  --commit 78f2d4505acf54c42fdf421a30b170571e9c3a7a \
-  --patch tools/qeynos2-journey/mutants/no-respawn.patch
-```
-
-Record (2026-11-30, Stack branch `t3/journey-mutant-pins`). The control
-4056f6e built binary `05e6144d…`, the same as 98fc209: 4056f6e changes only
-the server README. The mutant built `477fbcce…` (patch `7b710e2f…`), and one
-server unit test failed (`test_exit` 101). With client eb68b87:
-
-| Server | Journey | Result | First failed milestone |
-| --- | --- | --- | --- |
-| mutant | kill-respawn | FAIL | `respawn`: no `npc_respawned` within 13.4 s |
-| control | kill-respawn | PASS | |
-| control | routine | PASS | |
-
-Runs: mutant `20261130T041657Z-55aa30`; control in the pin table below.
-
-Again on the routine pin a869a55 (2026-11-30, Stack `a84a59b`): the mutant
-(`3d4149f0…`) FAILs at `respawn` (`055851Z-9f698b`), and the control
-(`07135a76…`) passes routine (`055506Z-6dd70e`) and kill-respawn
-(`055545Z-4c6344`). Servers before bump-eqemu-rust PR 22, 4056f6e included,
-now fail `stop` (they echo each accepted sample), so the record above is
-historical.
-
-### Older client pins (retired headless checks)
-
-The same day, the then-default headless checks against 4056f6e (`05e6144d…`), observer
-evidence:
-
-| Client | routine | kill-respawn | First failed milestone |
-| --- | --- | --- | --- |
-| eb68b87 (routine pin) | PASS `041735Z-309ae1` | PASS `041815Z-ae5ec9` | |
-| 74394d3 | PASS `041915Z-6043b3` | PASS `041955Z-afc402` | |
-| d034b7e | PASS `042055Z-8108d6` | FAIL `042137Z-f1895d` | `kill`: `GET /v2/player/packets` returns 404 |
-
-What a newer client adds that the journeys needed then: kill-and-respawn
-read the client's own packet trace during `kill`, even with observer
-evidence, a route d034b7e lacks. From central-yzof.5 no routine or
-kill-and-respawn milestone reads it in observer mode, and d034b7e gets past
-`kill`. The `respawn` milestone
-also needs 74394d3's lease renewal while attack is on (see
-[Kill-and-respawn variant](#kill-and-respawn-variant)); d034b7e stops before
-it. The routine journey needs nothing newer than d034b7e.
+| Client | Routine |
+| --- | --- |
+| eb68b87 (routine pin) | PASS `041735Z-309ae1` |
+| 74394d3 | PASS `041915Z-6043b3` |
+| d034b7e | PASS `042055Z-8108d6` |
 
 ## Run
 
@@ -158,20 +105,16 @@ mid-camp samples. The journeys do not depend on an area.
 
 Routine runs use headless EQOxide `eb68b874a8cc2eb785511f712b4a572e23616e1c`,
 binary SHA-256 `76c7d51109020c95015916c428a73d0658f5867775fd42855bb42392097e19b8`.
-This client implements the launcher contract below
-(`launcher_contract: true`) and confirms an attack-on by its first
-attributed swing (`attack_confirmation: true`; the kill-and-respawn
-`attack_receipt` milestone asserts it on request only). The previous routine client is
-`4e01bd7345576ef511e86f928a5015eeed828653` (also both).
+Both this client and the previous routine client
+`4e01bd7345576ef511e86f928a5015eeed828653` implement the launcher contract below
+(`launcher_contract: true`).
 fb883ca (binary `e95528a7…`) was the first client with `goto`, `face` and `jump`.
 It and ca15a39 (binary
-`d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc`, both) are
-historical. a297c1a (binary
-`a946b53487819d8f84c87dbec09d642850fb7e162b492f6c713ce948fc7e159c`, both) and ab56712 (binary
-`a58dcdcdec6130e36b19192b745b337fd753ae02fb98eebc5f36e57b9ef9cb6b`, a
-launcher-contract client) is now historical. From Stack 6d04423, the kill-and-respawn
-variant needs 74394d3 or later, because there a lease renewal while attack
-is on sends nothing and needs no target. Until central-3ohd the older client
+`d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc`) are
+historical, along with a297c1a (binary
+`a946b53487819d8f84c87dbec09d642850fb7e162b492f6c713ce948fc7e159c`) and ab56712
+(binary `a58dcdcdec6130e36b19192b745b337fd753ae02fb98eebc5f36e57b9ef9cb6b`).
+Until central-3ohd the older client
 `d034b7eafae6a0c9cbd4461da6a09a847d61ba4a` (binary
 `6271c614d1668d2966f68867e2cdab50df6b94f4c8339a37c1750c564c460505`) also ran
 the routine journey for wire or transport changes; that is no longer a check.
@@ -187,13 +130,12 @@ X −934.1 (the strip is X −934 to −924).
 The client is frozen at eb68b87 as a test instrument (central-yzof.4), so no
 pin move is planned.
 
-Server move to f44aee1 (2026-11-29), client fb883ca, Stack a9dcfe6. The
-existing journeys were run twice each on f44aee1 and compared with four
-b395aee runs of the same journeys. The differences found, all listed:
+Server move to f44aee1 (2026-11-29), client fb883ca, Stack a9dcfe6.
+The routine runs on f44aee1 were compared with runs on b395aee.
 
 * **Every server line other than the movement samples is identical** across
-  all runs and both servers. Gameplay runs cover entry, target, melee, death,
-  respawn, camp and logout (22 routine lines, 32 kill-and-respawn lines).
+  the routine runs on both servers. The 22 lines cover entry, target, melee,
+  camp and logout.
 * **The movement samples and the pose saved and loaded from them differ by
   run**, in four shapes. In one, `moved` and `stopped` share sequence 0 at
   −931.25. In another they share sequence 0 at −931.875. In the other two,
@@ -207,9 +149,7 @@ b395aee runs of the same journeys. The differences found, all listed:
   animation 0, and a grounded z.
 
 Runs: f44aee1 `20261129T170855Z-c0877b`, `…171211Z-4c2a6b` (observer
-routine), `…170934Z-b3d806`, `…171249Z-980772` (observer kill-respawn),
-`…171034Z-933b19`, `…171349Z-d7b575` (client-api routine),
-`…171112Z-beece0`, `…171427Z-fc506b` (client-api kill-respawn).
+routine), `…171034Z-933b19`, `…171349Z-d7b575` (client-api routine).
 b395aee `…171528Z-a7db21`,
 `…165743Z-54bd63`, `…171606Z-8a99b8`, `…165821Z-cc7ec5`, `…171706Z-d35ac3`,
 `…165921Z-7dedff`, `…171744Z-fb5855` and `…165959Z-217105`.
@@ -228,9 +168,7 @@ Qualification on merged c2d8454:
 | Journey | Run |
 | --- | --- |
 | Observer, routine | `20261129T214119Z-685354` |
-| Observer, kill-respawn | `…214158Z-b656d7` |
 | Client-api, routine | `…214258Z-bfb74a` |
-| Client-api, kill-respawn | `…214338Z-1150c3` |
 | Motion, observer | `…214441Z-875174` |
 | Motion, client-api | `…214624Z-d7b134` |
 
@@ -253,21 +191,16 @@ Qualification on merged d09feeb:
 | Journey | Run |
 | --- | --- |
 | Observer, routine | `20261129T162323Z-9b8df0` |
-| Observer, kill-respawn | `…162402Z-ba0209` |
 | Client-api, routine | `…162501Z-93f8e9` |
-| Client-api, kill-respawn | `…162538Z-1dd0fe` |
 
-With the session-end check, on Stack de8eca7 (client pinned, so both
-contracts are required), the four gameplay runs passed:
+Both routine runs with the session-end check passed on Stack de8eca7:
 
 | Journey | Run |
 | --- | --- |
 | Observer, routine | `20261129T050154Z-969333` |
-| Observer, kill-respawn | `…050232Z-ae33d3` |
 | Client-api, routine | `…050332Z-6d6550` |
-| Client-api, kill-respawn | `…050410Z-08bada` |
 
-The four gameplay runs record the flag false and `transactions_blocked_by`
+Both routine runs record the flag false and `transactions_blocked_by`
 null before camp, during camp and before the relog's logout. a297c1a has no
 `transactions_blocked_by` and was not run with the check.
 
@@ -276,51 +209,14 @@ Qualification on merged ba3f8c3:
 | Journey | Run |
 | --- | --- |
 | Observer, routine | `20261129T044733Z-2e143c` |
-| Observer, kill-respawn | `…044811Z-1f3562` |
 | Client-api, routine | `…044910Z-d1858e` |
-| Client-api, kill-respawn | `…044948Z-db4a47` |
-
-* **Attack receipt (new, kill-and-respawn, Stack 3e87f3e, runs
-  `20261129T013722Z-8eaf26` observer and `…013822Z-ad6d8c` client-api).** The
-  re-arm's receipt ended `confirmed`, with `ack_to_swing_ms` 3646 (observer)
-  and 3643 (client-api),
-  `loss_since_on {0, 0}`, and `target_command` `journey-target-1`. The first
-  swing after the on, about 156 ms later, was passed over. The second swing
-  confirmed the receipt about 262 ms after it arrived, which matches the 250
-  ms riposte hold. In the observer that swing was wire sequence 14, server
-  hit 3 on incarnation 1, 3.655 s after the on was sent. The routine
-  `journey-attack-1` ends `unknown` / `superseded_by_safety_command`: its
-  only swing came about 160 ms after the on, before its off. Both targets
-  end `unknown` / `no_server_receipt_in_protocol`. After the respawn the
-  re-arm's receipt is unchanged, still confirmed against incarnation 1. The
-  resumed `OP_Damage` on incarnation 2 is untagged (`command_id` null).
-  Renewals k2–k4 were accepted before the re-arm's confirmation time. On
-  Stack f141624 (runs `20261129T015620Z-1e2f21` observer and
-  `…015720Z-ab030f` client-api) the sampled states were `accepted`, `sent`,
-  `confirmed`, and k2–k4 were sent while the re-arm read `sent`. The
-  observer put the server's ACK of the on 1.1 ms after its send and the
-  swing 3651.7 ms after that ACK, against the client's 3647 ms. The
-  observer measured about 5 ms more than the client in every observer run
-  (3652.3 vs 3647 in `…015442Z-b628bf`). The earlier swing was 151 ms
-  after the ACK. On the reviewed Stack 57cd5db all four gameplay runs passed
-  with the client pinned, so attack confirmation was required:
-  * observer routine `20261129T020429Z-47e7da`;
-  * observer kill-respawn `…020507Z-c5580d`;
-  * client-api routine `…020607Z-b40387`;
-  * client-api kill-respawn `…020645Z-e6765c`.
-
-  In the two kill-respawn runs the implied send-to-ACK was 12 and 11 ms,
-  and the receipt confirmed 272 and 262 ms after its swing. The observer
-  saw the ACK 1.5 ms after the send, and the swing 3652.0 ms after the ACK
-  against the claim of 3646. The claim was understated by 6 ms.
 
 The client's own send `reason` (bump-eqoxide PR 8) shows the move-to-rest
 variation with 74394d3. Across 18 runs the move command produced
 `[moving, rest]` 9 times (two or three server samples) and `[rest]` alone 9
 times (one sample logged `moved` and `stopped`). Examples: `20261128T214219Z-796b96` and `…214257Z-1078ac`
 (`[rest]`), and `…214335Z-376516` and `…220230Z-74f412`
-(`[moving, rest]`). Camp with attack on is asserted by the kill-and-respawn
-variant from this pin on.
+(`[moving, rest]`).
 
 One-time preparation loads the runtime image into the harness data root:
 
@@ -337,7 +233,10 @@ scripts/qeynos2-journey build-server --repo /abs/bump-eqemu-rust --commit FULL_S
 
 This writes `build.json` with the commit, tree, source archive hash, test
 summaries and binary hash, plus the binary itself, under
-`~/.local/state/eqemu-rust-journey/builds/`.
+`~/.local/state/eqemu-rust-journey/builds/`. With `build-server --patch FILE`,
+the patch is applied to the export before building. `build.json` records its
+path and hash and records the unit test exit as `test_exit` without withholding
+the binary.
 
 ## Native baseline
 
@@ -400,7 +299,6 @@ human monk on its first login. Content-only fixture rules:
 * The rat cannot flee (ability 21). Native NPCs flee when hurt. In run
   `051727Z-e4c0c6` the rat fled at 9% and the client could not reach it. The
   Rust rat never flees, so this is a fixture rule on both servers too.
-* kill-respawn sets spawn 10863's respawn time to 10 s with no variance.
 
 Native has no typed trace, so its milestones check outcomes only
 (`fixture.NATIVE_VARIANTS`):
@@ -412,8 +310,6 @@ Native has no typed trace, so its milestones check outcomes only
 | `move`, `stop` | The client's update is on the wire, and it rests west of the seed. |
 | `target` | The client's target is the fixture rat. |
 | `hit` | A player `OP_Damage` on the rat is on the wire. A miss (damage 0) counts. |
-| `kill` | Attack is renewed every 2 s until `OP_Death` for the rat, within 120 s. |
-| `respawn` | A spawn packet for an `a_large_rat` arrives 5-30 s after the death. Native sends it as `0x5089`, the Rust server as `OP_NewSpawn` `0x6097`. |
 | `camp` | The client exits 0 with `camped`. Native closes the session when the camp completes, so `observed` is `server_disconnect`. |
 | `restart` | Zone and world stop and start again. |
 | `relog` | The client is Ready within 0.5 units of its camp position. SIGTERM ends it with `signal_logout`, `observed` `server_disconnect`, because native closes the session on `OP_Logout`. |
@@ -688,10 +584,10 @@ native runs. Then, by phase (`entry`, `gameplay` and `relog`, as in
   at entry and at relog (the saved position) and the client's last
   position, each within 1 unit per axis of native, and the self spawn's
   heading within 64 of 4096; the number of client
-  position updates within half to twice the native range; and, for
-  kill-and-respawn, the respawn delay within 3 s of native (native times it
-  from `OP_Death`, the Rust journey from the delete). Each tolerance
-  is widened by the two native runs' own spread.
+  position updates within half to twice the native range. For archived
+  kill-respawn runs, the respawn delay must be within 3 s of native. The
+  native run times it from `OP_Death` and the Rust run from the delete.
+  The two native runs' own spread widens each tolerance.
 
 Every remaining difference must match a row of the Rust repository's
 `native-differences.json`, a JSON array agreed with its owner:
@@ -790,17 +686,14 @@ client that reports rest itself may do, or after it. `stop.evidence` records
 
 The journey never uses command receipts or client events as evidence of an
 effect. Effects are proven by the server trace, by ACKed wire replies, and by
-client log lines. Receipts are checked only as the client's own claims: lease
-renewals in kill-and-respawn, and `attack_receipt`, which cross-checks the
-client's confirmed attack against the wire and the server trace. Server trace parsing lives only in `servertrace.py`. Its shapes are
+client log lines. Server trace parsing lives only in `servertrace.py`. Its shapes are
 closed and mirror the server's single emitter, `src/rof2/trace.rs`. A line in
 the `entry`, `gameplay`, `persistence` or `zone` family with an unknown stage,
 outcome, field set or field order fails the current milestone as a trace
 contract violation. This includes the exact detail of successful entry
 stages. A new server line therefore needs a matching parser change. Any
 `entry ... stage=gameplay outcome=rejected` line fails the milestone during
-which it appears, unless that milestone names the exact rejection it expects.
-A correct run logs none.
+which it appears.
 
 ## Launcher contract
 
@@ -863,8 +756,7 @@ change that touches wire or transport, and at any client pin move.
   bump-eqemu-rust PR 42, native's spawn-ID queue from then on). A new spawn must be a named NPC. Delivery is
   the client's own `acked_at_ms`/`ack_seq` report, checked for wrap-aware
   coverage. Rows still waiting for an ACK are read again. Each proof is
-  labelled `client_reported`, and respawn timing uses the client-reported
-  socket arrival (`arrived_at_ms`).
+  labelled `client_reported`.
 * `observer_self_check` is `not_applicable`, and `result.json` records
   `evidence_mode: client-api` and `known_traffic_control: false`. This mode's
   controls are offline (`tests/journey/test_wire.py`). A deliberately wrong
@@ -876,71 +768,7 @@ change that touches wire or transport, and at any client pin move.
   adds a row, and the journey still deduplicates by reliable sequence. Damage
   and health replies are counted again just before camp in both modes, so a
   late duplicate fails.
-* The milestones and every assertion are the same in both modes, except in
-  `attack_receipt`, and except that client-api mode does not convert an NPC
-  spawn on `0x5089`: from bump-eqemu-rust PR 24 (the routine pin a869a55) a
-  client-api kill-and-respawn run times out at `respawn`. In client-api mode its wire match compares the client's
-  trace with itself: only the pairing with the server `melee_hit` is
-  independent, and its timing rests on the client's own clock
-  (`timing_independent: false`). Observer mode adds the observer's own
-  timing check.
-
-## Kill-and-respawn variant
-
-`run --variant kill-respawn` starts the server in `qeynos2-hunting-fast`:
-the same content as `qeynos2-hunting`, with a 10 s respawn. It inserts five
-milestones between `hit` and `camp` and takes about 60 s. The routine run is
-unchanged and remains the default `--variant`.
-
-| Milestone | Passes when |
-| --- | --- |
-| `kill` | After the routine hit's `attack_off`, the variant re-arms. It renews the attack lease 1.0, 2.0 and 3.0 s after each observed hit, clear of the next swing due at 3.5 s, until `npc_died`, within 60 s. Any renewal the client refuses fails; each renewal's receipt is recorded as the client's own claim (`renewal_problem`), not asserted (central-yzof.5). Every `melee_hit`, including the routine first hit, is attributed to player→rat incarnation 1. HP falls from 11 to 0, each `hp_before` equals the previous `hp_after`, each hit does 1–8 damage, and only the last hit reaches 0. 1–11 hits are required in total (native usually needs 1–4); `melee_miss` lines are not hits. Each `melee_miss` has one ACKed player `0x6f15` with damage 0. Each hit that left the rat alive has one ACKed player `0x6f15` matching the trace and a `0x37b1` at its percent. The killing blow has either its own `0x6f15` and a 0 % health reply (the Rust server before central-yzof.14) or neither, with the death set's `OP_DeleteSpawn` (id 0, as native) on the wire. Health replies are 100 % or percents the chain reached. The client logs every hit that sent `0x6f15`, in order, with the same damage. No swing is refused before the death. |
-| `attack_receipt` | Asserted only with `run --attack-confirmation required`: it checks the client's receipt, not the server, and reads the client's packet trace (central-yzof.5). Otherwise it reads nothing and is `not_applicable`. **States.** `kill` samples the re-arm `journey-attack-k1`'s receipt every 0.1 s, and once before each renewal, while the rat lives. The distinct states must be `accepted` (optional), then `sent`, then `confirmed`, with no other state and none repeated. **Fields.** The receipt has exactly the evidence keys of bump-eqoxide a297c1a ("Attack receipts"): `kind` `attributed_swing`, `target_entity` the rat, `target_command` `journey-target-1`, an integer `combat_id`, `ack_to_swing_ms` ≥ 400, `loss_since_on` `{inbound_gaps: 0, resent: n ≥ 0}` and `packets` `[on, swing]`. The on must be the client-trace row of `journey-attack-k1`'s reliable `OP_AutoAttack 1`. The swing must be a reliable inbound `OP_Damage` from the player on the rat, with a weapon type (0, 1, 4 or 36), no spell (`0xFFFF`) and damage ≥ 0. **Cross-check.** The swing's reliable sequence must name exactly one ACKed `OP_Damage` from the wire evidence with the same body, and every copy of that sequence to that peer must carry the same body. That reply's paired server `melee_hit` must be from the player on incarnation 1 with the same damage (a confirming swing that missed, possible from central-yzof.13, has no hit to pair with and fails this client check), and it must not be the routine hit before the re-arm. **Timing.** The client clock uses the trace's `at_ms`. The ACK the claim implies (swing arrival minus `ack_to_swing_ms`) must come 0–250 ms after the on's send. That is a loopback fixture assumption (live: about 11 ms), and it stops a false claim from hiding a skipped swing in client-api mode. Every earlier player swing on the rat after the on must have arrived under 400 ms after that implied ACK. The receipt's `updated_at_ms` must be at least 250 ms after the swing's arrival (the riposte hold). Receipts and trace share the client's clock origin (a297c1a `control.rs:340,391`). In observer mode the observer also captures the server's own session ACK covering the on (`observer.py` keeps server ACKs). The observed swing minus that ACK must be at least 390 ms (400 ms less 10 ms of capture jitter), while the claim itself must be at least 400. The bound on the claim is one-sided. The claim may not exceed the observed gap by more than 10 ms. It may fall up to 250 ms short, because the client stamps the ACK when it processes it (live: about 5 ms short). Every earlier swing after the on must arrive under 410 ms after the observed ACK. In this fixture nothing else disqualifies a swing (no ripostes, no casts, and no inbound gaps per `loss_since_on`), so a skipped qualifying swing fails. Every copy of the confirming sequence is checked again at camp. A mismatch is a finding against the client. **Others.** `journey-target-1` ends `unknown`. When requested, the renewals are checked as they settle: `applied_local` / `lease_extended`, never confirmed (`kill` itself records them as the client's claims). Timings are recorded before any assertion, so an `unknown` receipt still reports them. When confirmation is not required, every receipt read is best-effort: an error is recorded and the milestone stays `not_applicable`, and sampling errors during `kill` are recorded, not raised. Also recorded as observations, whose read errors are recorded and never fatal: `journey-attack-1`'s receipt, and the renewals sent while the re-arm read `sent`. In `respawn`, `journey-target-respawned` must end `unknown`. That milestone also records the re-arm's receipt after the resumed swing and the trace row of the resumed `OP_Damage`. |
-| `death` | Exactly one `npc_died` occurs for the rat's entity, incarnation, spawn and NPC type on the active attempt, after the final hit. One ACKed `OP_DeleteSpawn` `0x7280` names the rat: in the death burst (the Rust server before central-yzof.14), or as native's empty corpse decays about 1 s after the death set, whose own `0x7280` is for id 0 (at most one other `0x7280`, for id 0, is allowed). No spawn under the rat's ID and no rat spawn under any ID has arrived since the first hit, and the client's ready, untruncated roster drops the rat's entry. |
-| `no_swing_after_death` | For 4.5 s after the death was first seen (one 3.5 s swing interval plus margin), the client still reports `attack_on` after the full interval, and the server logs no `attack_armed`, `melee_hit`, `melee_miss` or `melee_refused`, including in the final snapshot. The rat's own `npc_hit` and `npc_miss` lines stop at its death and are not swings here. As an observation only, the variant also sends a `target` for the dead ID and records the client's answer and final receipt. Headless refuses it locally. If the client reports it as sent, the server must log exactly `rejected unpublished_target opcode=0x075d`: the kill removed the peer's binding, so the ID resolves to nothing. No `targeted` line may follow the death. |
-| `respawn` | Exactly one `zone outcome=npc_respawned` occurs for the same spawn and NPC type as a new rat: a new entity ID from the spawn-ID queue, as native assigns it (bump-eqemu-rust PR 42), or, from servers before it, the same entity with a higher incarnation. From here the journey follows the respawn's entity. One ACKed NPC spawn arrives for that entity, after the delete: `0x5089` with the `OP_NewSpawn` body, as native sends a respawn (bump-eqemu-rust PR 24; `0x6097` from servers before it). It is an NPC named `a_large_rat` at 100 % HP, 5–20 s after the delete on the wire. The roster regains the rat, and re-targeting yields `targeted ... incarnation=<new>` and the client's state names the rat again, with no `0x58e2`. No swing or target is logged between the death and that re-target. **Swings then resume with no new attack-on.** The client still reports `attack_on` at the re-target. Within 4.5 s the server logs a player swing on the new incarnation: a `melee_hit` from 11 HP with ACKed damage and health replies that match, or a `melee_miss` with its damage-0 reply. The delete the respawn is timed from is the rat's own `0x7280`, which on native is the corpse's, about 1 s after the death. No `attack_armed`, `melee_refused` or `attack_off` comes in between. From the re-arm to that resumed `OP_Damage`, there is exactly one client `OP_AutoAttack 1` and no `OP_AutoAttack 0`. That one packet must be the re-arm, sent before the death (observer mode), or carry `command_id` `journey-attack-k1` (client-api mode). Any row whose on/off byte cannot be read fails. Every lease renewal must settle to `applied_local` with `lease_extended` evidence extending `journey-attack-k1`. The renewals are serialized with the variant's own commands, and the last one is made just before the re-target. This is checked on the wire by the observer (observer mode) or in the client's own packet trace (client-api mode); in observer mode no milestone of routine or kill-and-respawn reads the client's packet trace, except `attack_receipt` when it is requested (central-yzof.5). Attack stays on into `camp`. Only observer mode covers the whole camp. The client trace dies with the client, so in client-api mode the check covers the camp up to the last trace read before exit, at most about 0.1 s earlier, and records that gap as `client_trace_last_read_before_exit_s`. Before the camp command the variant makes one settled renewal and confirms `attack_on`. Camping with attack on must then send exactly one `OP_AutoAttack 0` and no `OP_AutoAttack 1`, checked by the observer (observer mode; the camp command must follow the renewal within 1 s, and the attack-off must come within 2 s of the camp command and before the renewed lease could expire, so a lease expiry cannot stand in for it) or the client trace (client-api mode). |
-
-Server facts at bump-eqemu-rust `75e8ffdf8393be1e6a38697c4798e13d7818073c`:
-
-* Swings repeat every 3.5 s (`src/rof2/melee.rs:10`). A repeated
-  `OP_AutoAttack` while armed is ignored (`src/rof2/play.rs:177-179`), so
-  lease renewals do not change the cadence.
-* The fast mode is in `src/main.rs:22-29`, with a 10 s respawn
-  (`src/rof2/content.rs:166`). The ordinary mode respawns after 640 s
-  (`src/rof2/content.rs:137`).
-* After the kill the peer's binding for the wire ID is removed
-  (`src/rof2/front/zone.rs:437-439`). A later `OP_TargetMouse` for it
-  resolves to nothing (`front/zone.rs:486-493`) and is rejected as
-  `unpublished_target` (`src/rof2/play.rs:159-161`). An attack-on after the
-  kill is rejected as `no_target` (`play.rs:180`), so the variant never renews
-  the lease near a swing.
-* Death sends `OP_DeleteSpawn` `0x7280`, 5 bytes `[id_lo, id_hi, 0, 0, 1]`
-  (`src/rof2/wire.rs:37`, `wire.rs:252-255`). Respawn sends `OP_NewSpawn`
-  `0x6097` built by the same `spawn_packet` as the zone-entry spawn, at hp 100
-  (`wire.rs:38`, `wire.rs:152-189`, `src/rof2/front/zone.rs:436-444`).
-* `zone outcome=npc_respawned ...` has no attempt field
-  (`src/rof2/trace.rs:233-240`). `npc_died` is a gameplay line
-  (`trace.rs:264-271`).
-* `kill()` clears the target of every player who had the dead NPC targeted,
-  without a trace line. At 75e8ffd it also cancelled their auto-attack
-  (`src/rof2/zone.rs:524-531`). From b395aee it keeps auto-attack waiting
-  without a target (`zone.rs:535`, `melee.rs:48`), so no swing resolves
-  until a new target. A client therefore cannot reach the server's three
-  `stale_target` paths after a kill: no due swing has a target, and headless refuses a
-  `target` or `attack` for an entity missing from its roster. The three server
-  `stale_target` paths (`OP_TargetMouse`, `OP_AutoAttack` and a due swing) are
-  covered by the server's own tests, not by this journey.
-* After the kill the server keeps auto-attack waiting without a target
-  (`src/rof2/zone.rs:535`, `melee.rs:48`). A re-target resumes it from the
-  existing timer (`play.rs:168`, `melee.rs:58`). Native does the same on an
-  NPC kill: the kill path clears only the killer's target and leaves
-  `auto_attack` on (zone/attack.cpp:2994-2995), and the attack timer swings
-  again once there is a target (zone/client_process.cpp:406). The variant keeps the client's attack on across the
-  10 s respawn by renewing the 5000 ms lease every 2 s from the death, which
-  needs bump-eqoxide 74394d3 or later. There a renewal while attack is on
-  sends nothing on the wire and needs no target. Older clients refuse the
-  renewal without a target, or re-send `OP_AutoAttack 1`, so they fail
-  `respawn`.
+* Both modes run the same routine milestones and assertions.
 
 ## Motion variant (retired)
 
