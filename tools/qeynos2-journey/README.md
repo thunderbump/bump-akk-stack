@@ -704,7 +704,8 @@ The session was handed off by the stock-client automation thread (Brian approved
 docker build -t eqemu-stock-client:1 tools/qeynos2-journey/stock
 docker save -o /private/eqemu-stock-client-1.tar eqemu-stock-client:1
 scripts/qeynos2-journey prepare-image --archive /private/eqemu-stock-client-1.tar --image eqemu-stock-client:1
-# once: the client copy and Wine prefix, under STATE_ROOT/stock-client/
+# once, and again on a copy prepared without the flag (before central-igif): the client copy and Wine prefix,
+# under STATE_ROOT/stock-client/
 scripts/qeynos2-journey stock-prepare --opcodes /abs/bump-EQEmu/utils/patches/patch_RoF2.conf
 # each run, Rust (build-server's binary) or native (--native BUNDLE in place of --server/--server-revision)
 scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA
@@ -720,9 +721,10 @@ pinned `eqgame.exe` (`2a8702ad…`).
 - It copies the folder (without Brian's `/eq` Proton prefix) to `stock-client/game/`.
 - In `eqclient.ini` it sets a 1024x768 window at offset 0 and `Log=TRUE`, because the session reads the chat log.
   `eqhost.txt` points at 127.0.0.1:5999.
-- `--large-address-aware` sets that PE flag in the copy's `eqgame.exe` (central-igif), never in the source;
-  `prepared.json` and each run's `stock-result.json` (`client_build`) record both hashes, and the hold manifest
-  hashes the copy the client ran.
+- It sets the large-address-aware PE flag in the copy's `eqgame.exe` (central-igif), never in the source;
+  `--no-large-address-aware` leaves the copy as Brian's. `prepared.json` and each run's `stock-result.json`
+  (`client_build`) record both hashes, and the hold manifest hashes the copy the client ran. It refuses a
+  `stock-client/game` that is a link or not a directory of its own, before copying anything.
 - It installs Clientab's window layout and hotbars (`stock/UI_Clientab_nativeq2.ini`, `stock/Clientab_nativeq2.ini`,
   written by the client in the session the click positions were measured in). Without them the client opens
   its Copy Layout window over the 3D view on every login.
@@ -752,12 +754,18 @@ None of these files is in git or in the image.
 - **Round 2 (`--relog`):** the client records `/loc` before the first camp and after logging back in
   (`summary.txt`), as evidence; the gate uses the client's own `OP_ClientUpdate` positions. The rat respawned 10 s
   after the first kill, at its spawn point beside the camp, and F8 targets it.
-- **Known freeze (central-igif):** in 3 of 8 two-round runs on 2026-12-02 (native and Rust alike) the client froze
-  while loading its third character select of the session, the one after the second camp. Its log stops at
-  "Clearing display buffers." or "Resetting game UI.", the screen is black, and it never sends
-  `OP_WorldClientReady`; the server side had completed. The first return never froze (18 runs). The exit to server
-  select requires the client's "Quitting normally" after the Quit click, so a freeze is a FAIL at `server_select`,
-  not a pass. This is why the second round is opt-in.
+- **Known freeze (central-igif):** the client sometimes freezes while loading its third character select of the
+  session, the one after the second camp. Its log stops at "Clearing display buffers." or "Resetting game UI.",
+  the screen is black, and it never sends `OP_WorldClientReady`; the server side had completed. Two-round runs on
+  2026-12-02/03, native and Rust alike:
+  - without the large-address-aware flag: 3 of 8 froze;
+  - with it (`stock-prepare`'s default): 1 of 15 froze, with 4 GB of unfragmented address space, so address space
+    is not the whole cause (`runs/bump-akk-stack/20261202-stock-laa/report.md`, `20261203-stock-defaults`).
+
+  The first return to character select has never frozen (more than 30 runs). So `stock-run` stays one round by
+  default and the log-back-in round is opt-in (Brian, 2026-12-03: a player seldom logs straight back in). The
+  exit to server select requires the client's "Quitting normally" after the Quit click, so a freeze is a FAIL at
+  `server_select`, never a pass.
 - **Afterwards:** stock-run touches `hold-stop`, waits for the hold's result, and writes
   `stock-client/runs/STAMP-native|rust/`:
   - `stock-result.json`, `report.md`;

@@ -96,6 +96,10 @@ def prepare(args) -> int:
     root = stock_root(args)
     source = Path(args.source).expanduser().resolve()
     game = root / "game"
+    # The copy must be a real directory of its own: rsync would follow a game/ link into the source, and the
+    # large-address-aware patch would then rewrite Brian's eqgame.exe.
+    if game.is_symlink() or (game.exists() and (not game.is_dir() or game.resolve() != game)):
+        raise H.UsageError(f"{game} is a link or not a directory of its own; refusing to copy into it")
     if game.is_relative_to(source) or not (source / "eqgame.exe").is_file():
         raise H.UsageError(f"--source {source} must hold eqgame.exe and must not contain {game}")
     if H.sha256(source / "eqgame.exe") != EQGAME_SHA256:
@@ -112,9 +116,11 @@ def prepare(args) -> int:
     for name in LAYOUT_FILES:
         shutil.copy2(STOCK_DIR / name, game / name)
     record["eqgame_sha256_source"] = H.sha256(source / "eqgame.exe")
-    if args.large_address_aware:
+    # On by default (central-igif): without it the client froze at its third character select in 3 of 8 two-round
+    # runs; with it, in 1 of 15 (runs/bump-akk-stack/20261202-stock-laa/report.md and 20261203-stock-defaults).
+    if not args.no_large_address_aware:
         set_large_address_aware(game / "eqgame.exe")
-    record["large_address_aware"] = bool(args.large_address_aware)
+    record["large_address_aware"] = not args.no_large_address_aware
     record["eqgame_sha256"] = H.sha256(game / "eqgame.exe")  # the copy the client runs
     # What stock-run restores before each session: the top-level files and the settings files' contents.
     pristine = root / "pristine"
@@ -301,10 +307,10 @@ def stock_run(args) -> int:
     # native the kill, on a server without the death set the rat's despawn.
     played = (result.get("facts") or {}).get("rounds") or []
     result["status"] = ("PASS" if client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
-                        and len(played) == (2 if args.relog else 1)
+                        and len(played) == rounds
                         and all(r.get("kill_within_cap") for r in played)
                         # the log-back-in round must start where the camp left the client, measured
-                        and (not args.relog or SC.relog_ok(result["facts"], 2)) else "FAIL")
+                        and (rounds == 1 or SC.relog_ok(result["facts"], 2)) else "FAIL")
     result["finished_utc"] = H.utc()
     H.write_json(out / "stock-result.json", result)
     (out / "report.md").write_text(report(result))
