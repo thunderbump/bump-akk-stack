@@ -37,6 +37,7 @@ API_PORT = 18766
 SWINGS = ("melee_hit", "melee_miss")
 # The hold variant (central-9lwd, central-ojv4.3): one hand-played stock client session, no headless journey.
 HOLD_FILE = Path("/inputs/hold.json")  # {"account", "password"}: the stock client's throwaway login
+HOLD_FILE_2 = Path("/inputs/hold2.json")  # {"account", "password", "character"}: a second stock client's (native seeds it)
 HOLD_STOP = Path("/output/hold-stop")  # the host creates it when the session is over
 HOLD_TIMEOUT = 2700.0  # 45 minutes for one hand-played session
 HOLD_MAX_DATAGRAMS = 400000  # the routine journey captures about 900

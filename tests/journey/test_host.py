@@ -134,10 +134,11 @@ def guest_result(status="PASS", fail_at=None, reaped=True, names=F.GUEST, status
 class FakeDaemon:
     stop_complete = True
 
-    def __init__(self, state_root, run_id, network=False):
+    def __init__(self, state_root, run_id, network=False, memory_max="4G"):
         self.started = False
         self.record = {}
         self.network = network
+        self.memory_max = memory_max
         self.socket = Path("/run/fake.sock")
         type(self).last = self
 
@@ -250,11 +251,25 @@ class RunVerdict(unittest.TestCase):
         self.argv += ["--variant", "hold", "--sealed", "--stock-client", str(stock), "--server-revision", "a" * 40]
         code, result = self.run_with(guest=guest_result(names=F.VARIANTS["hold"]["milestones"]))
         self.assertEqual((code, result["status"], result["sealed"]), (0, "PASS", True))
-        self.assertFalse(FakeDaemon.last.network)
+        self.assertEqual((FakeDaemon.last.network, FakeDaemon.last.memory_max), (False, "4G"))
         self.assertEqual(FakeContainer.last_network, "none")
         self.assertEqual(FakeContainer.last_argv[-2:], ["--hold-address", "127.0.0.1"])
         manifest = json.loads((next((self.root / "runs").glob("*")) / "manifest.json").read_text())
         self.assertEqual((manifest["sealed"], manifest["published"], manifest["fixture"]), (True, None, F.HOLD_FIXTURE))
+
+    def test_a_second_account_is_a_sealed_hold_option_with_more_memory(self):
+        stock = self.root / "stock"
+        stock.mkdir()
+        for name in host.STOCK_CLIENT_FILES:
+            (stock / name).write_bytes(name.encode())
+        hold = ["--variant", "hold", "--stock-client", str(stock), "--server-revision", "a" * 40]
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(quiet(host.main, self.argv + hold + ["--second-account"]), host.EXIT_USAGE)
+        self.argv += hold + ["--sealed", "--second-account"]
+        code, result = self.run_with(guest=guest_result(names=F.VARIANTS["hold"]["milestones"]))
+        self.assertEqual((code, FakeDaemon.last.memory_max), (0, host.HOLD_MEMORY_MAX[True]))
+        inputs = next((self.root / "runs").glob("*")) / "inputs"
+        self.assertEqual(sorted(p.name for p in inputs.glob("hold*.json")), [])  # both throwaway logins removed
 
     def test_a_rust_hold_needs_its_revision_and_plain_observer_evidence(self):
         stock = str(self.root / "stock")

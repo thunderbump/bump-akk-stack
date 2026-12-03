@@ -3,15 +3,20 @@
 # (stock-run). Handed off by the stock-client automation thread (central-35hv); the steps are its
 # session.sh as used for the 2026-12-02 runs.
 #
-# Mounts: /state (game copy and Wine prefix), /out (evidence, rw), /hold.json (the hold's account, ro).
+# Mounts: /state (game copy and Wine prefix), /out (evidence, rw), /hold.json (the hold's account, ro: account,
+# password and, for a second client, character; Clientab when absent).
 # Env: FIGHT_CAP (s), RAT_X RAT_Y (screen position of a_large_rat001 after the walk), RUN_S WALK_S (s),
-# RELOG=1 to play the log-back-in round (stock-run --relog).
+# RELOG=1 to play the log-back-in round (stock-run --relog), DISPLAY_NUM (the X display number, 99).
+# Two clients (stock-run --clients 2, central-enys): PEER names the other client's character and /barrier (rw) is
+# shared. Each client touches /barrier/CHARACTER.zone, .target or .failed; AFTER_PEER=1 (the second client) waits
+# for the peer's .zone before it launches. Both clients then wait for each other in the zone, target the nearest
+# NPC with F8, wait for each other's target, and exit (no fight, no camp).
 # Writes /out/network-before.txt, network-after.txt, timeline.txt, summary.txt (key=value; the last line is
 # result=pass, result=fail step=NAME, or, when eqgame.exe had already exited at the failed step NAME,
 # result=fail step=client_exited exit_status=N at=NAME), screenshots, chatlog.txt, dbg.txt.
 # Exit 0 = every step reached, 1 = a step failed, 3 = the network check refused (nothing started).
 # Never starts LaunchPad.exe: eqgame.exe is run directly.
-E=/out; G=/state/game; export DISPLAY=:99
+E=/out; G=/state/game; D=${DISPLAY_NUM:-99}; export DISPLAY=:$D
 X=/tmp/eqgame-exit  # eqgame.exe's exit status, written when it exits
 CAP=${FIGHT_CAP:-90}; RAT_X=${RAT_X:-602}; RAT_Y=${RAT_Y:-500}; RUN_S=${RUN_S:-1.2}; WALK_S=${WALK_S:-1.5}
 netstate(){ echo "--- interfaces"; cat /proc/net/dev; echo "--- ipv4 routes"; cat /proc/net/route; echo "--- ipv6 routes"; cat /proc/net/ipv6_route; }
@@ -25,6 +30,8 @@ if [ "$ifs" != "lo " ] || [ "$routes" != 0 ]; then
 fi
 
 PW=$(sed -n 's/.*"password": *"\([^"]*\)".*/\1/p' /hold.json)
+ACCOUNT=$(sed -n 's/.*"account": *"\([^"]*\)".*/\1/p' /hold.json)
+CHAR=$(sed -n 's/.*"character": *"\([^"]*\)".*/\1/p' /hold.json); CHAR=${CHAR:-Clientab}
 T(){ echo "$1 $(date -u +%H:%M:%S.%N)" >> $E/timeline.txt; }
 S(){ echo "$1" >> $E/summary.txt; }
 shot(){ xwd -root -silent | convert xwd:- $E/$1.png; }
@@ -36,15 +43,19 @@ collect(){ cp $G/Logs/dbg.txt $E/dbg.txt 2>/dev/null; chat > $E/chatlog.txt; net
 fail(){
   if [ -e $X ]; then T "FAIL_client_exited_at_$1"; S "result=fail step=client_exited exit_status=$(cat $X) at=$1"
   else T "FAIL_$1"; S "result=fail step=$1"; fi
+  [ -n "$PEER" ] && touch /barrier/$CHAR.failed
   shot fail-$1; wineserver -k; collect; exit 1
 }
 dbg(){ tr -d '\r' < $G/Logs/dbg.txt 2>/dev/null; }
-chat(){ cat $G/Logs/eqlog_Clientab_*.txt 2>/dev/null | tr -d '\r'; }
+chat(){ cat $G/Logs/eqlog_${CHAR}_*.txt 2>/dev/null | tr -d '\r'; }
 # waitfor SOURCE PATTERN MIN_COUNT TIMEOUT_S
 waitfor(){ n=0; while [ $n -lt $(($4*2)) ]; do [ "$($1 | grep -cE "$2")" -ge $3 ] && return 0; sleep 0.5; n=$((n+1)); done; return 1; }
+# peerwait EVENT TIMEOUT_S: the other client's /barrier/PEER.EVENT; fails at once if the other client failed.
+peerwait(){ n=0; while [ $n -lt $(($2*2)) ]; do [ -e /barrier/$PEER.$1 ] && return 0; [ -e /barrier/$PEER.failed ] && return 1; sleep 0.5; n=$((n+1)); done; return 1; }
 
-Xvfb :99 -screen 0 1024x768x24 -nolisten tcp >/dev/null 2>&1 &
+Xvfb :$D -screen 0 1024x768x24 -nolisten tcp >/dev/null 2>&1 &
 sleep 2
+if [ "${AFTER_PEER:-0}" = 1 ]; then T wait_peer_zone; peerwait zone 600 || fail peer_zone_before_launch; fi
 mkdir -p $G/Logs; : > $G/Logs/dbg.txt
 cd $G; T launch
 ( DXVK_HUD=fps DXVK_LOG_PATH=$E WINEDEBUG=-all wine eqgame.exe patchme > $E/wine.log 2>&1; echo $? > $X ) &
@@ -52,7 +63,7 @@ waitfor dbg "INI file ./eqlsUIConfig.ini loaded" 1 60 || fail launch
 sleep 6; shot 01-eula; click 677 608; sleep 3
 for i in 1 2 3 4; do click 512 300; sleep 2.5; done; sleep 3
 shot 02-mainmenu; click 641 358; sleep 4
-click 700 357; sleep 0.4; for i in $(seq 14); do xdotool key --delay 50 BackSpace; done; xdotool type --delay 70 stockcap
+click 700 357; sleep 0.4; for i in $(seq 14); do xdotool key --delay 50 BackSpace; done; xdotool type --delay 70 "$ACCOUNT"
 click 645 420; sleep 0.4; printf %s "$PW" | xdotool type --delay 70 --file -; sleep 0.5
 T login_click; click 641 473; sleep 6; shot 03-serverselect
 click 322 301; sleep 1; T play_click; click 694 578
@@ -65,6 +76,22 @@ dbg | grep -q "Zone Connect" || fail enter_world
 waitfor chat "You have entered" 1 150 || fail zonein
 T zonein_logged; sleep 10; xdotool mousemove 700 250; shot 05-inzone
 S "hmd_failures=$(dbg | grep -c 'Failed to init HMD')"
+
+# Two clients: both in the zone at once, each targets the nearest NPC, then both exit.
+if [ -n "$PEER" ]; then
+  touch /barrier/$CHAR.zone
+  peerwait zone 600 || fail peer_zone
+  T both_in_zone
+  T target; xdotool key --delay 80 F8; sleep 1.5; xdotool mousemove 700 250; sleep 0.3; shot 08-targeted
+  RED=$(convert $E/08-targeted.png -crop 150x4+412+510 -format "%[fx:mean.r-mean.b]" info:)
+  S "target_bar_redness=$RED"
+  [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] || fail target
+  touch /barrier/$CHAR.target
+  peerwait target 300 || fail peer_target
+  T both_targeted; sleep 5; shot 09-both-targeted
+  wineserver -k; collect
+  S "result=pass"; exit 0
+fi
 
 T sit; cmd "/sit"; sleep 4; shot 06-sit; T stand; cmd "/stand"; sleep 3
 T run_down; xdotool keydown Up; sleep $RUN_S; xdotool keyup Up; T run_up; sleep 3

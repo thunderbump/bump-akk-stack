@@ -21,6 +21,8 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SERVER_SHA
 Optional checks, only for changes that touch them (Brian, 2026-12-03):
 
 - `--relog`: logging back in (camp, character select, the saved state on re-entry).
+- `--clients 2`: two players on two accounts in the zone at once (central-enys, for central-obxs); see
+  [Two clients](#two-clients-central-enys).
 - `run --variant routine`: saving across a server restart (`restart`, then `relog` at the saved pose), on the
   headless client.
 - `compare`: the byte-level, per-opcode comparison with native, against bump-eqemu-rust's
@@ -298,7 +300,10 @@ docker start eqemu-login-loginserver-1 eqemu-upstream-eqemu-server-1
 `hold` captures one hand-played stock RoF2 session against the same pinned
 bundle and fixture, or against a Rust server build. The headless client only seeds the character
 (`Clientab`) on account `stockcap`, whose throwaway password the host writes
-to `inputs/hold.json` and deletes after the run. Native gives clients the
+to `inputs/hold.json` and deletes after the run. A sealed hold with `--second-account` (central-enys) also writes
+`inputs/hold2.json` for a second client: account `stockcap2`, character `Clientcd`, also deleted after the run.
+Native's guest seeds `Clientcd` with a second headless login (`client0-seed2`) before the capture starts; the ready
+line adds `hold2`. The Rust guest does not read it: a Rust hold admits only `stockcap` until central-obxs. Native gives clients the
 address `fixture.HOLD_ADDRESS` (192.168.1.230, the one Brian approved) for
 world and zone, so the login server's local-address
 choice and the zone's IP-keyed auth both see one address.
@@ -345,7 +350,7 @@ that daemon with `--network container:NAME --label LABEL`. It sees only `lo`
 and reaches login on 127.0.0.1:5999, world 9000 and zone 7001 (all UDP).
 Whoever runs it touches `output/hold-stop` when done. The run's daemon
 lives at most an hour (`RuntimeMaxSec`), and the whole unit, joiner
-included, is capped at 4 GB memory and 1024 tasks. Images loaded into the
+included, is capped at 4 GB memory (6 GB with `--second-account`) and 1024 tasks. Images loaded into the
 daemon persist in the harness data root.
 
 `--native-rule Category:Name=value` (repeatable, native only, test use)
@@ -414,6 +419,12 @@ pinned `eqgame.exe` (`2a8702ad…`).
     setup ("Failed to init HMD").
 
 None of these files is in git or in the image.
+
+It also makes the second client's instance, `stock-client/client2/` (central-enys), from the first: its own
+`game/` (the archives `.eqg .s3d .mp3 .zon .pfs`, 7.8 of 9.1 GB, hardlinked to the first copy, which the client only
+reads; every other file copied, so what the client writes stays in its own copy), Clientcd's layout files (the same
+two files under the second character's name), its own `pristine/`, a copy of the first's Wine prefix and its own
+home. `prepared.json` records it under `client2`. It is remade on every `stock-prepare`.
 
 **stock-run**, one command for both servers:
 - **The hold:** `run --variant hold --sealed` with the copy as `--stock-client`, so the manifest hashes it.
@@ -495,6 +506,43 @@ compared with the references' same round: one round by default, two with `--relo
   - the corpse's lifetime: an empty corpse decays after 1 s, one with loot stays.
 
 A native run should list no differences.
+
+#### Two clients (central-enys)
+
+`stock-run --clients 2` checks concurrent players from two accounts (central-obxs, Brian, 2026-12-02):
+
+```sh
+scripts/qeynos2-journey stock-run --native BUNDLE --clients 2
+scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clients 2
+```
+
+- **The hold:** `run --variant hold --sealed --second-account`: a second login (`stockcap2`, character `Clientcd`,
+  seeded by native) in `hold2.json`, and a 6 GB unit for two 1536 MB clients.
+- **The clients:** two containers join the hold, each with its own instance (`stock-client/` and
+  `stock-client/client2/`), Xvfb display (:99 and :100: X's abstract socket belongs to the network namespace
+  they share) and `/out` (`client/`, `client2/`). Both run the sealed check. `--cpus` is per client.
+- **The session:** the first client logs in as before and enters the zone. The second launches only once the first
+  is in the zone. Each then waits for the other in the zone, targets the nearest NPC with F8 (both get
+  a_large_rat000), waits for the other's target, and exits. No fight and no camp. They meet through files in a
+  shared `barrier/` folder (`CHARACTER.zone`, `.target`, `.failed`); a client that fails touches `.failed`, so the
+  other stops waiting.
+- **One transcript per client:** `transcript-Clientab.jsonl` and `transcript-Clientcd.jsonl` beside the report,
+  split from the hold's. A zone session belongs to the character its `OP_ZoneEntry` names. Login and world sessions
+  carry no name in the clear: those that start before the first client's zone session are the first client's, the
+  rest the second's (the second launches only after the first is in the zone). Rows without a checked CRC are the
+  native seeds' leftovers and in neither.
+- **Status:** `PASS` when both sessions passed, the hold passed and each client was sent the other's spawn under
+  the ID the other client's own `OP_ClientUpdate`s carry (`peer_seen`: the live client, not a stale spawn).
+- **Comparison** (`stockcompare.compare_two`), per client, named `CHARACTER.check`, against `stock-client/references-two/`
+  (promoted by hand as above; a Rust run refuses to start without one):
+  - exact: one zone session; `peer_seen`; the target's name and native's `OP_MobHealth` reply, where every
+    reference agrees;
+  - the server packet types per stream that every reference sent this client and the run did not, and the reverse,
+    without the timer types.
+- On a server that admits one account (Rust main before central-obxs, `20261203T062343Z-rust-two`), the login
+  server refuses the second account ("username and/or password were not valid"): the second client fails at
+  `charselect`, the first at `peer_zone`, and the report lists both clients' peer and target checks and the second
+  client's missing login, world and zone packet types.
 
 ## Transcripts
 
