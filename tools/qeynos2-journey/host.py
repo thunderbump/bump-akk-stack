@@ -35,7 +35,7 @@ import compare  # noqa: E402
 import fixture as F  # noqa: E402
 
 REPO = HERE.parent.parent
-HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "census.py", "wire.py", "launcher.py", "ctl.py", "waits.py",
+HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "wire.py", "launcher.py", "ctl.py", "waits.py",
                  "transcript.py", "native.py")
 DEFAULT_STATE_ROOT = Path.home() / ".local/state/eqemu-rust-journey"
 DEFAULT_IMAGE = "sha256:630e294d6568c1b5f253f2967c5704b52ee3d0e5f73db0ba2ab01de77e71e873"
@@ -564,8 +564,6 @@ def signals_deferred():
 
 
 def command_run(args) -> int:
-    if args.census and args.evidence == "client-api":
-        raise UsageError("--census opens a raw-socket capture; it cannot be combined with --evidence client-api")
     parked = getattr(args, "parked_waits", 0) or 0
     state_root = Path(args.state_root).expanduser().resolve()
     run_id = stamp() + "-" + secrets.token_hex(3)
@@ -578,7 +576,6 @@ def command_run(args) -> int:
         "exit_code": None, "first_failed_milestone": None, "failure": None, "started_utc": utc(),
         "harness": harness_identity(), "fixture": fixture_identity(), "image": args.image,
         "variant": args.variant, "server_mode": F.VARIANTS.get(args.variant, {}).get("server_mode"),
-        "census": args.census,
         "parked_waits": parked,  # replaced by the guest's summary when it reports one
         "evidence_mode": args.evidence, "known_traffic_control": args.evidence == "observer",
     }
@@ -603,7 +600,7 @@ def command_run(args) -> int:
         try:
             if bool(args.native) == bool(args.server):
                 raise UsageError("pass exactly one of --server (Rust) and --native (a prepare-native bundle)")
-            if args.native and (args.variant not in F.NATIVE_VARIANTS or args.evidence != "observer" or args.census
+            if args.native and (args.variant not in F.NATIVE_VARIANTS or args.evidence != "observer"
                                 or args.ctl or parked):
                 raise UsageError(f"--native runs {sorted(F.NATIVE_VARIANTS)} with observer evidence only")
             if args.native_rule and not args.native:
@@ -615,8 +612,8 @@ def command_run(args) -> int:
             hold = args.variant == "hold"
             if hold != bool(args.stock_client):
                 raise UsageError("the hold variant needs --stock-client; the others do not take it")
-            if hold and (args.census or args.ctl or parked or args.evidence != "observer"):
-                raise UsageError("the hold variant runs with observer evidence only, without --census, --ctl or "
+            if hold and (args.ctl or parked or args.evidence != "observer"):
+                raise UsageError("the hold variant runs with observer evidence only, without --ctl or "
                                  "--parked-waits")
             if args.sealed and not hold:
                 raise UsageError("--sealed is a hold option: it needs --variant hold")
@@ -696,7 +693,7 @@ def command_run(args) -> int:
                             argv += [a for rule in args.native_rule for a in ("--rule", rule)]
                         else:
                             argv = (["python3", "-B", "-s", "-E",
-                                     "/journey/census.py" if args.census else "/journey/guest.py", "--output", "/output",
+                                     "/journey/guest.py", "--output", "/output",
                                      "--server", "/inputs/server", "--client", "/inputs/client", "--maps", "/inputs/maps",
                                      "--variant", args.variant, "--evidence", args.evidence,
                                      "--launcher-contract", result["launcher_contract"],
@@ -1090,8 +1087,6 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--parked-waits", type=int, default=0, metavar="N",
                      help=f"hold N (only {F.WAIT_LIMIT}) predicate waits on the journey's client throughout "
                           "(clients with POST /v2/player/wait; not with the ctl variants)")
-    run.add_argument("--census", action="store_true",
-                     help="also record a passive datagram census (output/evidence/transport-census.json)")
     run.add_argument("--variant", choices=sorted(set(F.VARIANTS) | set(F.NATIVE_VARIANTS)), default="routine",
                      help="routine (default, ~40 s) or kill-respawn (fast-respawn mode, ~60 s); hold waits "
                           "for a hand-played stock client")
