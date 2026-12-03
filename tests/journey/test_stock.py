@@ -17,7 +17,7 @@ import stockcompare as SC  # noqa: E402
 
 NAMES = {"0x000d": "OP_ZoneEntry", "0x000c": "OP_ExpUpdate", "0x000b": "OP_ClientUpdate", "0x0001": "OP_TargetMouse", "0x0002": "OP_MobHealth", "0x0003": "OP_AutoAttack", "0x0004": "OP_Death",
          "0x0005": "OP_DeleteSpawn", "0x0006": "OP_Camp", "0x0007": "OP_Logout", "0x0008": "OP_CancelTrade",
-         "0x0009": "OP_WorldClientReady", "0x000a": "OP_Damage", "0x000e": "OP_ZoneChange"}
+         "0x0009": "OP_WorldClientReady", "0x000a": "OP_Damage", "0x000e": "OP_ZoneChange", "0x000f": "OP_SendCharInfo"}
 OPS = {v: k for k, v in NAMES.items()}
 
 
@@ -354,6 +354,84 @@ class TwoClients(unittest.TestCase):
                           "Clientcd.zone_server_types_missing"})
         self.assertEqual(SC.compare_two(rust, []), [{"check": "references", "run": "two clients",
                                                       "native": "no two-client reference"}])
+
+    def test_zoning_world_and_quit_login_follow_the_character(self):
+        rows = two_client_rows() + [
+            app(90.5, "login", "c2s", "OP_CancelTrade", client=31),
+            app(91, "world", "s2c", "OP_SendCharInfo", spawn("Clientab", 77), client=32),
+            app(91.1, "world", "c2s", "OP_WorldClientReady", client=32),
+            app(92, "qeytoqrg", "c2s", "OP_ZoneEntry", zone_entry("Clientab"), client=33),
+            app(95, "world", "s2c", "OP_SendCharInfo", spawn("Clientab", 77), client=42),
+            app(96, "world", "c2s", "OP_WorldClientReady", client=42),
+            app(96.3, "login", "c2s", "OP_CancelTrade", client=41),
+            app(97.1, "world", "s2c", "OP_SendCharInfo", spawn("Clientcd", 78), client=52),
+            app(97.2, "world", "c2s", "OP_WorldClientReady", client=52),
+            app(98, "login", "c2s", "OP_CancelTrade", client=51),
+            app(98.1, "world", "s2c", "OP_SendCharInfo", spawn("Clientab", 77) + spawn("Clientcd", 78), client=62),
+            app(98.2, "world", "c2s", "OP_WorldClientReady", client=62),
+            app(101, "login", "c2s", "OP_CancelTrade", client=61),  # refused, no nearby named world
+        ]
+        parts = SC.split(rows, NAMES, self.CHARACTERS)
+        self.assertEqual({r["client"] for r in parts["Clientab"]}, {11, 12, 13, 31, 32, 33, 41, 42})
+        self.assertEqual({r["client"] for r in parts["Clientcd"]}, {21, 22, 23, 51, 52, 61, 62})
+
+
+def two_zoning_rows() -> list[dict]:
+    """Both players meet in Qeynos2, then Clientab plays the routine in the Hills."""
+    rows = [r for r in two_client_rows() if r["t"] < 80]
+    rows += [dict(r, t=r["t"] + 68) for r in zoning_rows() if r["t"] in (1.5, 2.0, 2.02)]
+    rows += [
+        app(70.1, "zone", "c2s", "OP_ClientUpdate", update(77, -626.0), client=13),
+        app(70.9, "world", "s2c", "OP_SendCharInfo", spawn("Clientab", 77), client=32),
+        app(71, "world", "c2s", "OP_WorldClientReady", client=32),
+        app(72, "qeytoqrg", "c2s", "OP_ZoneEntry", zone_entry("Clientab"), client=33),
+        app(72.2, "qeytoqrg", "c2s", "OP_ClientUpdate", update(99, -626.0), client=33),
+    ]
+    for stream, port, back, start, character in (
+        ("qeytoqrg", 33, 42, 72, "Clientab"), ("zone", 23, 52, 71.5, "Clientcd"),
+    ):
+        rows += [dict(r, t=r["t"] + start, stream=stream, client=port)
+                 for r in session_rows(native=True) if r["stream"] == "zone"]
+        rows += [
+            app(start + 60.03, stream, "c2s", "OP_ClientUpdate", update(99 if port == 33 else 78), client=port),
+            app(start + 60.5, "world", "s2c", "OP_SendCharInfo", (character.encode() + b"\0").hex(), client=back),
+            app(start + 60.7, "world", "c2s", "OP_WorldClientReady", client=back),
+        ]
+    return sorted(rows, key=lambda r: r["t"])
+
+
+class TwoZoning(unittest.TestCase):
+    def facts(self, rows):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transcript.jsonl"
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            return SC.two_zoning_facts(path, NAMES, TwoClients.CHARACTERS, 90)
+
+    def test_a_native_run_matches_native_and_peers_use_qeynos2_ids(self):
+        native = self.facts(two_zoning_rows())
+        first, second = (native["clients"][c] for c in TwoClients.CHARACTERS)
+        self.assertEqual((first["path"], second["path"]), (["zone", "qeytoqrg"], ["zone"]))
+        self.assertEqual((first["player"], second["player"]), (77, 78))
+        self.assertEqual((first["peer_spawn_ids"], second["peer_spawn_ids"]), ([78], [77]))
+        self.assertEqual((first["round"]["zone_session"], second["round"]["zone_session"]), (33, 23))
+        self.assertEqual((first["round"]["return_s"], second["round"]["return_s"]), (0.7, 0.7))
+        self.assertEqual(SC.compare_two_zoning(native, [native]), [])
+        self.assertEqual(SC.compare_two_zoning(native, []),
+                         [{"check": "references", "run": "two clients in two zones", "native": "no reference"}])
+
+    def test_missing_crossing_wrong_reply_and_missing_kill_are_named(self):
+        rows = two_zoning_rows()
+        native = self.facts(rows)
+        no_hills = [r for r in rows if r["stream"] != "qeytoqrg"]
+        self.assertEqual({d["check"] for d in SC.compare_two_zoning(self.facts(no_hills), [native])},
+                         {"Clientab.path", "Clientab.round", "Clientab.qeytoqrg_server_types_missing"})
+        wrong_reply = [dict(r, body=r["body"][:-2] + "01") if r["t"] == 70.02 else r for r in rows]
+        self.assertEqual({d["check"] for d in SC.compare_two_zoning(self.facts(wrong_reply), [native])},
+                         {"Clientab.session1.zone_change_reply"})
+        no_kill = [r for r in rows if r["client"] != 23 or r.get("opcode") not in (OPS["OP_Death"], OPS["OP_DeleteSpawn"])]
+        self.assertEqual({d["check"] for d in SC.compare_two_zoning(self.facts(no_kill), [native])},
+                         {"Clientcd.sequence", "Clientcd.death", "Clientcd.death_set", "Clientcd.kill_within_cap",
+                          "Clientcd.attack_off_within_1s", "Clientcd.zone_server_types_missing"})
 
 
 class Copy(unittest.TestCase):
