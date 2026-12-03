@@ -59,9 +59,10 @@ SECOND_RAT_SPAWN_ID = 10865  # the Rust hunting modes' second rat (bump-eqemu-ru
 POLL = 0.5  # each transcript read decodes the whole capture so far: keep it off the one CPU
 
 
-def content_sql(variant: str, zoning: bool = False) -> str:
-    start = F.ZONING_START_XYZ if zoning else F.SEED_XYZ
-    heading = F.ZONING_START_HEADING if zoning else F.SEED_HEADING
+def content_sql(variant: str, zoning: bool = False, second_account: bool = False) -> str:
+    zoning_seed = zoning and not second_account
+    start = F.ZONING_START_XYZ if zoning_seed else F.SEED_XYZ
+    heading = F.ZONING_START_HEADING if zoning_seed else F.SEED_HEADING
     sql = [
         f"DELETE FROM spawn2 WHERE zone='{F.ZONE_NAME}' AND id NOT IN ({F.RAT_SPAWN_ID},{SECOND_RAT_SPAWN_ID})",
         f"UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber={F.ZONE_ID} AND version=0",
@@ -93,6 +94,8 @@ def content_sql(variant: str, zoning: bool = False) -> str:
             f"DELETE FROM spawn2 WHERE zone='{F.HILLS_ZONE_NAME}' AND id NOT IN ({F.HILLS_RAT_SPAWN_ID})",
             f"UPDATE spawn2 SET pathgrid=0 WHERE id={F.HILLS_RAT_SPAWN_ID}",
             no_flee.format(F.HILLS_RAT_NPC_TYPE),
+            # As in Qeynos2, the monk must survive the fight.
+            f"UPDATE npc_types SET mindmg=1, maxdmg=1 WHERE id={F.HILLS_RAT_NPC_TYPE}",
             f"UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber={F.HILLS_ZONE_ID} AND version=0",
         ]
     return ";\n".join(sql) + ";\n"
@@ -132,6 +135,7 @@ class NativeJourney(guest.Journey):
         super().__init__(args)
         self.native = Path(args.native)
         self.milestones = F.NATIVE_VARIANTS[self.variant]
+        self.second_account = self.variant == "hold" and guest.HOLD_FILE_2.is_file()
         self.rules = getattr(args, "rule", None) or []
         self.db = None
         # The address native gives clients for world and zone. Loopback, except in a hold run.
@@ -170,7 +174,7 @@ class NativeJourney(guest.Journey):
         version = self.sql("SELECT version,bots_version,custom_version FROM db_version;", capture=True)
         ev["db_version"] = version
         require(version == DB_VERSION, f"db_version {version!r}, want {DB_VERSION!r}")
-        content = content_sql(self.variant, self.zoning)
+        content = content_sql(self.variant, self.zoning, self.second_account)
         ev["content_sql"] = content
         self.sql(content)
         ev["rules"] = {}
@@ -302,7 +306,7 @@ class NativeJourney(guest.Journey):
         seed.exit = seed.stop(F.CHILD_STOP_TIMEOUT)
         ev["seed_exit"] = seed.exit
         require(seed.exit["group_absent"], "seed client processes remain")
-        if self.variant == "hold" and guest.HOLD_FILE_2.is_file():
+        if self.second_account:
             # The second stock client's account and character (central-enys), seeded the same way.
             second = json.loads(guest.HOLD_FILE_2.read_text())
             first = dict(self.profile["login"])
@@ -316,6 +320,15 @@ class NativeJourney(guest.Journey):
             ev["seed2_exit"] = seed2.exit
             require(seed2.exit["group_absent"], "second seed client processes remain")
             self.profile["login"] = first
+            if self.zoning:
+                # Both monks share the start_zones row. Move only Clientab after both seeds have exited.
+                x, y, z = F.ZONING_START_XYZ
+                heading = F.ZONING_START_HEADING
+                where = f"WHERE name='{F.CHARACTER}'"
+                self.sql(f"UPDATE character_data SET x={x}, y={y}, z={z}, heading={heading} {where};")
+                row = self.sql(f"SELECT zone_id,x,y,z,heading FROM character_data {where};", capture=True)
+                ev["zoning_start"] = row
+                require(tuple(map(float, row.split())) == (F.ZONE_ID, x, y, z, heading), f"zoning start {row!r}")
         del self.profile["login"]["character_create"]
 
     def m_entry(self, ev):

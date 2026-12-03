@@ -1,5 +1,7 @@
 """stock.py and stockcompare.py: the client copy's reset and the comparison rules, on synthetic rows."""
 import argparse
+import contextlib
+import io
 import json
 import os
 import struct
@@ -8,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "qeynos2-journey"))
 
@@ -558,13 +561,14 @@ class Copy(unittest.TestCase):
             with self.assertRaises(host.UsageError):
                 stock.stock_run(args)
 
-    def test_zoning_refuses_relog_and_two_clients(self):
+    def test_zoning_refuses_relog_with_either_client_count(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "stock-client"
             root.mkdir()
             (root / "prepared.json").write_text("{}")
-            for extra in (["--relog"], ["--clients", "2"]):
-                args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--native", "/n", "--zoning", *extra])
+            for clients in ("1", "2"):
+                args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--native", "/n", "--zoning",
+                                                "--relog", "--clients", clients])
                 with self.assertRaisesRegex(host.UsageError, "--zoning"):
                     stock.stock_run(args)
 
@@ -615,6 +619,24 @@ class Copy(unittest.TestCase):
         self.assertLess(check, script.index("Xvfb"))
         self.assertLess(check, script.index("wine eqgame.exe"))
         self.assertNotIn("LaunchPad", script.replace("Never starts LaunchPad.exe", ""))
+        network_check = script[:script.index("\nPW=")].replace("E=/out", 'E="$1"')
+        stub = '''
+cat(){ :; }
+tail(){
+  case "$3" in
+    /proc/net/dev) printf '%s\\n' "$INTERFACES" ;;
+    /proc/net/route) printf '%s' "$IPV4_ROUTE" ;;
+  esac
+}
+'''
+        for interfaces, route, code in (("lo:\neth0:", "", 3), ("eth0:", "", 3), ("lo:", "default route", 3),
+                                        ("lo:", "", 0)):
+            with self.subTest(interfaces=interfaces, route=route), tempfile.TemporaryDirectory() as tmp:
+                env = dict(os.environ, TWO_ZONES="1", INTERFACES=interfaces, IPV4_ROUTE=route)
+                run = subprocess.run(["sh", "-c", stub + network_check + "\nexit 0", "sh", tmp], env=env)
+                self.assertEqual(run.returncode, code)
+                if code == 3:
+                    self.assertIn("result=fail step=network", (Path(tmp) / "summary.txt").read_text())
 
     def test_a_client_that_exited_is_reported_with_its_exit_status(self):
         """session.sh's fail(), run with its tools stubbed: a dead client is named, a live one fails at its step."""
@@ -633,6 +655,123 @@ class Copy(unittest.TestCase):
                 self.assertEqual(" ".join(f"{k}={v}" for k, v in summary.items()), expected)
                 result = {"status": "FAIL", "server": "native", "references": [], "client": summary}
                 self.assertIn(expected, stock.report(result))
+
+
+class TwoZoningRun(unittest.TestCase):
+    CHARACTERS = ["Clientab", "Clientcd"]
+
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(tmp) / "stock-client"
+        (self.root / "client2/pristine").mkdir(parents=True)
+        for name, content in (("prepared.json", "{}"), ("patch_RoF2.conf", ""), ("client2/pristine/files.json", "[]")):
+            (self.root / name).write_text(content)
+        self.args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--server", "/s",
+                                             "--clients", "2", "--zoning", "--fight-cap", "75"])
+
+    def facts(self):
+        return {"characters": self.CHARACTERS, "clients": {
+            "Clientab": {"path": ["zone", "qeytoqrg"], "peer_seen": True, "sessions": [
+                {"zone_change_reply": {"zone_id": 4, "success": 1}}, {"zone_change_reply": None}],
+                "round": {"kill_within_cap": True, "camp_to_logout_s": 30}},
+            "Clientcd": {"path": ["zone"], "peer_seen": True, "sessions": [{"zone_change_reply": None}],
+                "round": {"kill_within_cap": True, "camp_to_logout_s": 30}},
+        }}
+
+    def transcript(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+        return path
+
+    def test_rust_refuses_a_reference_without_both_paths(self):
+        incomplete = self.transcript(self.root / "references-two-zoning/incomplete/transcript.jsonl")
+        facts = self.facts()
+        facts["clients"]["Clientab"]["path"] = ["zone"]
+        with mock.patch.object(SC, "two_zoning_facts", create=True, return_value=facts) as parse:
+            with self.assertRaisesRegex(host.UsageError, "references-two-zoning.*plays the two-client zoning paths"):
+                stock.stock_run(self.args)
+        parse.assert_called_once_with(incomplete, {}, self.CHARACTERS, 75)
+        self.assertFalse((self.root / "runs").exists())
+
+    def test_result_checks_both_clients_and_compares_only_eligible_references(self):
+        complete = self.transcript(self.root / "references-two-zoning/complete/transcript.jsonl")
+        incomplete = self.transcript(self.root / "references-two-zoning/incomplete/transcript.jsonl")
+        reference = self.facts()
+        reference["clients"]["Clientab"]["round"] = None  # Only the paths qualify the reference.
+        wrong_path = self.facts()
+        wrong_path["clients"]["Clientcd"]["path"] = ["zone", "qeytoqrg"]
+        hold_dir = self.root / "hold"
+        transcript = self.transcript(hold_dir / "output/evidence/transcript.jsonl")
+        ready = {"hold": str(hold_dir / "inputs/hold.json"), "hold2": str(hold_dir / "inputs/hold2.json"),
+                 "docker_host": "mock", "join_label": "mock", "container": "mock"}
+        differences = [{"check": "Clientab.round.example", "run": False, "native": True}]
+        scenarios = (
+            ("pass", None, None), ("client 1 summary", None, None), ("client 2 summary", None, None),
+            ("hold", None, None), ("client 1 peer", "Clientab", {"peer_seen": False}),
+            ("client 2 peer", "Clientcd", {"peer_seen": False}), ("path", "Clientab", {"path": ["zone"]}),
+            ("reply missing", "Clientab", {"sessions": []}),
+            ("wrong zone", "Clientab", {"sessions": [{"zone_change_reply": {"zone_id": 2, "success": 1}}]}),
+            ("failed crossing", "Clientab", {"sessions": [{"zone_change_reply": {"zone_id": 4, "success": 0}}]}),
+            ("no round", "Clientab", {"round": None}),
+            ("missed fight cap", "Clientcd", {"round": {"kill_within_cap": False, "camp_to_logout_s": 30}}),
+            ("no camp-to-logout time", "Clientcd", {"round": {"kill_within_cap": True, "camp_to_logout_s": None}}),
+        )
+        for i, (case, character, change) in enumerate(scenarios):
+            with self.subTest(case=case), contextlib.ExitStack() as stack:
+                run_facts = self.facts()
+                if character:
+                    run_facts["clients"][character].update(change)
+                hold = mock.Mock(stdout=io.StringIO(json.dumps(ready) + "\n"), returncode=0)
+                hold.communicate.return_value = ("", "")
+                session = mock.Mock(returncode=0)
+                session.communicate.return_value = ("", "")
+                processes = iter([hold, session, session])
+
+                def popen(*args, **kwargs):
+                    if hasattr(kwargs["stderr"], "close"):
+                        kwargs["stderr"].close()
+                    return next(processes)
+
+                launch = stack.enter_context(mock.patch.object(stock.subprocess, "Popen", side_effect=popen))
+                stack.enter_context(mock.patch.object(stock.subprocess, "run"))
+                stack.enter_context(mock.patch.object(stock, "reset_game"))
+                stack.enter_context(mock.patch.object(stock, "wait_for"))
+                stack.enter_context(mock.patch.object(host, "stamp", return_value=str(i)))
+                stack.enter_context(mock.patch.object(stock, "summary", side_effect=[
+                    {"result": "fail" if case == "client 1 summary" else "pass"},
+                    {"result": "fail" if case == "client 2 summary" else "pass"},
+                ]))
+                (hold_dir / "result.json").write_text(json.dumps({"status": "FAIL" if case == "hold" else "PASS"}))
+                parse = stack.enter_context(mock.patch.object(SC, "two_zoning_facts", create=True,
+                                                              side_effect=[reference, wrong_path, run_facts]))
+                compare = stack.enter_context(mock.patch.object(SC, "compare_two_zoning", create=True,
+                                                                return_value=differences))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                passed = case == "pass"
+                self.assertEqual(stock.stock_run(self.args), host.EXIT_PASS if passed else host.EXIT_FAIL)
+                self.assertEqual(parse.call_args_list, [mock.call(p, {}, self.CHARACTERS, 75)
+                                                       for p in (complete, incomplete, transcript)])
+                compare.assert_called_once_with(run_facts, [reference])
+                out = self.root / "runs" / f"{i}-rust-two-zoning"
+                result = json.loads((out / "stock-result.json").read_text())
+                self.assertEqual(result["status"], "PASS" if passed else "FAIL")
+                self.assertEqual(result["references"], [str(complete.parent)])
+                self.assertEqual(result["differences"], differences)
+                self.assertTrue(result["zoning"])
+                if passed:
+                    hold_argv, first, second = [call.args[0] for call in launch.call_args_list]
+                    for flag in ("--sealed", "--second-account", "--zoning"):
+                        self.assertIn(flag, hold_argv)
+                    for argv, env in ((first, {"PEER=Clientcd", "AFTER_PEER=0", "DISPLAY_NUM=99", "ZONING=1"}),
+                                      (second, {"PEER=Clientab", "AFTER_PEER=1", "DISPLAY_NUM=100"})):
+                        self.assertTrue((env | {"TWO_ZONES=1", "container:mock"}).issubset(argv))
+                    self.assertNotIn("ZONING=1", second)
+                    for c in self.CHARACTERS:
+                        self.assertTrue((out / f"transcript-{c}.jsonl").is_file())
+                    report = (out / "report.md").read_text()
+                    self.assertIn('path: `["zone", "qeytoqrg"]`', report)
+                    self.assertIn("#### Session 2", report)
+                    self.assertEqual(report.count("#### Round"), 2)
 
 
 if __name__ == "__main__":
