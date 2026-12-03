@@ -247,10 +247,7 @@ class Journey:
             error = source.error
             if error:
                 raise obs.ObserverError(f"{source.mode} evidence error: {error}")
-            try:
-                rows = source.rows
-            except OSError:  # a transient client API error: retry until the deadline
-                return None
+            rows = source.rows
             selected = predicate(rows)
             if not selected:
                 return None

@@ -103,7 +103,7 @@ class LateDuplicate(unittest.TestCase):
     """A second OP_Damage under a new sequence after the hit was checked fails the final count; a repeated
     health reply does not (native repeats one when combat starts)."""
 
-    def test_both_modes(self):
+    def test_rejects_late_duplicate_damage_and_allows_repeated_health(self):
         rows = [observed(11, 0x6F15, damage_body(2, 1, 2)),
                 observed(12, 0x37B1, struct.pack("<HB", 2, 81))]
         late = observed(30, 0x6F15, damage_body(2, 1, 2))
