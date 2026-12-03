@@ -521,6 +521,9 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --zoni
 One client, one login, no `--relog`. The hold is `run --variant hold --sealed --zoning`. Native also runs Qeynos
 Hills (`qeytoqrg`, zone 4) as a static zone on UDP 7002, and the transcript records that port as stream `qeytoqrg`.
 `--maps` must hold both zones' `.map` and `.wtr` files (`fixture.PINNED_MAPS`, `fixture.ZONING_MAPS`).
+The Hills files in `~/.local/state/eqemu-rust-journey/maps` were copied by hand from the akk-stack server's maps
+install (`server/maps/base/qeytoqrg.map` and `server/maps/water/qeytoqrg.wtr`, git-ignored; Akkadius/eqemu-maps
+1.0.2).
 
 The flow, read from native's `zone_points`, the pinned maps and their water maps (`.wtr` zone-line regions), not
 guessed:
