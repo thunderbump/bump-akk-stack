@@ -238,6 +238,17 @@ class Copy(unittest.TestCase):
                 stock.command_stock_prepare(args)
             self.assertFalse((Path(tmp) / "state").exists())
 
+    def test_prepare_refuses_a_game_directory_linked_into_the_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, state = Path(tmp) / "source", Path(tmp) / "state"
+            source.mkdir()
+            (source / "eqgame.exe").write_bytes(b"brian's")
+            (state / "stock-client").mkdir(parents=True)
+            (state / "stock-client" / "game").symlink_to(source)
+            with self.assertRaises(host.UsageError):
+                stock.command_stock_prepare(argparse.Namespace(state_root=str(state), source=str(source)))
+            self.assertEqual((source / "eqgame.exe").read_bytes(), b"brian's")
+
     def test_stock_run_refuses_a_state_symlinked_into_the_source_before_locking(self):
         with tempfile.TemporaryDirectory() as tmp:
             source, state = Path(tmp) / "source", Path(tmp) / "state"
@@ -261,6 +272,14 @@ class Copy(unittest.TestCase):
             with self.assertRaises(host.UsageError):
                 stock.command_stock_prepare(argparse.Namespace(state_root=str(state), source=str(source)))
             self.assertEqual(list(source.iterdir()), [])
+
+    def test_one_round_and_the_flag_by_default(self):
+        run = host.parser().parse_args(["stock-run", "--server", "/s"])
+        prep = host.parser().parse_args(["stock-prepare", "--opcodes", "/o"])
+        self.assertEqual((run.relog, prep.no_large_address_aware), (False, False))
+        two = host.parser().parse_args(["stock-run", "--server", "/s", "--relog"])
+        plain = host.parser().parse_args(["stock-prepare", "--opcodes", "/o", "--no-large-address-aware"])
+        self.assertEqual((two.relog, plain.no_large_address_aware), (True, True))
 
     def test_a_rust_run_needs_a_native_reference(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1109,8 +1109,9 @@ def parser() -> argparse.ArgumentParser:
     sprep.add_argument("--opcodes", required=True, help="bump-EQEmu's utils/patches/patch_RoF2.conf, for packet names")
     sprep.add_argument("--image", default=stock.DEFAULT_IMAGE, help="the stock-client image (stock/Dockerfile)")
     sprep.add_argument("--rebuild-prefix", action="store_true", help="rebuild the Wine prefix too")
-    sprep.add_argument("--large-address-aware", action="store_true",
-                       help="set the large-address-aware flag in the copy's eqgame.exe (central-igif; never the source)")
+    sprep.add_argument("--no-large-address-aware", action="store_true",
+                       help="leave the copy's eqgame.exe as Brian's; by default the copy (never the source) gets the "
+                            "large-address-aware flag, without which the third character select can freeze (central-igif)")
     sprep.set_defaults(func=stock.command_stock_prepare)
     srun = sub.add_parser("stock-run", help="a sealed hold plus the scripted stock client, compared with native")
     srun.add_argument("--native", help="a prepare-native bundle")
