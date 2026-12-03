@@ -36,6 +36,8 @@ DISCONNECT_REPLY_S = 0.1  # native answers a client's session_disconnect within 
 TIMER_TYPES = {"OP_Stamina"}
 DEATH_SET_S = 0.1  # the death set's closing OP_DeleteSpawn (id 0) may follow OP_Death in its own packet
 RELOG_XY = 1.0  # the log-back-in round starts within a unit of where the camp left the client
+ZONE_CHANGE_REPLY_S = 1.0  # native answered OP_ZoneChange in 7-33 ms (central-5xob native runs 1-3)
+ZONE_X_KEPT = 1.0  # a zone point that keeps x: native's arrival x is the crossing x on the 1/8 grid
 STOCK_STREAMS = ("login", "world", "zone")
 ZONING_STREAMS = (*STOCK_STREAMS, HILLS_ZONE_NAME)
 ZONING_PATH = ["zone", HILLS_ZONE_NAME, "zone"]
@@ -378,9 +380,21 @@ def compare_zoning(run: dict, references: list[dict]) -> list[dict]:
         prefix = f"session{i}"
         for key in ("target", "target_answered", "camped"):
             exact(f"{prefix}.{key}", mine.get(key), [s.get(key) for s in theirs])
-        for packet, field in (("zone_change", "zone_id"), ("zone_change_reply", "success")):
-            exact(f"{prefix}.{packet}.{field}", (mine.get(packet) or {}).get(field),
-                  [(s.get(packet) or {}).get(field) for s in theirs])
+        exact(f"{prefix}.zone_change.zone_id", (mine.get("zone_change") or {}).get("zone_id"),
+              [(s.get("zone_change") or {}).get("zone_id") for s in theirs])
+        # The server's reply in full (native: the destination zone, success 1, no position).
+        exact(f"{prefix}.zone_change_reply", mine.get("zone_change_reply"), [s.get("zone_change_reply") for s in theirs])
+        if mine.get("zone_change"):
+            reply = mine.get("zone_change_reply_s")
+            check(f"{prefix}.zone_change_reply_within_1s", reply is not None and reply <= ZONE_CHANGE_REPLY_S, True)
+        # Where the session starts: the start pose, then each zone point's y and z exactly where native agrees.
+        first = mine.get("first_position") or []
+        exact(f"{prefix}.first_position_yz", first[1:], [(s.get("first_position") or [])[1:] for s in theirs])
+        if i == 1:
+            exact(f"{prefix}.first_position_x", first[:1], [(s.get("first_position") or [])[:1] for s in theirs])
+        else:  # the zone points keep x: the session starts where the client crossed the line before it
+            last = run["sessions"][i - 2].get("last_position") or []
+            check(f"{prefix}.x_kept_within_1", bool(first and last) and abs(first[0] - last[0]) <= ZONE_X_KEPT, True)
     last = (run["sessions"] or [{}])[-1]
     exact("logout_set", last.get("logout_set"), [(r["sessions"] or [{}])[-1].get("logout_set") for r in references])
     camp = last.get("camp_to_logout_s")

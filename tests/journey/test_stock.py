@@ -208,11 +208,13 @@ def zoning_rows() -> list[dict]:
         change(2.0, "zone", "c2s", 4, 0, 13),
         change(2.02, "zone", "s2c", 4, 1, 13),
         app(3.0, "qeytoqrg", "s2c", "OP_ZoneEntry", spawn("fixture_rat", 42), client=14),
+        app(3.5, "qeytoqrg", "c2s", "OP_ClientUpdate", update(77, -626.0), client=14),
         app(4.0, "qeytoqrg", "c2s", "OP_TargetMouse", "2a000000", client=14),
         app(4.02, "qeytoqrg", "s2c", "OP_MobHealth", "2a0064", client=14),
         change(5.0, "qeytoqrg", "c2s", 2, 0, 14),
         change(5.02, "qeytoqrg", "s2c", 2, 1, 14),
         {"layer": "session", "t": 6.0, "stream": "zone", "dir": "c2s", "kind": "session_request", "client": 13},
+        app(6.5, "zone", "c2s", "OP_ClientUpdate", update(77, -625.5), client=13),
         app(7.0, "zone", "c2s", "OP_Camp", client=13),
         app(37.0, "zone", "c2s", "OP_Logout", client=13),
         app(37.02, "zone", "s2c", "OP_CancelTrade", client=13),
@@ -256,7 +258,8 @@ class Zoning(unittest.TestCase):
         changed = self.facts(rows)
         self.assertIsNone(changed["sessions"][0]["zone_change_reply"])
         checks = {d["check"] for d in SC.compare_zoning(changed, [native])}
-        self.assertEqual(checks, {"session1.zone_change_reply.success", "session2.target_answered",
+        self.assertEqual(checks, {"session1.zone_change_reply",
+                                  "session2.target_answered",
                                   "qeytoqrg_server_types_missing", "camp_to_logout_29.5_30.5s",
                                   "character_select_within_2s"})
         self.assertNotIn("session2.target_answered", {d["check"] for d in SC.compare_zoning(changed, [native, changed])})
