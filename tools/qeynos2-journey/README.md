@@ -37,12 +37,12 @@ bump-eqemu-rust PRs #36-#47 fixed those. The headless client was tuned alongside
 comparison only covers what its driver sends. The headless client (eb68b87, never published) is used only for the
 native hold's seed login that has native create Clientab (`native.py`, `client0-seed`) and for the two optional
 checks above. It is not extended. Adding a server restart and the byte-level comparison to `stock-run`, so the
-headless client can go, is tracked separately.
+headless client can go, is central-90mp.
 
 ## Retired headless checks
 
 `run --variant kill-respawn|ctl-wait|ctl|ctl-short|login-failure` are retired as checks. They are described below as
-they stand until their code is removed (central-3ohd's follow-up). What they covered that `stock-run` does not:
+they stand until their code is removed (central-amvk). What they covered that `stock-run` does not:
 
 - **kill-respawn:** no swing after the death, the respawn's timing and new ID, and the re-target resuming attack
   (candidates for `stock-run --relog`).
@@ -51,7 +51,7 @@ they stand until their code is removed (central-3ohd's follow-up). What they cov
   target lives (the lease expiring mid-fight).
 - **login-failure:** the server refusing a wrong password.
 
-### The check can fail
+### The retired kill-respawn check could fail
 
 `build-server --patch FILE` applies a diff to the exported source before
 building. The patch path and hash are recorded in `build.json`. The unit
@@ -86,9 +86,9 @@ Again on the routine pin a869a55 (2026-11-30, Stack `a84a59b`): the mutant
 now fail `stop` (they echo each accepted sample), so the record above is
 historical.
 
-### Older client pins
+### Older client pins (retired headless checks)
 
-The same day, the default check against 4056f6e (`05e6144d…`), observer
+The same day, the then-default headless checks against 4056f6e (`05e6144d…`), observer
 evidence:
 
 | Client | routine | kill-respawn | First failed milestone |
@@ -110,7 +110,7 @@ it. The routine journey needs nothing newer than d034b7e.
 
 ```sh
 scripts/qeynos2-journey run \
-  --server /abs/bump-eqemu-rust --server-revision FULL_SERVER_SHA \
+  --server BIN --server-revision FULL_SERVER_SHA \
   --client /abs/eqoxide-headless --client-revision FULL_CLIENT_SHA \
   --maps /abs/dir-with-qeynos2.map-and-qeynos2.wtr
 ```
@@ -178,10 +178,10 @@ historical. a297c1a (binary
 `a58dcdcdec6130e36b19192b745b337fd753ae02fb98eebc5f36e57b9ef9cb6b`, a
 launcher-contract client) is now historical. From Stack 6d04423, the kill-and-respawn
 variant needs 74394d3 or later, because there a lease renewal while attack
-is on sends nothing and needs no target. Also run the older client
+is on sends nothing and needs no target. Until central-3ohd the older client
 `d034b7eafae6a0c9cbd4461da6a09a847d61ba4a` (binary
-`6271c614d1668d2966f68867e2cdab50df6b94f4c8339a37c1750c564c460505`) with the
-routine journey when a server change touches wire or transport.
+`6271c614d1668d2966f68867e2cdab50df6b94f4c8339a37c1750c564c460505`) also ran
+the routine journey for wire or transport changes; that is no longer a check.
 `fixture.VALIDATION_CLIENTS` lists both. It also lists the previous routine
 client and the historical a297c1a, ab56712, 1097f46 (binary
 `ae3b5fbb3abadee6b87f174c05636713ec2641ca3b40a4c1df26aab06554e5fd`, a
@@ -192,7 +192,7 @@ move with client fea4596 stopped past the fixture's accepted strip at
 X −934.1 (the strip is X −934 to −924).
 
 The client is frozen at eb68b87 as a test instrument (central-yzof.4), so no
-pin move is planned. If one is ever approved, run the routine journey and the kill-and-respawn variant
+pin move is planned. If one is ever approved, run the routine journey
 with `--census` for both the previous and the new routine client, and compare
 the `transport-census.json` files. Do not take a "no wire change" claim on
 trust. The census compares ACK, keepalive and session datagrams by count only;
@@ -563,9 +563,12 @@ scripts/qeynos2-journey prepare-native \
   --quests ~/.local/share/eqemu-upstream/state/server/quests \
   --perl-image sha256:567ab88c5e9fb6632b0b3d8fd94d71083deb72aa1d7896af510d48ff256e2090 \
   --output ~/.local/state/runs/bump-akk-stack/<run>/bundle-bf50825
-scripts/qeynos2-journey run --native BUNDLE --variant routine|kill-respawn \
+scripts/qeynos2-journey run --native BUNDLE --variant routine \
   --client /abs/eqoxide-headless-eb68b87 --client-revision eb68b874… --maps /abs/maps
 ```
+
+For the optional `compare`, run this twice (two native routine runs) and then
+the Rust routine run.
 
 `prepare-native` copies `loginserver`, `world`, `zone` and `shared_memory`
 and the source's RoF2 and login opcode files and login schema at the named
@@ -790,7 +793,8 @@ None of these files is in git or in the image.
   `stock-client/runs/STAMP-native|rust/`:
   - `stock-result.json`, `report.md`;
   - `client/`: screenshots, timeline, `summary.txt`, chat log, `dbg.txt`, network before and after.
-- **Status:** `PASS` (exit 0) when the session reached every step, the hold passed, it played the rounds asked for
+- **Status:** `PASS` (exit 0) when the session reached every step, the hold passed, it played the rounds asked for,
+  with `--relog` the log-back-in round started within 1 unit (XY) of the camp (measured, `relog_at_camp_position`),
   and each round's fight ended within the cap (the kill, or the rat's despawn on a server without the death set); otherwise `FAIL` (exit 1).
   Differences from native are listed either way.
 
@@ -1096,7 +1100,7 @@ client pin move.
 `run --variant kill-respawn` starts the server in `qeynos2-hunting-fast`:
 the same content as `qeynos2-hunting`, with a 10 s respawn. It inserts five
 milestones between `hit` and `camp` and takes about 60 s. The routine run is
-unchanged and remains the default.
+unchanged and remains the default `--variant`.
 
 | Milestone | Passes when |
 | --- | --- |
