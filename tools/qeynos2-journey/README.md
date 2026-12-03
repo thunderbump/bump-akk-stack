@@ -533,6 +533,9 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clie
   carry no name in the clear: those that start before the first client's zone session are the first client's, the
   rest the second's (the second launches only after the first is in the zone). Rows without a checked CRC are the
   native seeds' leftovers and in neither.
+  Each session ends at its client's last packet (Brian, 2026-12-03): what the server sends after that reached a
+  client that had exited, such as native's world-shutdown kick (`OP_GMKick`, `OP_SimpleMessage`) when the hold
+  stops. References and runs are cut the same way.
 - **Status:** `PASS` when both sessions passed, the hold passed and each client was sent the other's spawn under
   the ID the other client's own `OP_ClientUpdate`s carry (`peer_seen`: the live client, not a stale spawn).
 - **Comparison** (`stockcompare.compare_two`), per client, named `CHARACTER.check`, against `stock-client/references-two/`

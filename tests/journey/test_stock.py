@@ -216,6 +216,11 @@ def two_client_rows(*, second: bool = True, peer_id: int = 78) -> list[dict]:
                  app(80.02, "zone", "s2c", "OP_MobHealth", "010064", client=23)]
     rows += [app(80.0, "zone", "c2s", "OP_TargetMouse", "01000000", client=13),
              app(80.02, "zone", "s2c", "OP_MobHealth", "010064", client=13)]
+    # Each session's last client packet (an ack): the client's exit, where its comparison ends.
+    ends = [(1.5, "login", 11), (2.5, "world", 12), (90.0, "zone", 13), (50.5, "login", 21)]
+    ends += [(51.5, "world", 22), (90.0, "zone", 23)] if second else []
+    rows += [{"layer": "session", "t": t, "stream": stream, "dir": "c2s", "kind": "ack", "client": client, "crc": "ok"}
+             for t, stream, client in ends]
     return sorted(rows, key=lambda r: r["t"])
 
 
@@ -247,6 +252,16 @@ class TwoClients(unittest.TestCase):
         stale = self.facts(two_client_rows(peer_id=90))
         self.assertFalse(stale["clients"]["Clientab"]["peer_seen"])
         self.assertEqual({d["check"] for d in SC.compare_two(stale, [native])}, {"Clientab.peer_seen"})
+
+    def test_each_client_is_compared_up_to_its_exit(self):
+        """Native's world-shutdown kick reaches clients that have exited: after their last packet, so not compared."""
+        kicked = two_client_rows() + [app(200.0, "zone", "s2c", "OP_CancelTrade", client=13),
+                                      app(200.0, "zone", "s2c", "OP_CancelTrade", client=23)]
+        native = self.facts(sorted(kicked, key=lambda r: r["t"]))
+        self.assertNotIn("OP_CancelTrade", native["clients"]["Clientab"]["server_types"]["zone"])
+        self.assertEqual(SC.compare_two(self.facts(two_client_rows()), [native]), [])
+        parts = SC.split(kicked, NAMES, self.CHARACTERS)
+        self.assertEqual(max(r["t"] for r in parts["Clientab"]), 90.0)  # its last packet
 
     def test_a_second_account_refused_at_login_is_listed(self):
         native = self.facts(two_client_rows())

@@ -285,7 +285,9 @@ def split(rows: list[dict], names: dict[str, str], characters: list[str]) -> dic
     """Each client's rows, by session (stream and client port). A zone session belongs to the character its
     OP_ZoneEntry names. Login and world sessions carry no name in the clear, so they go by time: those that start
     before the first client's first zone session are its own, the rest the second's (the second launches only after
-    the first is in the zone). Sessions without a checked CRC are the native seed clients' leftovers: in neither."""
+    the first is in the zone). Sessions without a checked CRC are the native seed clients' leftovers: in neither.
+    Each session ends at its client's last packet (Brian, 2026-12-03): what the server sends after that went to a
+    client that had exited, such as native's world-shutdown kick (OP_GMKick, OP_SimpleMessage) at the hold's stop."""
     nm = lambda r: names.get(r.get("opcode"), r.get("opcode"))
     sessions: dict[tuple, list[dict]] = {}
     for r in rows:
@@ -306,8 +308,10 @@ def split(rows: list[dict], names: dict[str, str], characters: list[str]) -> dic
     for key, rs in sessions.items():
         if key[0] != "zone" and any(r.get("crc") is not None for r in rs):
             owner[key] = characters[0] if rs[0]["t"] < t1 else characters[1]
+    end = {key: max((r["t"] for r in rs if r["dir"] == "c2s"), default=float("-inf")) for key, rs in sessions.items()}
     return {c: [r for r in rows if r.get("layer") in ("app", "session") and "stream" in r
-                and owner.get((r["stream"], r["client"])) == c] for c in characters}
+                and owner.get((r["stream"], r["client"])) == c and r["t"] <= end[(r["stream"], r["client"])]]
+            for c in characters}
 
 
 def client_facts(rows: list[dict], names: dict[str, str]) -> dict:
