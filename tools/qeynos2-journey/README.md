@@ -7,8 +7,9 @@ sealed hold, compared with native ([Scripted stock client](#scripted-stock-clien
 ## The check for Rust changes
 
 For a bump-eqemu-rust change, build the exact commit, then run the stock client against it (central-3ohd, Brian,
-2026-12-03). One round, about 3.2 minutes; it passes only when the session reached every step and lists the
-differences from native:
+2026-12-03). One round, about 3.2 minutes. It needs a one-time `stock-prepare` and a native reference (see
+[Scripted stock client](#scripted-stock-client-central-35hv)). Its status covers the session, the hold and the fight;
+the differences from native it lists do not fail the run, so read them (`stock-result.json`, `report.md`):
 
 ```sh
 scripts/qeynos2-journey build-server --repo /abs/bump-eqemu-rust --commit FULL_SERVER_SHA
