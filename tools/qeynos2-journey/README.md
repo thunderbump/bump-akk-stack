@@ -1,35 +1,55 @@
-# Headless Qeynos2 journey
+# Qeynos2 journey and the stock-client check
 
-`scripts/qeynos2-journey` runs the Rust server's Qeynos2 journey with the
-headless EQOxide client in a disposable rootless container. The journey is
-login, zone entry, move, stop, target, one hit, camp, server restart, and relog
-at the saved position. It replaces the hand-copied `worker.py` and `capture.py`
-directories under `~/.local/state/eqemu-rust-*`. Those directories remain
-historical evidence.
+`scripts/qeynos2-journey` runs the Rust server (or the pinned native server) for the Qeynos2 fixture in a disposable
+rootless container. Its check for Rust changes is `stock-run`: the real stock RoF2 client, scripted, against a
+sealed hold, compared with native ([Scripted stock client](#scripted-stock-client-central-35hv)).
 
-Routine runs do not seal artifacts and do not run the native C++ comparison.
-Those remain separate, explicit steps.
+## The check for Rust changes
 
-## Default server check
-
-For a Rust server change, run the routine journey and the kill-and-respawn
-variant, both with the default independent observer (`--evidence observer`),
-on the frozen client eb68b87. That is the whole default check. The
-client-qualification variants (`ctl`, `ctl-short`, `ctl-wait`,
-`--evidence client-api`, `--parked-waits`, `--census` and
-`login-failure`) run on request only.
+For a bump-eqemu-rust change, build the exact commit, then run the stock client against it (central-3ohd, Brian,
+2026-12-03). One round, about 3.2 minutes; it passes only when the session reached every step and lists the
+differences from native:
 
 ```sh
-rc=0
-for v in routine kill-respawn; do
-  scripts/qeynos2-journey run --variant $v \
-    --server /abs/bump-eqemu-rust --server-revision FULL_SERVER_SHA \
-    --client /abs/eqoxide-headless-eb68b87 \
-    --client-revision eb68b874a8cc2eb785511f712b4a572e23616e1c \
-    --maps /abs/dir-with-qeynos2.map-and-qeynos2.wtr || rc=1
-done
-test $rc = 0  # either journey failing fails the check
+scripts/qeynos2-journey build-server --repo /abs/bump-eqemu-rust --commit FULL_SERVER_SHA
+scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SERVER_SHA  # BIN from build-server's JSON
 ```
+
+Optional checks, only for changes that touch them (Brian, 2026-12-03):
+
+- `--relog`: logging back in (camp, character select, the saved state on re-entry).
+- `run --variant routine`: saving across a server restart (`restart`, then `relog` at the saved pose), on the
+  headless client.
+- `compare`: the byte-level, per-opcode comparison with native, against bump-eqemu-rust's
+  `native-differences.json`, for changes to the wire bytes. It compares routine transcripts (Rust against two native
+  ones); see [Native comparison](#native-comparison).
+
+```sh
+scripts/qeynos2-journey run --variant routine \
+  --server BIN --server-revision FULL_SERVER_SHA \
+  --client /abs/eqoxide-headless-eb68b87 --client-revision eb68b874a8cc2eb785511f712b4a572e23616e1c \
+  --maps /abs/dir-with-qeynos2.map-and-qeynos2.wtr
+```
+
+**Why the real client.** The headless EQOxide journeys kept passing while the real client could not get through
+server select, hung entering the world, froze on sit and on camp, and could not return to character select;
+bump-eqemu-rust PRs #36-#47 fixed those. The headless client was tuned alongside this server, and the native
+comparison only covers what its driver sends. The headless client (eb68b87, never published) is used only for the
+native hold's seed login that has native create Clientab (`native.py`, `client0-seed`) and for the two optional
+checks above. It is not extended. Adding a server restart and the byte-level comparison to `stock-run`, so the
+headless client can go, is tracked separately.
+
+## Retired headless checks
+
+`run --variant kill-respawn|ctl-wait|ctl|ctl-short|login-failure` are retired as checks. They are described below as
+they stand until their code is removed (central-3ohd's follow-up). What they covered that `stock-run` does not:
+
+- **kill-respawn:** no swing after the death, the respawn's timing and new ID, and the re-target resuming attack
+  (candidates for `stock-run --relog`).
+- **ctl-wait, ctl, ctl-short:** mostly the headless client's own `ctl` API (wait limits, exit codes, timing,
+  redaction). ctl-wait's one server behaviour `stock-run` does not exercise is auto-attack turned off while the
+  target lives (the lease expiring mid-fight).
+- **login-failure:** the server refusing a wrong password.
 
 ### The check can fail
 
