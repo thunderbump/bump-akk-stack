@@ -789,8 +789,7 @@ None of these files is in git or in the image.
   showing black, and the client never sends `OP_WorldClientReady`; the server side had completed
   (`runs/bump-akk-stack/20261202-igif-repro/findings.md`). Two-round runs on 2026-12-02/03, native and Rust
   alike:
-  - without the large-address-aware flag: black screen in 3 of 7, and the crash again in 3 of 3 runs made to
-    reproduce it;
+  - without the large-address-aware flag: black screen in 3 of 7;
   - with it (`stock-prepare`'s default): 0 of 15. One of the 15 (`20261203T005802Z-native`) failed another way:
     a single Quit click went unanswered on a live character select. Quit is not retried.
 
