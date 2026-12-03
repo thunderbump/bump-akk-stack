@@ -511,18 +511,49 @@ A native run should list no differences.
 
 #### Zoning (central-5xob)
 
+`stock-run --zoning` checks one player crossing a zone line and back (Brian approved zoning, 2026-12-03):
+
 ```sh
 scripts/qeynos2-journey stock-run --native BUNDLE --zoning
 scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --zoning
 ```
 
-Clientab starts near the Qeynos2 north line, runs into Qeynos Hills (`qeytoqrg`), targets the fixture rat
-with F8, then backs across the south line. It camps in Qeynos2 and quits to server select. The hold uses
-`--variant hold --sealed --zoning`. Native runs the Hills as a second static zone on UDP 7002.
+One client, one login, no `--relog`. The hold is `run --variant hold --sealed --zoning`. Native also runs Qeynos
+Hills (`qeytoqrg`, zone 4) as a static zone on UDP 7002, and the transcript records that port as stream `qeytoqrg`.
+`--maps` must hold both zones' `.map` and `.wtr` files (`fixture.PINNED_MAPS`, `fixture.ZONING_MAPS`).
 
-Use one client and one login, with `--relog` omitted. If you override `--maps`, include both zones'
-`.map` and `.wtr` files. Promote passing native references to `stock-client/references-zoning/` before
-running Rust. The report lists all three zone sessions, including both zone-change replies and the final camp.
+The flow, read from native's `zone_points`, the pinned maps and their water maps (`.wtr` zone-line regions), not
+guessed:
+
+| Choice | Value | Why |
+| --- | --- | --- |
+| Neighbour | Qeynos Hills (`qeytoqrg`) | It joins Qeynos2 by a zone line. |
+| Zone line out | Qeynos2 north line: a region over the whole width at y >= 1399.5 (`qeynos2.wtr`). Zone point qeynos2 #9 lands the player in the Hills at (x kept, -220, 4). | It is the line nearest the hunting area, and it keeps x, so the arrival follows from the crossing. |
+| Start | Qeynos2 (-625, 1300, 3.125), heading 0 (north). A separate fixture: native's `start_zones` row in a zoning hold; on Rust a pre-written `state/clientab.pose` (`qeynos2-pose-v2 Clientab 2 -625 1300 3.125 0 0`), which Rust main loads. The seed pose of the other runs is unchanged. | About 100 units of open ground (floor 0, no wall or tree on x -630..-620 in `qeynos2.map`) to the line: a straight 3.4 s run. x -625 sets the Hills arrival beside a usable mob (next row). |
+| Path | Hold Up (run north) until the client logs its next `Zone Connect -- 0`, then release (`CROSS_CAP`, 20 s). | No turning or aiming: the line covers the whole width. |
+| In the Hills | Arrive at (-625, -220, 4) facing north. F8 targets a_large_field_rat000 (spawn 4451, NPC 4024, level 3, its spawngroup's only entry), 91 units straight ahead; the red target bar and native's `OP_MobHealth` show it. | The Hills arrival mirrors Qeynos2: rat001 is 85 units straight ahead of the seed. central-iezo can play the routine (sit/stand, run/walk, target, melee, camp) from here. At the seed's x the nearest Hills mob is a level 10 will-o-wisp immune to unenchanted melee. |
+| Hills content | Only spawn 4451; its path grid cleared (held still); FleeingImmunity for NPC 4024; the zone stays awake when empty. Same faction (38) as the Qeynos2 rat. Damage is native's: the session does not fight. | As for Qeynos2: only the spawns the session needs, identical on both servers. |
+| Return | Hold Down (back up south) until the next `Zone Connect -- 0`: the Hills line is y <= -351, and zone point qeytoqrg #1 lands the player in Qeynos2 at (x kept, 1395, 4). | Backing up needs no turn. |
+| End | Camp in Qeynos2, then Quit to server select, as the one-client run does. | The logout set and the return to character select are checked as before. |
+
+Qeynos2's own content filter is unchanged, so the other runs see the same zone.
+
+- **Status:** `PASS` when the session reached every step, the hold passed, the zone sessions were Qeynos2, the
+  Hills, Qeynos2 (`path`), both crossings got native's success reply to the right zone, and the last session camped.
+- **Comparison** (`stockcompare.compare_zoning`), against `stock-client/references-zoning/` (promoted by hand; a Rust
+  run refuses to start without one). Rules from native runs 1-3 (`20261203T202436Z-4a111b`, `202822Z-ebcd8d`,
+  `203158Z-8644a9`), which agreed on all of these:
+  - exact, where every reference agrees: the path; per session, the client's `OP_ZoneChange` zone, the server's
+    whole reply (destination zone, success 1, no position), the target's name and native's health reply, the camp;
+    the start pose (session 1's first position) and each arrival's y and z (-220, 4 in the Hills; 1395, 4 back
+    in Qeynos2); the logout set; the login and world disconnects answered;
+  - bounded: the zone-change reply within 1 s (native 7-33 ms); each arrival's x within 1 unit of the x the client
+    crossed at (native: the crossing x on the 1/8 grid, -628.125 after backing up from -628.2); camp to logout
+    29.5-30.5 s; character select within 2 s of `OP_Logout`;
+  - server packet types per stream (login, world, zone, qeytoqrg) that every reference sent and the run did not,
+    and the reverse, without the timer types;
+  - reported, not checked: where the client sends its `OP_ZoneChange` from and the coordinates in it (the client's
+    own zone-line data: it asks for y -340 in the Hills; native uses its zone point's -220).
 
 #### Two clients (central-enys)
 
