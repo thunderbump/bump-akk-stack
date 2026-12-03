@@ -37,7 +37,7 @@ API_PORT = 18766
 SWINGS = ("melee_hit", "melee_miss")
 # The hold variant (central-9lwd, central-ojv4.3): one hand-played stock client session, no headless journey.
 HOLD_FILE = Path("/inputs/hold.json")  # {"account", "password"}: the stock client's throwaway login
-HOLD_FILE_2 = Path("/inputs/hold2.json")  # {"account", "password", "character"}: a second stock client's (native seeds it)
+HOLD_FILE_2 = Path("/inputs/hold2.json")  # {"account", "password", "character"}: a second stock client's login
 HOLD_STOP = Path("/output/hold-stop")  # the host creates it when the session is over
 HOLD_TIMEOUT = 2700.0  # 45 minutes for one hand-played session
 HOLD_MAX_DATAGRAMS = 400000  # the routine journey captures about 900
@@ -472,6 +472,17 @@ class Journey:
         hold = json.loads(HOLD_FILE.read_text())
         return hold["account"], hold["password"]
 
+    def credentials_text(self, user: str, password: str) -> str:
+        """The Rust server's credentials file: a username line and a password line per account, account N the Nth
+        pair. A hold run for a second stock client (``hold2.json``) adds its account as account 2, which plays the
+        Clientcd the Rust fixture seeds (central-obxs). Servers before central-obxs refuse a second pair."""
+        text = user + "\n" + password + "\n"
+        if self.variant == "hold" and HOLD_FILE_2.is_file():
+            second = json.loads(HOLD_FILE_2.read_text())
+            self.secrets += [second["account"], second["password"]]
+            text += second["account"] + "\n" + second["password"] + "\n"
+        return text
+
     def m_hold(self, ev):
         """Capture a hand-played session until the host creates the stop file (central-9lwd, central-ojv4.3)."""
         ev["address"] = self.hold_address
@@ -488,7 +499,7 @@ class Journey:
         private = Path("/tmp/journey")
         private.mkdir(mode=0o700)
         self.credentials = private / "credentials"
-        self.credentials.write_text(user + "\n" + password + "\n")
+        self.credentials.write_text(self.credentials_text(user, password))
         self.credentials.chmod(0o600)
         self.state_dir = self.out / "state"
         self.state_dir.mkdir(mode=0o700)

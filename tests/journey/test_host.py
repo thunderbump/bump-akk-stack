@@ -446,6 +446,23 @@ class NativeVariants(unittest.TestCase):
                                   hold_address="127.0.0.1")
         self.assertEqual(native.NativeJourney(args).address, "127.0.0.1")
 
+    def test_a_two_client_rust_hold_gives_the_server_both_accounts(self):
+        import guest  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            second = Path(tmp) / "hold2.json"
+            saved, guest.HOLD_FILE_2 = guest.HOLD_FILE_2, second
+            try:
+                args = argparse.Namespace(output="/out", server="/s", client="/c", maps="/m", variant="hold")
+                journey = guest.Journey(args)
+                self.assertEqual(journey.credentials_text("stockcap", "p1"), "stockcap\np1\n")  # one client
+                second.write_text(json.dumps({"account": "stockcap2", "password": "p2", "character": "Clientcd"}))
+                self.assertEqual(journey.credentials_text("stockcap", "p1"), "stockcap\np1\nstockcap2\np2\n")
+                self.assertIn("p2", journey.secrets)
+                routine = guest.Journey(argparse.Namespace(**{**vars(args), "variant": "routine"}))
+                self.assertEqual(routine.credentials_text("u", "w"), "u\nw\n")  # only a hold reads hold2.json
+            finally:
+                guest.HOLD_FILE_2 = saved
+
     def test_a_hold_journey_logs_in_with_the_hosts_account(self):
         import guest  # noqa: E402
         with tempfile.TemporaryDirectory() as tmp:
