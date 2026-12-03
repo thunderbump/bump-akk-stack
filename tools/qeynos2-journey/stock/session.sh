@@ -7,10 +7,12 @@
 # Env: FIGHT_CAP (s), RAT_X RAT_Y (screen position of a_large_rat001 after the walk), RUN_S WALK_S (s),
 # RELOG=1 to play the log-back-in round (stock-run --relog).
 # Writes /out/network-before.txt, network-after.txt, timeline.txt, summary.txt (key=value; the last line is
-# result=pass or result=fail step=NAME), screenshots, chatlog.txt, dbg.txt.
+# result=pass, result=fail step=NAME, or, when eqgame.exe had already exited at the failed step NAME,
+# result=fail step=client_exited exit_status=N at=NAME), screenshots, chatlog.txt, dbg.txt.
 # Exit 0 = every step reached, 1 = a step failed, 3 = the network check refused (nothing started).
 # Never starts LaunchPad.exe: eqgame.exe is run directly.
 E=/out; G=/state/game; export DISPLAY=:99
+X=/tmp/eqgame-exit  # eqgame.exe's exit status, written when it exits
 CAP=${FIGHT_CAP:-90}; RAT_X=${RAT_X:-602}; RAT_Y=${RAT_Y:-500}; RUN_S=${RUN_S:-1.2}; WALK_S=${WALK_S:-1.5}
 netstate(){ echo "--- interfaces"; cat /proc/net/dev; echo "--- ipv4 routes"; cat /proc/net/route; echo "--- ipv6 routes"; cat /proc/net/ipv6_route; }
 
@@ -29,7 +31,13 @@ shot(){ xwd -root -silent | convert xwd:- $E/$1.png; }
 click(){ xdotool mousemove $1 $2; sleep 0.25; xdotool mousedown 1; sleep 0.12; xdotool mouseup 1; }
 cmd(){ xdotool key --delay 80 Return; sleep 0.4; xdotool type --delay 60 "$1"; sleep 0.3; xdotool key --delay 80 Return; }
 collect(){ cp $G/Logs/dbg.txt $E/dbg.txt 2>/dev/null; chat > $E/chatlog.txt; netstate > $E/network-after.txt; }
-fail(){ T "FAIL_$1"; S "result=fail step=$1"; shot fail-$1; wineserver -k; collect; exit 1; }
+# fail STEP: a step was not reached. A client that has already exited (a crash: central-igif saw status 139, a
+# segfault inside lavapipe) is reported as that, with its exit status, not as the step it could no longer answer.
+fail(){
+  if [ -e $X ]; then T "FAIL_client_exited_at_$1"; S "result=fail step=client_exited exit_status=$(cat $X) at=$1"
+  else T "FAIL_$1"; S "result=fail step=$1"; fi
+  shot fail-$1; wineserver -k; collect; exit 1
+}
 dbg(){ tr -d '\r' < $G/Logs/dbg.txt 2>/dev/null; }
 chat(){ cat $G/Logs/eqlog_Clientab_*.txt 2>/dev/null | tr -d '\r'; }
 # waitfor SOURCE PATTERN MIN_COUNT TIMEOUT_S
@@ -39,7 +47,7 @@ Xvfb :99 -screen 0 1024x768x24 -nolisten tcp >/dev/null 2>&1 &
 sleep 2
 mkdir -p $G/Logs; : > $G/Logs/dbg.txt
 cd $G; T launch
-( DXVK_HUD=fps DXVK_LOG_PATH=$E WINEDEBUG=-all wine eqgame.exe patchme > $E/wine.log 2>&1 & )
+( DXVK_HUD=fps DXVK_LOG_PATH=$E WINEDEBUG=-all wine eqgame.exe patchme > $E/wine.log 2>&1; echo $? > $X ) &
 waitfor dbg "INI file ./eqlsUIConfig.ini loaded" 1 60 || fail launch
 sleep 6; shot 01-eula; click 677 608; sleep 3
 for i in 1 2 3 4; do click 512 300; sleep 2.5; done; sleep 3
@@ -111,7 +119,7 @@ camp(){
   T charselect_after_camp_$r; sleep 8; shot charselect-after-camp-$r
 }
 
-# leave: Quit at character select returns the client to server select. A client that froze while loading character
+# leave: Quit at character select returns the client to server select. A client that crashed while loading character
 # select (seen at the second return, central-igif) never answers the click, so require its "Quitting normally".
 leave(){
   S "hits=$(chat | grep -cE 'You (crush|hit|punch|strike|kick|bash|slash|pierce) a large rat')"

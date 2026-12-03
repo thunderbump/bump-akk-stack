@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -307,6 +308,24 @@ class Copy(unittest.TestCase):
         self.assertLess(check, script.index("Xvfb"))
         self.assertLess(check, script.index("wine eqgame.exe"))
         self.assertNotIn("LaunchPad", script.replace("Never starts LaunchPad.exe", ""))
+
+    def test_a_client_that_exited_is_reported_with_its_exit_status(self):
+        """session.sh's fail(), run with its tools stubbed: a dead client is named, a live one fails at its step."""
+        script = (Path(stock.STOCK_DIR) / "session.sh").read_text()
+        start = script.index("fail(){")
+        fail = script[start:script.index("\n}\n", start) + 3]
+        for status, expected in (("139", "result=fail step=client_exited exit_status=139 at=server_select"),
+                                 (None, "result=fail step=server_select")):
+            with tempfile.TemporaryDirectory() as tmp:
+                if status:
+                    (Path(tmp) / "exit").write_text(status + "\n")
+                shell = (f"X={tmp}/exit; T(){{ :; }}; shot(){{ :; }}; wineserver(){{ :; }}; collect(){{ :; }}\n"
+                         f"S(){{ echo \"$1\" >> {tmp}/summary.txt; }}\n{fail}fail server_select\n")
+                self.assertEqual(subprocess.run(["sh", "-c", shell]).returncode, 1)
+                summary = stock.summary(Path(tmp) / "summary.txt")
+                self.assertEqual(" ".join(f"{k}={v}" for k, v in summary.items()), expected)
+                result = {"status": "FAIL", "server": "native", "references": [], "client": summary}
+                self.assertIn(expected, stock.report(result))
 
 
 if __name__ == "__main__":
