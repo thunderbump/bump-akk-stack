@@ -44,12 +44,11 @@ headless client can go, is central-90mp.
 
 ## Retired headless checks
 
-`run --variant kill-respawn|login-failure` are retired as checks. They are described below as
-they stand until their code is removed (central-amvk). What they covered that `stock-run` does not:
+`run --variant kill-respawn` is retired as a check. It is described below as
+it stands until its code is removed (central-amvk). What it covered that `stock-run` does not:
 
 - **kill-respawn:** no swing after the death, the respawn's timing and new ID, and the re-target resuming attack
   (candidates for `stock-run --relog`).
-- **login-failure:** the server refusing a wrong password.
 
 ### The retired kill-respawn check could fail
 
@@ -193,9 +192,8 @@ existing journeys were run twice each on f44aee1 and compared with four
 b395aee runs of the same journeys. The differences found, all listed:
 
 * **Every server line other than the movement samples is identical** across
-  all runs and both servers. That covers entry, target, melee, death,
-  respawn, camp, logout and login-failure (22 routine lines, 32
-  kill-and-respawn lines, 2 login-failure lines).
+  all runs and both servers. Gameplay runs cover entry, target, melee, death,
+  respawn, camp and logout (22 routine lines, 32 kill-and-respawn lines).
 * **The movement samples and the pose saved and loaded from them differ by
   run**, in four shapes. In one, `moved` and `stopped` share sequence 0 at
   −931.25. In another they share sequence 0 at −931.875. In the other two,
@@ -211,11 +209,10 @@ b395aee runs of the same journeys. The differences found, all listed:
 Runs: f44aee1 `20261129T170855Z-c0877b`, `…171211Z-4c2a6b` (observer
 routine), `…170934Z-b3d806`, `…171249Z-980772` (observer kill-respawn),
 `…171034Z-933b19`, `…171349Z-d7b575` (client-api routine),
-`…171112Z-beece0`, `…171427Z-fc506b` (client-api kill-respawn) and
-`…171526Z-392b7d` (login-failure). b395aee `…171528Z-a7db21`,
+`…171112Z-beece0`, `…171427Z-fc506b` (client-api kill-respawn).
+b395aee `…171528Z-a7db21`,
 `…165743Z-54bd63`, `…171606Z-8a99b8`, `…165821Z-cc7ec5`, `…171706Z-d35ac3`,
-`…165921Z-7dedff`, `…171744Z-fb5855`, `…165959Z-217105` and
-`…170058Z-eecd32`.
+`…165921Z-7dedff`, `…171744Z-fb5855` and `…165959Z-217105`.
 
 At the eb68b87 pin, the stop flush was re-measured after state and events
 became shared handles on the host's publish path. In six client-api routine runs
@@ -234,7 +231,6 @@ Qualification on merged c2d8454:
 | Observer, kill-respawn | `…214158Z-b656d7` |
 | Client-api, routine | `…214258Z-bfb74a` |
 | Client-api, kill-respawn | `…214338Z-1150c3` |
-| Login-failure | `…215531Z-1e48c8` |
 | Motion, observer | `…214441Z-875174` |
 | Motion, client-api | `…214624Z-d7b134` |
 
@@ -260,10 +256,9 @@ Qualification on merged d09feeb:
 | Observer, kill-respawn | `…162402Z-ba0209` |
 | Client-api, routine | `…162501Z-93f8e9` |
 | Client-api, kill-respawn | `…162538Z-1dd0fe` |
-| Login-failure | `…162637Z-db41cf` |
 
 With the session-end check, on Stack de8eca7 (client pinned, so both
-contracts are required), all five journeys passed:
+contracts are required), the four gameplay runs passed:
 
 | Journey | Run |
 | --- | --- |
@@ -271,7 +266,6 @@ contracts are required), all five journeys passed:
 | Observer, kill-respawn | `…050232Z-ae33d3` |
 | Client-api, routine | `…050332Z-6d6550` |
 | Client-api, kill-respawn | `…050410Z-08bada` |
-| Login-failure | `…050509Z-74f295` |
 
 The four gameplay runs record the flag false and `transactions_blocked_by`
 null before camp, during camp and before the relog's logout. a297c1a has no
@@ -285,7 +279,6 @@ Qualification on merged ba3f8c3:
 | Observer, kill-respawn | `…044811Z-1f3562` |
 | Client-api, routine | `…044910Z-d1858e` |
 | Client-api, kill-respawn | `…044948Z-db4a47` |
-| Login-failure | `…045048Z-436935` |
 
 * **Attack receipt (new, kill-and-respawn, Stack 3e87f3e, runs
   `20261129T013722Z-8eaf26` observer and `…013822Z-ad6d8c` client-api).** The
@@ -309,21 +302,17 @@ Qualification on merged ba3f8c3:
   swing 3651.7 ms after that ACK, against the client's 3647 ms. The
   observer measured about 5 ms more than the client in every observer run
   (3652.3 vs 3647 in `…015442Z-b628bf`). The earlier swing was 151 ms
-  after the ACK. On the reviewed Stack 57cd5db all five journeys passed
+  after the ACK. On the reviewed Stack 57cd5db all four gameplay runs passed
   with the client pinned, so attack confirmation was required:
   * observer routine `20261129T020429Z-47e7da`;
   * observer kill-respawn `…020507Z-c5580d`;
   * client-api routine `…020607Z-b40387`;
-  * client-api kill-respawn `…020645Z-e6765c`;
-  * login-failure `…020809Z-93ed59`.
+  * client-api kill-respawn `…020645Z-e6765c`.
 
   In the two kill-respawn runs the implied send-to-ACK was 12 and 11 ms,
   and the receipt confirmed 272 and 262 ms after its swing. The observer
   saw the ACK 1.5 ms after the send, and the swing 3652.0 ms after the ACK
   against the claim of 3646. The claim was understated by 6 ms.
-
-At the ab56712 pin on Stack b651d0f, the login-failure variant passed with
-exit 4 (`20261128T231102Z-0dd006`).
 
 The client's own send `reason` (bump-eqoxide PR 8) shows the move-to-rest
 variation with 74394d3. Across 18 runs the move command produced
@@ -786,7 +775,7 @@ checkpointed in `progress.json` fails instead.
 | `stop` | After `stop`, the server reports exactly one `stopped`, within 8 s. All samples move strictly west on unchanged Y, with sequences moving forward, and the stop equals the **final** accepted sample. Z is the client's own on the server's 1/8 grid (bump-eqemu-rust PR 33) and is not compared. The client's still first sample can come in just under the seed's z (3.12497, committed as 3.0); the server then logs a `moved` and `stopped` pair at the seed's X/Y before the move, which the check skips. The server sends the player no reliable `0x7dfc` for accepted samples, as native does (bump-eqemu-rust PR 22; servers before it, 98fc209 and df0c2b1 included, echoed each sample and fail here). A rest sample at a new position (server PR 14) logs `moved` then `stopped` with one sequence.  As an observation only, `stop.evidence.move_to_rest_reasons` records `{sequence, reason}` for each outbound update tagged with the move command (bump-eqoxide PR 8). The reasons are `[moving, rest]` or `[rest]` alone. An update the client leaves untagged is not listed. |
 | `target` | The rat is the live NPC named `a_large_rat` in the roster within 1 unit of spawn 10863's XY (`fixture.fixture_rats`); Qeynos2 may hold other rats. The server's `targeted` line matches its entity, incarnation, spawn and NPC type, and the client's state names the rat as its target. The server sends no `OP_TargetCommand` `0x58e2`, as native does (bump-eqemu-rust PR 23; servers before it fail here). |
 | `hit` | Exactly one attributed player swing resolves, `melee_hit` or `melee_miss` (native misses about 15 %), followed by `attack_off`. A hit does 1–8 damage from 11 HP (native's formula for Clientab's club; the Rust server did 1–3 before central-yzof.13). On the wire the player's swing is one ACKed `0x6f15` from the player: a hit with type 0 (native's 1H blunt) or 4 (the Rust server before central-yzof.13), the trace's damage and a `0x37b1` at the new percent; a miss with damage 0 and no health reply. Health replies at 100 % (native answers the target with one) or repeated are allowed. The rat's own `0x6f15` at the player is not counted. The client logs a hit. |
-| (session end) | In `camp` just before the camp command and once more after it (a read error there is recorded, since the client may already be logging out), and in `relog` before its SIGTERM, the state must report `transactions_blocked_until_relog: false`. When the state has `transactions_blocked_by` (ca15a39 and later), it must be `null`; its absence is recorded (`by_present`), so older clients still run. Nothing in the journey sends an inventory-changing request. The check is recorded as `transactions_at_session_end` (and `transactions_during_camp`) in the evidence. Not checked in login-failure: its client never reaches Ready and has no session state. |
+| (session end) | In `camp` just before the camp command and once more after it (a read error there is recorded, since the client may already be logging out), and in `relog` before its SIGTERM, the state must report `transactions_blocked_until_relog: false`. When the state has `transactions_blocked_by` (ca15a39 and later), it must be `null`; its absence is recorded (`by_present`), so older clients still run. Nothing in the journey sends an inventory-changing request. The check is recorded as `transactions_at_session_end` (and `transactions_during_camp`) in the evidence. |
 | `camp` | The client exits 0 on its own within 60 s. The server logs `camp_started`, `camp_completed` and one `save outcome=ok`. The save line, the pose file and the stop pose agree. With a launcher-contract client, `EQOXIDE_EXIT` must be the last stdout line, with status `camped`, `command_id` `journey-camp-1`, and exit code 0. |
 | `restart` | `server1` stops on TERM. A new process on the same state directory reports `load outcome=ok` with the saved pose. |
 | `relog` | A fresh client reaches Ready. All entry stages pass again. The ACKed self spawn has the saved pose, lifted 0.75 in z (native's zone-entry lift, bump-eqemu-rust PR 28), and heading. The client then settles its feet on the ground, within a unit of Z − 3.125. The pose file is unchanged. The journey then sends SIGTERM. With a launcher-contract client this must exit 0 with `EQOXIDE_EXIT` status `signal_logout`. |
@@ -850,15 +839,7 @@ unpinned candidate. Expected EXIT records are:
 * camp: `camped`, `reason` null, `observed` `server_disconnect` (the server closes
   the session after `OP_Logout`, as native does, from bump-eqemu-rust PR 37);
 * SIGTERM after Ready: `signal_logout`, `reason` null, `observed`
-  `server_disconnect` (likewise), corroborated by the server's `logout_without_camp`;
-* wrong password: `login_failed` with `reason` and `observed` null, preceded
-  only by `API_PORT` (no READY).
-
-`run --variant login-failure` starts the server, then a client whose
-password is wrong. A launcher-contract client must exit 4 with `EQOXIDE_EXIT`
-status `login_failed`, and the server must log exactly one
-`entry ... stage=credentials outcome=rejected bad_credentials`, with no later
-entry stage on that attempt.
+  `server_disconnect` (likewise), corroborated by the server's `logout_without_camp`.
 
 ## Wire evidence modes
 

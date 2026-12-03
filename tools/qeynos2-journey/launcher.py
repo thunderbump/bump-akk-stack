@@ -69,7 +69,7 @@ def parse(stdout: str) -> dict:
     """Parse complete stdout lines. Returns records plus any contract problems."""
     lines = stdout.split("\n")
     complete, partial = lines[:-1], lines[-1]
-    out = {"api_port": None, "ready": None, "exit": None, "problems": [], "lines": len(complete)}
+    out = {"api_port": None, "ready": None, "exit": None, "problems": []}
     if partial:
         out["problems"].append(f"unterminated stdout line {partial[:120]!r}")
     for i, line in enumerate(complete):
@@ -127,11 +127,11 @@ def ready_problems(parsed: dict, *, api_port: int, session: str, zone_epoch) -> 
 
 
 def exit_problems(parsed: dict, returncode: int, *, status: str, command_id=None, reason=None,
-                  observed=None, check_reason: bool = False, check_observed: bool = False) -> list[str]:
+                  observed=None, check_reason: bool = False) -> list[str]:
     """Problems with a finished process's EXIT record and exit code.
 
-    ``command_id``/``reason``/``observed`` are compared when given (or when the
-    matching ``check_*`` flag asks for an exact None).
+    ``command_id``/``reason``/``observed`` are compared when given.
+    ``check_reason`` also allows checking for an exact None.
     """
     problems = list(parsed["problems"])
     record = parsed["exit"]
@@ -146,6 +146,6 @@ def exit_problems(parsed: dict, returncode: int, *, status: str, command_id=None
         problems.append(f"EQOXIDE_EXIT command_id {record['command_id']} != {command_id}")
     if (reason is not None or check_reason) and record["reason"] != reason:
         problems.append(f"EQOXIDE_EXIT reason {record['reason']} != {reason}")
-    if (observed is not None or check_observed) and record["observed"] != observed:
+    if observed is not None and record["observed"] != observed:
         problems.append(f"EQOXIDE_EXIT observed {record['observed']} != {observed}")
     return problems

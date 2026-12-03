@@ -130,9 +130,6 @@ KILL_RESPAWN = GUEST[:GUEST.index("hit") + 1] + ("kill", "attack_receipt", "deat
     + GUEST[GUEST.index("hit") + 1:]
 VARIANTS = {
     "routine": {"server_mode": SERVER_MODE, "milestones": GUEST},
-    # A wrong password ends a launcher-contract client with exit 4 (login_failed).
-    "login-failure": {"server_mode": SERVER_MODE,
-                      "milestones": ("observer_self_check", "server_start", "login_failure")},
     "kill-respawn": {"server_mode": "qeynos2-hunting-fast", "milestones": KILL_RESPAWN},
     # One hand-played stock RoF2 client session on published ports (central-ojv4.3), as NATIVE_VARIANTS["hold"].
     # Both rats respawn after 10 s, as native's hold does (native.content_sql), for the stock client's second round.
@@ -258,7 +255,6 @@ READY_LINE_TIMEOUT = 2.0  # EQOXIDE_READY after the state poll reports Ready
 CAMP_TRACE_POLL = 0.1  # client-trace refresh interval during the camp (client-api blind window)
 STDOUT_LIMIT = 64 * 1024  # launcher stdout is three short records
 OBSERVER_SETTLE = 0.5  # observer drain after the client exits
-LOGIN_FAILURE_TIMEOUT = 30.0
 
 # Waits (seconds).
 SERVER_START_TIMEOUT = 10.0
