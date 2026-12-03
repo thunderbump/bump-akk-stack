@@ -109,13 +109,6 @@ class Table(unittest.TestCase):
         self.assertEqual(table[-1]["status"], "pass")
         self.assertEqual(host.milestone_table(None, pre, None)[-1]["status"], "not_run")
 
-    def test_not_applicable_only_for_api_self_check(self):
-        na = {"name": "observer_self_check", "status": "not_applicable"}
-        self.assertTrue(F.passing(na, "client-api"))
-        self.assertFalse(F.passing(na, "observer"))
-        self.assertFalse(F.passing({"name": "entry", "status": "not_applicable"}, "client-api"))
-        self.assertFalse(F.passing({"name": "entry", "status": "not_run"}, "client-api"))
-
 
 def quiet(fn, *args):
     with contextlib.redirect_stdout(io.StringIO()):
@@ -265,8 +258,7 @@ class RunVerdict(unittest.TestCase):
 
     def test_a_rust_hold_needs_its_revision_and_plain_observer_evidence(self):
         stock = str(self.root / "stock")
-        for extra in ([], ["--server-revision", "main"],
-                      ["--server-revision", "a" * 40, "--evidence", "client-api"]):
+        for extra in ([], ["--server-revision", "main"]):
             with contextlib.redirect_stderr(io.StringIO()):
                 code = quiet(host.main, self.argv + ["--variant", "hold", "--stock-client", stock] + extra)
             self.assertEqual(code, host.EXIT_USAGE, extra)
@@ -426,7 +418,7 @@ class NativeVariants(unittest.TestCase):
         import native  # noqa: E402 (tools/qeynos2-journey is on sys.path)
         for variant in F.NATIVE_VARIANTS:
             args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m", variant=variant,
-                                      launcher_contract="auto", server=None, evidence="observer")
+                                      launcher_contract="auto", server=None)
             journey = native.NativeJourney(args)
             self.assertEqual(journey.milestones, F.NATIVE_VARIANTS[variant])
             self.assertEqual(journey.address, F.HOLD_ADDRESS if variant == "hold" else "127.0.0.1")
@@ -435,7 +427,7 @@ class NativeVariants(unittest.TestCase):
     def test_a_sealed_hold_advertises_loopback(self):
         import native  # noqa: E402
         args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m", variant="hold",
-                                  launcher_contract="auto", server=None, evidence="observer",
+                                  launcher_contract="auto", server=None,
                                   hold_address="127.0.0.1")
         self.assertEqual(native.NativeJourney(args).address, "127.0.0.1")
 

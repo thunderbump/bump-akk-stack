@@ -101,15 +101,10 @@ GUEST = (
 )
 HOST_POST = ("cleanup",)
 MILESTONES = HOST_PRE + GUEST + HOST_POST
-# Milestone statuses that do not fail a run. `not_applicable` is used for
-# observer_self_check in client-api evidence mode, which has no known-traffic
-# control (the result says so: known_traffic_control: false).
-def passing(milestone: dict, evidence_mode: str) -> bool:
-    if milestone.get("status") == "pass":
-        return True
-    if milestone.get("status") != "not_applicable":
-        return False
-    return milestone.get("name") == "observer_self_check" and evidence_mode == "client-api"
+
+
+def passing(milestone: dict) -> bool:
+    return milestone.get("status") == "pass"
 
 
 VARIANTS = {

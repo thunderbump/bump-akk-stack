@@ -40,7 +40,7 @@ bump-eqemu-rust PRs #36-#47 fixed those. The headless client was tuned alongside
 comparison only covers what its driver sends. The headless client (eb68b87, never published) is used only for the
 native hold's seed login that has native create Clientab (`native.py`, `client0-seed`) and for the two optional
 checks above. It is not extended. Adding a server restart and the byte-level comparison to `stock-run`, so the
-headless client can go, is central-90mp.
+headless client can go, is central-90mp. The headless journey's client-api evidence mode has been removed.
 
 ## Older client pins
 
@@ -148,59 +148,35 @@ The routine runs on f44aee1 were compared with runs on b395aee.
   animation or vertical delta. f44aee1 also requires zero vertical delta and
   animation 0, and a grounded z.
 
-Runs: f44aee1 `20261129T170855Z-c0877b`, `…171211Z-4c2a6b` (observer
-routine), `…171034Z-933b19`, `…171349Z-d7b575` (client-api routine).
+Runs: f44aee1 `20261129T170855Z-c0877b` and `…171211Z-4c2a6b` (observer routine).
 b395aee `…171528Z-a7db21`,
 `…165743Z-54bd63`, `…171606Z-8a99b8`, `…165821Z-cc7ec5`, `…171706Z-d35ac3`,
 `…165921Z-7dedff`, `…171744Z-fb5855` and `…165959Z-217105`.
-
-At the eb68b87 pin, the stop flush was re-measured after state and events
-became shared handles on the host's publish path. In six client-api routine runs
-(`20261129T215124Z-fc7d32`, `…215203Z-7f0235`, `…215243Z-629bbd`,
-`…215322Z-8e7ab6`, `…215401Z-866ccb`, `…215440Z-808e84`), the rest went
-out 19–48 ms after the 200 ms move lease ended (accepted + 200 ms, client
-clock), 6/6 within 280 ms. The earlier figure was 12–42 ms. Four runs sent
-`[rest]` and two `[moving, rest]`. The server's stop preceded the stop
-command in all six.
 
 Qualification on merged c2d8454:
 
 | Journey | Run |
 | --- | --- |
 | Observer, routine | `20261129T214119Z-685354` |
-| Client-api, routine | `…214258Z-bfb74a` |
 | Motion, observer | `…214441Z-875174` |
-| Motion, client-api | `…214624Z-d7b134` |
 
 Qualification runs for 4e01bd7 on Stack 0d705ee: `…190812Z-4ec048`, `…190851Z-a4eee2`,
 `…190951Z-3db76c`, `…191029Z-6e77cf`, `…191127Z-ffe3f9`, and motion
 `…191130Z-eaabbd`, `…191313Z-61e683`.
-
-At the fb883ca pin, the stop flush was re-measured after the unreviewed
-round-3 commit. In six client-api routine runs
-(`20261129T162956Z-5ede63`, `…163034Z-382a7d`,
-`…163112Z-030319`, `…163150Z-8ca073`, `…163228Z-62442c`,
-`…163307Z-db6330`), the rest went out 12–42 ms after the 200 ms move lease
-ended (accepted + 200 ms, client clock), 6/6 within 280 ms. Three runs
-sent `[moving, rest]` and three `[rest]` alone. The server's stop preceded
-the stop command in all six. The journeys never left the ground, and no
-airborne behaviour appeared in them.
 
 Qualification on merged d09feeb:
 
 | Journey | Run |
 | --- | --- |
 | Observer, routine | `20261129T162323Z-9b8df0` |
-| Client-api, routine | `…162501Z-93f8e9` |
 
-Both routine runs with the session-end check passed on Stack de8eca7:
+The observer routine run with the session-end check passed on Stack de8eca7:
 
 | Journey | Run |
 | --- | --- |
 | Observer, routine | `20261129T050154Z-969333` |
-| Client-api, routine | `…050332Z-6d6550` |
 
-Both routine runs record the flag false and `transactions_blocked_by`
+The run records the flag false and `transactions_blocked_by`
 null before camp, during camp and before the relog's logout. a297c1a has no
 `transactions_blocked_by` and was not run with the check.
 
@@ -209,14 +185,6 @@ Qualification on merged ba3f8c3:
 | Journey | Run |
 | --- | --- |
 | Observer, routine | `20261129T044733Z-2e143c` |
-| Client-api, routine | `…044910Z-d1858e` |
-
-The client's own send `reason` (bump-eqoxide PR 8) shows the move-to-rest
-variation with 74394d3. Across 18 runs the move command produced
-`[moving, rest]` 9 times (two or three server samples) and `[rest]` alone 9
-times (one sample logged `moved` and `stopped`). Examples: `20261128T214219Z-796b96` and `…214257Z-1078ac`
-(`[rest]`), and `…214335Z-376516` and `…220230Z-74f412`
-(`[moving, rest]`).
 
 One-time preparation loads the runtime image into the harness data root:
 
@@ -664,11 +632,11 @@ checkpointed in `progress.json` fails instead.
 
 | Milestone | Passes when |
 | --- | --- |
-| `observer_self_check` | Observer mode only (`not_applicable` with `--evidence client-api`): known loopback datagrams of all seven selected opcodes (eight replies), and their ACK, are captured and decoded exactly. This check found the real observer bug in the first movement run. |
+| `observer_self_check` | Known loopback datagrams of all seven selected opcodes (eight replies), and their ACK, are captured and decoded exactly. This check found the real observer bug in the first movement run. |
 | `server_start` | The endpoint line is first, with `zone_id=2`. The empty state directory reports `load outcome=seeded` at the seed pose. |
 | `entry` | The client reports Ready in zone 2, with the pinned geometry digest and ready region data. The seven `entry` stages appear in order on one attempt, all `ok`. The ACKed self spawn is at the seed pose lifted 0.75 in z, as native lifts the player's own zone-entry spawn (bump-EQEmu client_packet.cpp:1757-1759; the Rust zone from bump-eqemu-rust PR 28; servers before it fail here). |
 | `move` | One 200 ms westward `move_for` runs and the client's lease ends on its own. The server reports at least one `moved` sample. |
-| `stop` | After `stop`, the server reports exactly one `stopped`, within 8 s. All samples move strictly west on unchanged Y, with sequences moving forward, and the stop equals the **final** accepted sample. Z is the client's own on the server's 1/8 grid (bump-eqemu-rust PR 33) and is not compared. The client's still first sample can come in just under the seed's z (3.12497, committed as 3.0); the server then logs a `moved` and `stopped` pair at the seed's X/Y before the move, which the check skips. The server sends the player no reliable `0x7dfc` for accepted samples, as native does (bump-eqemu-rust PR 22; servers before it, 98fc209 and df0c2b1 included, echoed each sample and fail here). A rest sample at a new position (server PR 14) logs `moved` then `stopped` with one sequence.  As an observation only, `stop.evidence.move_to_rest_reasons` records `{sequence, reason}` for each outbound update tagged with the move command (bump-eqoxide PR 8). The reasons are `[moving, rest]` or `[rest]` alone. An update the client leaves untagged is not listed. |
+| `stop` | After `stop`, the server reports exactly one `stopped`, within 8 s. All samples move strictly west on unchanged Y, with sequences moving forward, and the stop equals the **final** accepted sample. Z is the client's own on the server's 1/8 grid (bump-eqemu-rust PR 33) and is not compared. The client's still first sample can come in just under the seed's z (3.12497, committed as 3.0); the server then logs a `moved` and `stopped` pair at the seed's X/Y before the move, which the check skips. The server sends the player no reliable `0x7dfc` for accepted samples, as native does (bump-eqemu-rust PR 22; servers before it, 98fc209 and df0c2b1 included, echoed each sample and fail here). A rest sample at a new position (server PR 14) logs `moved` then `stopped` with one sequence. |
 | `target` | The rat is the live NPC named `a_large_rat` in the roster within 1 unit of spawn 10863's XY (`fixture.fixture_rats`); Qeynos2 may hold other rats. The server's `targeted` line matches its entity, incarnation, spawn and NPC type, and the client's state names the rat as its target. The server sends no `OP_TargetCommand` `0x58e2`, as native does (bump-eqemu-rust PR 23; servers before it fail here). |
 | `hit` | Exactly one attributed player swing resolves, `melee_hit` or `melee_miss` (native misses about 15 %), followed by `attack_off`. A hit does 1–8 damage from 11 HP (native's formula for Clientab's club; the Rust server did 1–3 before central-yzof.13). On the wire the player's swing is one ACKed `0x6f15` from the player: a hit with type 0 (native's 1H blunt) or 4 (the Rust server before central-yzof.13), the trace's damage and a `0x37b1` at the new percent; a miss with damage 0 and no health reply. Health replies at 100 % (native answers the target with one) or repeated are allowed. The rat's own `0x6f15` at the player is not counted. The client logs a hit. |
 | (session end) | In `camp` just before the camp command and once more after it (a read error there is recorded, since the client may already be logging out), and in `relog` before its SIGTERM, the state must report `transactions_blocked_until_relog: false`. When the state has `transactions_blocked_by` (ca15a39 and later), it must be `null`; its absence is recorded (`by_present`), so older clients still run. Nothing in the journey sends an inventory-changing request. The check is recorded as `transactions_at_session_end` (and `transactions_during_camp`) in the evidence. |
@@ -734,41 +702,12 @@ unpinned candidate. Expected EXIT records are:
 * SIGTERM after Ready: `signal_logout`, `reason` null, `observed`
   `server_disconnect` (likewise), corroborated by the server's `logout_without_camp`.
 
-## Wire evidence modes
+## Wire evidence
 
-`run --evidence observer` (the default) proves every reply with the external
-raw-socket observer. A client ACK datagram covering the reply must be seen on
-the wire, and the proof is labelled `wire_observed`. It is the only evidence
-not reported by the client under test, and it keeps the known-traffic
-self-check. Use it when the optional headless routine check is run for a Rust
-change that touches wire or transport, and at any client pin move.
-
-`run --evidence client-api` takes the same evidence from the running client's
-`GET /v2/player/packets` (bump-eqoxide 9623e8a, docs/headless-player.md
-"Packet trace") and starts no observer:
-
-* Inbound reliable rows of the journey's opcodes are converted to the
-  observer's row shapes (`wire.convert_api_row`) under the observer's own
-  selection rules. Each body must have the observer's exact length. The
-  delete spawn must end `00 00 01`, checked from `raw=1` payload bytes, which
-  are held in memory only and never saved. The self spawn must carry the
-  character's name (its entity is whatever the server assigned: 1 before
-  bump-eqemu-rust PR 42, native's spawn-ID queue from then on). A new spawn must be a named NPC. Delivery is
-  the client's own `acked_at_ms`/`ack_seq` report, checked for wrap-aware
-  coverage. Rows still waiting for an ACK are read again. Each proof is
-  labelled `client_reported`.
-* `observer_self_check` is `not_applicable`, and `result.json` records
-  `evidence_mode: client-api` and `known_traffic_control: false`. This mode's
-  controls are offline (`tests/journey/test_wire.py`). A deliberately wrong
-  server reply fails both modes, and a hit reported twice under two sequences
-  fails.
-* The trace lives in the client process, so session 1 is read before the
-  camp command. Any page with `gap: true` fails the run, and so does a
-  client session change under one cursor. The client says a retransmit never
-  adds a row, and the journey still deduplicates by reliable sequence. Damage
-  and health replies are counted again just before camp in both modes, so a
-  late duplicate fails.
-* Both modes run the same routine milestones and assertions.
+The external raw-socket observer captures the server replies and client ACKs.
+For each checked reply, a covering ACK must be seen on the wire. The proof is
+labelled `wire_observed`. The `observer_self_check` uses known loopback traffic
+to verify capture and decoding.
 
 ## Motion variant (retired)
 
