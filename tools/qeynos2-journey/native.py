@@ -94,8 +94,10 @@ def content_sql(variant: str, zoning: bool = False, second_account: bool = False
             f"DELETE FROM spawn2 WHERE zone='{F.HILLS_ZONE_NAME}' AND id NOT IN ({F.HILLS_RAT_SPAWN_ID})",
             f"UPDATE spawn2 SET pathgrid=0 WHERE id={F.HILLS_RAT_SPAWN_ID}",
             no_flee.format(F.HILLS_RAT_NPC_TYPE),
-            # As in Qeynos2, the monk must survive the fight.
-            f"UPDATE npc_types SET mindmg=1, maxdmg=1 WHERE id={F.HILLS_RAT_NPC_TYPE}",
+            # As in Qeynos2, the monk must survive the fight. The Qeynos2 rat's 11 HP, not the dump's 39: Clientab
+            # (level 1) missed half its swings on this level 3 rat and left it at 3 HP after 65 s, whose near-empty
+            # health bar session.sh took for the target's despawn (central-iezo native run 2, 20261203T234626Z).
+            f"UPDATE npc_types SET mindmg=1, maxdmg=1, hp={F.RAT_MAX_HP} WHERE id={F.HILLS_RAT_NPC_TYPE}",
             f"UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber={F.HILLS_ZONE_ID} AND version=0",
         ]
     return ";\n".join(sql) + ";\n"

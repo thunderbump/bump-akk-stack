@@ -480,7 +480,7 @@ class NativeVariants(unittest.TestCase):
         "UPDATE spawn2 SET pathgrid=0 WHERE id=4451;\n"
         "UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
         "'21,1', CONCAT(special_abilities, '^21,1')) WHERE id=4024;\n"
-        "UPDATE npc_types SET mindmg=1, maxdmg=1 WHERE id=4024;\n"
+        "UPDATE npc_types SET mindmg=1, maxdmg=1, hp=11 WHERE id=4024;\n"
         "UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber=4 AND version=0;\n"
     )
 

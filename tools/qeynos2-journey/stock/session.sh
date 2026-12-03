@@ -39,7 +39,9 @@ CHAR=$(sed -n 's/.*"character": *"\([^"]*\)".*/\1/p' /hold.json); CHAR=${CHAR:-C
 T(){ echo "$1 $(date -u +%H:%M:%S.%N)" >> $E/timeline.txt; }
 S(){ echo "$1" >> $E/summary.txt; }
 shot(){ xwd -root -silent | convert xwd:- $E/$1.png; }
-click(){ xdotool mousemove $1 $2; sleep 0.25; xdotool mousedown 1; sleep 0.12; xdotool mouseup 1; }
+# Hover and hold for longer than a frame: with two clients on the CPU, character select ran at 5 fps and a 0.12 s
+# press of Quit went unanswered (central-iezo native run 2, 20261203T234626Z).
+click(){ xdotool mousemove $1 $2; sleep 0.4; xdotool mousedown 1; sleep 0.3; xdotool mouseup 1; }
 cmd(){ xdotool key --delay 80 Return; sleep 0.4; xdotool type --delay 60 "$1"; sleep 0.3; xdotool key --delay 80 Return; }
 collect(){ cp $G/Logs/dbg.txt $E/dbg.txt 2>/dev/null; chat > $E/chatlog.txt; netstate > $E/network-after.txt; }
 # fail STEP: a step was not reached. A client that has already exited (a crash: central-igif saw status 139, a
