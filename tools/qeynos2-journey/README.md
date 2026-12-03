@@ -44,14 +44,12 @@ headless client can go, is central-90mp.
 
 ## Retired headless checks
 
-`run --variant kill-respawn|ctl-wait|ctl|ctl-short|login-failure` are retired as checks. They are described below as
+`run --variant kill-respawn|ctl|ctl-short|login-failure` are retired as checks. They are described below as
 they stand until their code is removed (central-amvk). What they covered that `stock-run` does not:
 
 - **kill-respawn:** no swing after the death, the respawn's timing and new ID, and the re-target resuming attack
   (candidates for `stock-run --relog`).
-- **ctl-wait, ctl, ctl-short:** mostly the headless client's own `ctl` API (wait limits, exit codes, timing,
-  redaction). ctl-wait's one server behaviour `stock-run` does not exercise is auto-attack turned off while the
-  target lives (the lease expiring mid-fight).
+- **ctl, ctl-short:** mostly the headless client's own `ctl` API (exit codes, timing, redaction).
 - **login-failure:** the server refusing a wrong password.
 
 ### The retired kill-respawn check could fail
@@ -165,8 +163,7 @@ binary SHA-256 `76c7d51109020c95015916c428a73d0658f5867775fd42855bb42392097e19b8
 with `eqoxide-headless-ctl` SHA-256
 `6394bc0b51943b5a8785d219e2c31c98089ceb7bb8da263d64f64f7835060c29` (the
 `ctl` variants). It is the first client with `POST /v2/player/wait` and a
-working `ctl wait` (`wait_route: true`; the `ctl-wait` variant and
-`--parked-waits`). 4e01bd7 (binary `453b5413…`) was the first with
+working `ctl wait` (`wait_route: true`). 4e01bd7 (binary `453b5413…`) was the first with
 `eqoxide-headless-ctl`, and fb883ca (binary `e95528a7…`) the first with
 `goto`, `face` and `jump`.
 This client implements the launcher contract below
@@ -976,9 +973,8 @@ The `motion` variant checked `goto`, `face` and `jump` against a model of
 the Rust server's accepted movement area (strip, box, box-corrected). From
 bump-eqemu-rust PR 33 (central-ly44.3) the server has no such area, so the
 variant and its model were removed (Brian, 2026-11-30: retire it or reduce
-it to plain movement, whichever is simpler). `ctl-wait` still drives goto,
-`move_for` and face on request. The last motion runs are in Stack's history
-before this change.
+it to plain movement, whichever is simpler). The last motion runs are in Stack's
+history before this change.
 
 ## Control CLI variants
 
@@ -1001,7 +997,7 @@ listings, modes, scan results and scrubbed outputs.
 | `ctl_launch` | `launch` exits 0. Its `dir` is the requested directory, and its `api_port`, `session` and `zone_epoch` equal `ready.json` (`EQOXIDE_READY`) and `ctl state`'s. State is Ready in Qeynos2, and the server logs every entry stage. |
 | `ctl_goto` | `ctl command goto` to (−940, 1194). `ctl events` from the receipt's cursor yields `command_completed` `arrived`. The first `ctl state` snapshot that shows the body at rest holds the completion's final position exactly; state publication is not an event and can trail it. `ctl packets --command` holds the named rest, the server stops once on that sequence, and the observer saw it. |
 | `ctl_resume` | Observer mode. `ctl command move_for` starts. When `pending/ID.json` appears (the CLI has read state and saved the body), the client is frozen. When the CLI's connection to the API port exists, the CLI is killed 100 ms later, before any reply, and the client resumes. The attempt counts only if the client then holds that command's receipt: the interrupted PUT reached it. `command --resume ID` must then return the same ID and the receipt the client already held (same `accepted_at_ms`): a replay. The events are read again after a 1 s drain. From a cursor taken before the command, exactly one accepted and one completed (`expired`) event exist for it. The server logs one stop, on the one rest the command owns, and travels at most one 200 ms move (35 u/s, +1). The observer saw each owned update sequence exactly once. The killed CLI must have exited by SIGKILL with no output. |
-| `ctl_wait` | `ctl wait` exits 0 with result `satisfied` for a true predicate and `timeout` for a false one, and 2 for a predicate that is not JSON. For a pinned client without `wait_route` (4e01bd7), it must exit 8 with `wait_not_available` instead (the host passes `--no-wait-route`). The `ctl-wait` variant covers the route. |
+| `ctl_wait` | `ctl wait` exits 0 with result `satisfied` for a true predicate and `timeout` for a false one, and 2 for a predicate that is not JSON. For a pinned client without `wait_route` (4e01bd7), it must exit 8 with `wait_not_available` instead (the host passes `--no-wait-route`). |
 | `ctl_camp` | `ctl command camp`, then `ctl wait-exit` exits 0 with status `camped` and the camp's `command_id`, as `exit.json` also says. The server logs `camp_started` and `camp_completed`. |
 | `ctl_bad_password` | Two wrong passwords: a hex one, and one with `"`, `\`, `/`, a space, `+`, `%` and a non-ASCII letter. Each launch exits 4 with status `login_failed`, as `exit.json` also says. **Dependence test:** the two outputs and the two `exit.json` have the same scalar fields, and no number, boolean or null changes between them apart from declared volatile fields (`clock_ms`, `*_at_ms`, `pid`, `start_time`, `api_port`, `zone_epoch`). |
 | `ctl_stop` | A second session: `launch`, then `ctl stop` exits 0 with status `signal_logout`, as `exit.json` also says. |
@@ -1043,123 +1039,13 @@ files is recorded (the over-redaction), as are any `api-port.json` and
 run directory's name, and `launch` printed `"dir": "[redacted]"`: the CLI
 replaces the whole string, not just the matching part.
 
-## Predicate waits
-
-Client eb68b87 adds `POST /v2/player/wait` and `ctl wait` (bump-eqoxide
-docs/headless-player.md "Waiting for a predicate"). Two harness uses:
-
-**`run --variant ctl-wait --ctl /abs/eqoxide-headless-ctl`** (observer mode;
-the host refuses `--evidence client-api`)
-drives the journey's hand-polled steps through `ctl wait`, using the
-predicates of bump-eqoxide docs/headless-qeynos2-journey.md, in one CLI
-session. Every wait must exit 0 with the wanted result. Each is timed on the
-guest clock against the wire packet for its condition, from the observer,
-and flagged if it returned before that packet was captured or more than
-0.5 s after its own timeout. A step whose packet the observer did not see
-fails. Two times are kept per wait: `after_cause_ms`, from the packet to the
-CLI's exit (so it includes the CLI's exit), and `route_after_cause_ms`, from
-the packet to the route's own decision (`at_ms`, mapped through `clock_ms`
-within one round trip plus 1 ms). Either one before the packet flags the
-wait, and a reply without an integer `at_ms` fails. `packet_after_cli_start`
-lists the waits whose packet came after the CLI started: necessary for the
-wait to have been parked when it came, not proof that it was. The observer dates a packet
-when it reads it, so a late read makes a return look earlier, never later. Packets the server sends are causes: a return
-before one fails the run. Packets the client sends because of the
-condition (its rest update, `OP_AutoAttack`) are consequences, because the
-client publishes the condition and then sends. A return before one is
-flagged `before_wire_consequence` and recorded as a finding, not a failure.
-
-| Milestone | Passes when |
-| --- | --- |
-| `wait_launch` | `ctl launch`, as in `ctl_launch`, then a state-leaf `all` wait on phase `ready`, zone `qeynos2`, `on_ground` and not `in_water` is `satisfied`. |
-| `wait_motion` | goto (−940, 1194), goto (−940, 1198), `move_for` 100 ms east, goto to the rat's north side (−935, 1198), and face 90°. Each waits `completed` with its result (`arrived`, `expired`, `heading_sent`) and is timed against the update the completion names. For `move_for`, which names none, that is its owned rest. Between the first two legs, a goto to (−980, 1194) with a 300 ms timeout. A 30 s wait for `arrived` on it must come back `impossible`, within 2 s, and the completion must be `timeout`. |
-| `wait_combat` | target the rat: `terminal` plus `/self/target_id`, timed against the server's target reply. Attack (5 s lease): `attack_on` true (against the client's `OP_AutoAttack 1`), then `status: ["confirmed"]`. The confirmed receipt must pass the kill-respawn checks (`attributed_swing` evidence naming the on and the swing in the client trace). The wait is timed against the server OP_Damage with the named swing's reliable sequence, as the observer captured it, and the route must decide at least the 250 ms hold after it, less 20 ms and the clock
-mapping's uncertainty (the CLI's exit too). On the client clock, exactly: the receipt's
-`updated_at_ms` is at least 250 ms after the swing's arrival, and the route's `at_ms` is not
-before it. The server's melee_hit lines after the attack pair with the player's hits by order,
-and the one for the named swing must carry its damage. A named swing that missed (damage 0) pairs
-the same way with the player's `melee_miss` lines (native's combat, from central-yzof.13). A 500 ms renewal waits `applied_local` (local: nothing on the wire). Its lease expiry waits on an `attack_lease_expired` event leaf, `after` a cursor read before the renewal's PUT, timed against the client's `OP_AutoAttack 0`. Then `attack_on` false, `attack_off` `terminal`, and sit and stand: `terminal` plus `/self/sitting`. Posture is timed against the client's own send record (client-reported, mapped through `clock_ms` within one round trip), because the observer does not decode it. The server must log the named swing's `melee_hit` or `melee_miss`. |
-| `wait_timeout` | A state-leaf wait with a 500 ms timeout returns `timeout`, and its `notes` say state leaves are level-triggered. The route's own `at_ms`, against the CLI's start mapped to the client clock (`clock_ms`, within one round trip), must be at least 500 ms, and so must the CLI's wall time. Both overstate the wait by the CLI's spawn, connect and body read, so a 500 ms wait the guest POSTs itself must also take at least 500 ms from the end of its request to the end of its reply. |
-| `wait_limit` | 16 `ctl wait`s are parked (16 established connections to the API port). The 17th exits 4 with `wait_limit_reached`. Killing the 16 frees every slot: 16 new waits (8 s) all connect and stay pending while a 17th again exits 4 with `wait_limit_reached`, then each exits 0 with `timeout`. Every started CLI is reaped and its output scanned, also when a start fails. |
-| `wait_cli` | `ctl wait` exits 0 for `satisfied`, `timeout` and `impossible` (the first goto `completed` with `blocked`). It exits 2 for a predicate that is not JSON, for `--timeout-ms` 0 and 120001, and for a missing predicate. It exits 4 with `invalid_predicate` for the refused pointer `/clock_ms`. |
-| `wait_report` | Every wait's timing is recorded, `ctl stop` ends the session, and the leak scan of `ctl_redaction` (every CLI output, `ctl wait`'s and the 16 killed ones' included) finds nothing. No wait is flagged, apart from `before_wire_consequence`. |
-
-Not covered: a `gap` result (it needs more than 65 536 events between two
-reads), and an evicted receipt.
-
-**`run --parked-waits 16`** (any variant with the journey's own client:
-`routine`, `kill-respawn`; either evidence mode; only 16, the
-route's limit, since only a full set can be verified) holds 16 waits on the
-journey's own client for the whole run. Each waits up to 120 s on an `any` of
-state, event and unknown-command leaves that never decide. Each re-registers
-when it times out or its client goes away, so it parks again on the relog
-client. After every milestone, and when each client reaches Ready (retrying
-for up to 3 s while the waits reconnect), a 17th wait (1 ms) must get 429
-`wait_limit_reached`, and all 16 parker threads must hold their own pending
-waits across the probe (`parkers_parked`), while the journey's client process
-is running. A 429 with fewer parked means a slot the route did not free; at each
-Ready nothing else passes. Elsewhere a refused connection means the client's API has closed for its logout, and is
-recorded; a timeout or any other reply fails. With the client down the probe
-only records. A parker whose re-registration meets a probe's 1 ms wait in the
-16th slot gets 429; it is counted (`contended`) and retries. The probes run between milestones, outside
-their recorded durations (`probe_ms_total`). `parked_waits` in the guest and
-host results has the registrations, the replies and the probes. The run fails
-(`guest_verdict` row) if a parked wait gets any reply but a timeout, if a
-worker dies, if a probe with the client up does not get that 429, if no probe
-ran with the client up, or if a parker does not stop. The figures to compare
-with and without parked waits are the journey's own: its verdict, the stop
-flush (move lease end to rest, client clock, from `wire-session1.json` in
-client-api mode) and renewal settle times (receipt `updated_at_ms` −
-`accepted_at_ms`).
-
-Acceptance on Stack b29ca45 with client eb68b87 and Rust 98fc209
-(`box-corrected`), all PASS: `ctl-wait` `20261129T222544Z-c8259f`, `ctl`
-`…222605Z-ef08b1`, `ctl-short` `…222644Z-a948e5`.
-
-* **Satisfied waits (13):** the route decided 9–259 ms after the wire packet
-  for the condition, and the CLI exited 2–3 ms after the route. Two waits came
-  before a client-sent consequence, a finding: `move_for`'s `expired`
-  completion 10.5 ms before its rest, and `attack_lease_expired` 3.6 ms before
-  `OP_AutoAttack 0`. Earlier runs gave 1.3 and 11.3 ms. The client publishes
-  first and sends after.
-* **No wait** was decided before a server-sent cause or returned after its
-  deadline.
-* **Confirmation:** the confirmed attack named the second damage packet (the
-  first swing did not qualify). The route decided 259 ms after it, and the
-  receipt confirmed 254 ms after the swing's arrival.
-* **The impossible goto** returned 13 ms after its timeout rest.
-* **The plain timeout** took 502 ms on the direct POST and 504 ms by the
-  route.
-* **Limits:** the 17th wait exited 4 `wait_limit_reached` both times, and 16
-  waits after the kill all timed out.
-* **Redaction:** the scan covered 205 sources with no hit.
-* **Explicit `attack_off`** after the lease had expired sent a second
-  `OP_AutoAttack 0`, and the server logged `attack_off` twice: a finding.
-
-With `--parked-waits 16` on kill-respawn (4 client-api, 2 observer:
-`…223338Z-c36d87`, `…223438Z-74f35d`, `…223538Z-db637b`, `…223638Z-69546e`,
-`…223738Z-b54b98`, `…223838Z-a4b161`), all six passed:
-
-* All 12 probes with the client up, Ready included, found the 16 parked.
-* Each run made 32 registrations, 16 per client. Every parked connection
-  closed without a reply when its client exited.
-* Renewals settled in 0–21 ms (97 renewals). Without parked waits (`…222907Z-691f72`,
-  `…223939Z-465552`, `…224039Z-7c9c15`, `…224139Z-faa278`, `…222727Z-701ed4`)
-  they settled in 0–20 ms (81 renewals).
-* The stop flush was 12–45 ms with parked waits and 4–35 ms without, all
-  within 280 ms.
-* Camp took 30.2–30.8 s either way.
-
-The host's `guest_verdict` row also fails a run whose guest reports a run-level
-failure outside any milestone: the parked-wait checks, or a credential found by
-the final leak scan after cleanup (before this, only the guest's own status
-showed that).
-
 ## Result
 
 `<run-dir>/result.json`, schema `qeynos2-journey-result/v1`:
 
-* `status` is `PASS` or `FAIL`, and `exit_code` is the process exit code.
+* `status` is `PASS` or `FAIL`, and `exit_code` is the process exit code. The
+  host records a `guest_verdict` failure when the guest reports a run-level
+  failure such as an incomplete transcript or a credential leak after cleanup.
 * `argv` is the command's arguments, and `server_kind` is `rust` or `native`.
 * `guest.transcript` (in `output/guest-result.json`) gives the transcript's row and datagram counts.
 * `first_failed_milestone` and `failure` (`milestone`, `type`, `message`)

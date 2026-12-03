@@ -35,7 +35,7 @@ import compare  # noqa: E402
 import fixture as F  # noqa: E402
 
 REPO = HERE.parent.parent
-HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "wire.py", "launcher.py", "ctl.py", "waits.py",
+HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "wire.py", "launcher.py", "ctl.py",
                  "transcript.py", "native.py")
 DEFAULT_STATE_ROOT = Path.home() / ".local/state/eqemu-rust-journey"
 DEFAULT_IMAGE = "sha256:630e294d6568c1b5f253f2967c5704b52ee3d0e5f73db0ba2ab01de77e71e873"
@@ -564,7 +564,6 @@ def signals_deferred():
 
 
 def command_run(args) -> int:
-    parked = getattr(args, "parked_waits", 0) or 0
     state_root = Path(args.state_root).expanduser().resolve()
     run_id = stamp() + "-" + secrets.token_hex(3)
     output_root = outside_repo(Path(args.output_root) if args.output_root else state_root / "runs")
@@ -576,7 +575,6 @@ def command_run(args) -> int:
         "exit_code": None, "first_failed_milestone": None, "failure": None, "started_utc": utc(),
         "harness": harness_identity(), "fixture": fixture_identity(), "image": args.image,
         "variant": args.variant, "server_mode": F.VARIANTS.get(args.variant, {}).get("server_mode"),
-        "parked_waits": parked,  # replaced by the guest's summary when it reports one
         "evidence_mode": args.evidence, "known_traffic_control": args.evidence == "observer",
     }
     pre: dict = {}
@@ -601,7 +599,7 @@ def command_run(args) -> int:
             if bool(args.native) == bool(args.server):
                 raise UsageError("pass exactly one of --server (Rust) and --native (a prepare-native bundle)")
             if args.native and (args.variant not in F.NATIVE_VARIANTS or args.evidence != "observer"
-                                or args.ctl or parked):
+                                or args.ctl):
                 raise UsageError(f"--native runs {sorted(F.NATIVE_VARIANTS)} with observer evidence only")
             if args.native_rule and not args.native:
                 raise UsageError("--native-rule needs --native")
@@ -612,9 +610,8 @@ def command_run(args) -> int:
             hold = args.variant == "hold"
             if hold != bool(args.stock_client):
                 raise UsageError("the hold variant needs --stock-client; the others do not take it")
-            if hold and (args.ctl or parked or args.evidence != "observer"):
-                raise UsageError("the hold variant runs with observer evidence only, without --ctl or "
-                                 "--parked-waits")
+            if hold and (args.ctl or args.evidence != "observer"):
+                raise UsageError("the hold variant uses observer evidence and does not take --ctl")
             if args.sealed and not hold:
                 raise UsageError("--sealed is a hold option: it needs --variant hold")
             if hold and args.server and not re.fullmatch(r"[0-9a-f]{40}", args.server_revision or ""):
@@ -648,17 +645,6 @@ def command_run(args) -> int:
                 hold_file = run_dir / "inputs/hold.json"
                 hold_file.write_text(json.dumps({"account": HOLD_ACCOUNT, "password": secrets.token_hex(6)}))
                 hold_file.chmod(0o600)
-            if args.variant == "ctl-wait" and args.evidence != "observer":
-                raise UsageError("the ctl-wait variant times its waits against the observer: observer mode only")
-            if parked not in (0, F.WAIT_LIMIT):
-                raise UsageError(f"--parked-waits takes {F.WAIT_LIMIT} (the route's limit, verified by a 429 probe)")
-            pinned = result["identity"]["client"].get("validation_pin")
-            if (parked or args.variant == "ctl-wait") and pinned is not None and not pinned.get("wait_route"):
-                raise UsageError(f"client {pinned['revision'][:7]} has no POST /v2/player/wait "
-                                 "(ctl-wait, --parked-waits)")
-            if parked and args.variant in F.CTL_VARIANTS + ("login-failure",):
-                raise UsageError(f"--parked-waits needs the journey's own client; the {args.variant} variant has "
-                                 "none to hold")
             # The attack receipt check verifies the client, not the server: on request only (central-yzof.5).
             result["attack_confirmation"] = "required" if args.attack_confirmation == "required" else "auto"
             if result["harness"].get("dirty"):
@@ -699,7 +685,6 @@ def command_run(args) -> int:
                                      "--launcher-contract", result["launcher_contract"],
                                      "--attack-confirmation", result["attack_confirmation"]]
                                     + (["--ctl", "/inputs/ctl/eqoxide-headless-ctl"] if getattr(args, "ctl", None) else [])
-                                    + (["--parked-waits", str(args.parked_waits)] if parked else [])
                                     + (["--no-wait-route"] if (result["identity"]["client"].get("validation_pin")
                                                                or {"wait_route": True}).get("wait_route") is not True
                                        else [])
@@ -780,15 +765,13 @@ def command_run(args) -> int:
         result["cleanup"] = cleanup
         table = milestone_table(guest_rows, pre, cleanup_ok, args.variant, native=bool(args.native))
         if guest is not None:
-            # Run-level guest checks (final leak scan, parked waits) and any guest FAIL the rows do not show.
+            # Run-level guest checks and any guest FAIL the rows do not show.
             reasons = [str(r)[:300] for r in (guest.get("verdict_failures") or [])][:10]
             if guest.get("status") != "PASS" and not reasons and all(
                     F.passing(m, args.evidence, result.get("attack_confirmation", "auto")) for m in table):
                 reasons = [f"guest status {guest.get('status')!r} with every milestone passing"]
             if reasons:
                 table.insert(len(table) - 1, {"name": "guest_verdict", "status": "fail", "note": "; ".join(reasons)})
-            if guest.get("parked_waits"):
-                result["parked_waits"] = {"requested": parked, **guest["parked_waits"]}
         result["milestones"] = table
         failed = [m for m in table if not F.passing(m, args.evidence, result.get("attack_confirmation", "auto"))]
         first = next((m for m in failed if m["status"] == "fail"), failed[0] if failed else None)
@@ -1084,9 +1067,6 @@ def parser() -> argparse.ArgumentParser:
                      help="in kill-respawn, require the re-arm's receipt to be confirmed by an attributed swing "
                           "(bump-eqoxide a297c1a+): a client check, on request only; it reads the client's packet trace")
     run.add_argument("--ctl", help="eqoxide-headless-ctl for the ctl variants (staged beside the client)")
-    run.add_argument("--parked-waits", type=int, default=0, metavar="N",
-                     help=f"hold N (only {F.WAIT_LIMIT}) predicate waits on the journey's client throughout "
-                          "(clients with POST /v2/player/wait; not with the ctl variants)")
     run.add_argument("--variant", choices=sorted(set(F.VARIANTS) | set(F.NATIVE_VARIANTS)), default="routine",
                      help="routine (default, ~40 s) or kill-respawn (fast-respawn mode, ~60 s); hold waits "
                           "for a hand-played stock client")
