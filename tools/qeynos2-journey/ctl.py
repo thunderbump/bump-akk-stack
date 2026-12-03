@@ -475,7 +475,7 @@ class CtlMilestones:
 
     def m_ctl_wait(self, ev):
         """`ctl wait` (from eb68b87): exit 0 with the route's result, satisfied or timeout; exit 2 for a
-        predicate that is not JSON. The ctl-wait variant covers the route itself."""
+        predicate that is not JSON."""
         if not self.wait_route:  # a pinned client before the route (4e01bd7): the CLI answers locally
             rc, out = self.ctl("wait", "--dir", str(self.ctl_run))
             ev["exit"], ev["error"] = rc, out.get("error")
