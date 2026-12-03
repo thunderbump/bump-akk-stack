@@ -624,8 +624,6 @@ def command_run(args) -> int:
                 hold_file = run_dir / "inputs/hold.json"
                 hold_file.write_text(json.dumps({"account": HOLD_ACCOUNT, "password": secrets.token_hex(6)}))
                 hold_file.chmod(0o600)
-            # The attack receipt check verifies the client, not the server: on request only (central-yzof.5).
-            result["attack_confirmation"] = "required" if args.attack_confirmation == "required" else "auto"
             if result["harness"].get("dirty"):
                 result["harness"]["warning"] = "harness files differ from the recorded commit"
             pre["inputs"] = {"name": "inputs", "status": "pass", "seconds": round(time.monotonic() - at, 3)}
@@ -661,8 +659,7 @@ def command_run(args) -> int:
                                      "/journey/guest.py", "--output", "/output",
                                      "--server", "/inputs/server", "--client", "/inputs/client", "--maps", "/inputs/maps",
                                      "--variant", args.variant, "--evidence", args.evidence,
-                                     "--launcher-contract", result["launcher_contract"],
-                                     "--attack-confirmation", result["attack_confirmation"]]
+                                     "--launcher-contract", result["launcher_contract"]]
                                     + (["--hold-address", "127.0.0.1"] if args.sealed else []))
                         if hold:
                             ready = {"hold": str(run_dir / "inputs/hold.json"),
@@ -743,12 +740,12 @@ def command_run(args) -> int:
             # Run-level guest checks and any guest FAIL the rows do not show.
             reasons = [str(r)[:300] for r in (guest.get("verdict_failures") or [])][:10]
             if guest.get("status") != "PASS" and not reasons and all(
-                    F.passing(m, args.evidence, result.get("attack_confirmation", "auto")) for m in table):
+                    F.passing(m, args.evidence) for m in table):
                 reasons = [f"guest status {guest.get('status')!r} with every milestone passing"]
             if reasons:
                 table.insert(len(table) - 1, {"name": "guest_verdict", "status": "fail", "note": "; ".join(reasons)})
         result["milestones"] = table
-        failed = [m for m in table if not F.passing(m, args.evidence, result.get("attack_confirmation", "auto"))]
+        failed = [m for m in table if not F.passing(m, args.evidence)]
         first = next((m for m in failed if m["status"] == "fail"), failed[0] if failed else None)
         if first is None:
             exit_code = EXIT_PASS
@@ -1038,11 +1035,8 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--launcher-contract", choices=("auto", "required"), default="auto",
                      help="require the headless launcher contract (EQOXIDE_READY/EXIT, exit codes) even for an "
                           "unpinned candidate; pinned contract clients always require it")
-    run.add_argument("--attack-confirmation", choices=("auto", "required"), default="auto",
-                     help="in kill-respawn, require the re-arm's receipt to be confirmed by an attributed swing "
-                          "(bump-eqoxide a297c1a+): a client check, on request only; it reads the client's packet trace")
     run.add_argument("--variant", choices=sorted(set(F.VARIANTS) | set(F.NATIVE_VARIANTS)), default="routine",
-                     help="routine (default, ~40 s) or kill-respawn (fast-respawn mode, ~60 s); hold waits "
+                     help="routine (default, ~40 s) or hold, which waits "
                           "for a hand-played stock client")
     run.add_argument("--stock-client", help="hold only: the stock RoF2 client directory, hashed for the manifest")
     run.add_argument("--sealed", action="store_true",

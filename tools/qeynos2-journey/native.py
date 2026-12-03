@@ -8,9 +8,7 @@ loopback. The client creates the fixture character on first login.
 
 Content-only fixture changes, mirroring the Rust fixture: Qeynos2 keeps only
 spawns 10863 (the journey's rat) and 10865, a human monk created for zone 2 starts at the Rust
-seed pose, and the kill-respawn variant sets that spawn's respawn time to
-10 s with no variance (the Rust ``qeynos2-hunting-fast`` mode). The rat still fights
-back, as native NPCs do, but with min/max damage 1, so the monk survives the journey.
+seed pose. The rat fights back with min/max damage 1, so the monk survives the journey.
 
 Native has no typed trace, so milestones check outcomes only: the client's
 state and the application-layer transcript (``transcript.py``), which is the
@@ -53,10 +51,8 @@ DB_VERSION = "9328\t9055\t0"  # bump-EQEmu bf50825 common/version.h:41-43
 # A human monk of the Rust fixture's deity, created for zone 2 (world/worlddb.cpp GetStartZone, SoF+ query).
 CREATE = {"race": 1, "class": 7, "gender": 0, "deity": 396, "start_zone": F.ZONE_ID,
           "str": 80, "sta": 80, "agi": 105, "dex": 85, "wis": 75, "int": 75, "cha": 75}
-OP_DAMAGE, OP_DEATH, OP_NEW_SPAWN, OP_ZONE_ENTRY = "0x6f15", "0x6517", "0x6097", "0x5089"  # patch_RoF2.conf
+OP_DAMAGE = "0x6f15"  # patch_RoF2.conf
 STARTUP_TIMEOUT = 180.0
-KILL_TIMEOUT = 120.0
-RESPAWN_WINDOW = (5.0, 30.0)
 RELOG_TOLERANCE = 0.5
 SECOND_RAT_SPAWN_ID = 10865  # the Rust hunting modes' second rat (bump-eqemu-rust PR 21)
 POLL = 0.5  # each transcript read decodes the whole capture so far: keep it off the one CPU
@@ -84,8 +80,6 @@ def content_sql(variant: str) -> str:
     # this client cannot chase. Ability 21 (FleeingImmunity, zone/fearpath.cpp:78) keeps it in reach.
     sql.append(f"UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
                f"'21,1', CONCAT(special_abilities, '^21,1')) WHERE id={F.RAT_NPC_TYPE}")
-    if variant == "kill-respawn":
-        sql.append(f"UPDATE spawn2 SET respawntime=10, variance=0 WHERE id={F.RAT_SPAWN_ID}")
     if variant == "hold":
         # The stock client's log-back-in round fights the rat it killed before its camp (central-expg): both rats
         # respawn after 10 s, as the Rust server's qeynos2-hunting-fast mode does.
@@ -344,54 +338,6 @@ class NativeJourney(guest.Journey):
             self.api.command("journey-attack-off-1", {"kind": "attack_off"})
         ev["swings"] = swings
 
-    def m_kill(self, ev):
-        started = time.monotonic()
-        rat = self.rat
-        deaths = lambda: [r for r in self.app_rows(OP_DEATH)
-                          if int.from_bytes(bytes.fromhex(r["body"])[0:4], "little") == rat]
-        n = 0
-        while not deaths():
-            require(time.monotonic() - started < KILL_TIMEOUT, f"rat not dead within {KILL_TIMEOUT}s")
-            require(self.zone.alive() and self.client.alive(), "zone or client exited during kill")
-            n += 1
-            self.api.command(f"journey-attack-k{n}", {"kind": "attack", "lease_ms": 5000})
-            time.sleep(2.0)
-        self.api.command("journey-attack-off-k", {"kind": "attack_off"})
-        self.death = deaths()[0]
-        ev["death"] = self.death
-        ev["swings"] = self.damage(self.player, rat)
-        ev["seconds"] = round(time.monotonic() - started, 1)
-
-    def m_respawn(self, ev):
-        # Native sends the respawned rat as 0x5089 (OP_ZoneEntry in patch_RoF2.conf, the zone-entry spawn
-        # layout), where the Rust server sends OP_NewSpawn 0x6097 (run 045048Z-097c03). Either counts here.
-        def spawned():
-            return [r for op in (OP_NEW_SPAWN, OP_ZONE_ENTRY) for r in self.app_rows(op) if r["t"] > self.death["t"]
-                    and bytes.fromhex(r["body"]).startswith(F.RAT_NAME_PREFIX.encode())]
-
-        # The fixture holds a second rat: the respawn is spawn 10863's, back at its spawn point, and its
-        # spawn packet is the one whose entity (the u32 after the name, as in the self spawn) is that rat.
-        # One wait for both: the roster can still list the dead rat until native deletes its corpse
-        # (run 062323Z-06b3b6: roster read 1 s before the delete).
-        def entity(r):
-            body = bytes.fromhex(r["body"])
-            end = body.index(0)
-            return int.from_bytes(body[end + 1:end + 5], "little")
-
-        def respawned():
-            ids = {e["id"]: e for e in F.fixture_rats(self.api.state()["nearby"]["entities"])}
-            found = [(r, ids[entity(r)]) for r in spawned() if entity(r) in ids]
-            return found or None
-
-        found = self.wait(respawned, RESPAWN_WINDOW[1] + 5, "the fixture rat's spawn packet and roster entry",
-                          interval=POLL, watch=[self.zone, self.client])
-        rows = [found[0][0]]
-        ev["roster_rat"] = found[0][1]
-        delay = rows[0]["t"] - self.death["t"]
-        ev["respawn"] = {"seq": rows[0]["seq"], "opcode": rows[0]["opcode"], "seconds_after_death": round(delay, 3)}
-        low, high = RESPAWN_WINDOW
-        require(low <= delay <= high, f"respawn {delay:.1f}s after death")
-
     def m_camp(self, ev):
         self.camp_state = self.api.state()["self"]
         ev["client_self"] = self.camp_state
@@ -450,7 +396,7 @@ def main(argv=None) -> int:
     parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
                         help="hold only: the address native advertises (127.0.0.1 for a sealed hold)")
     args = parser.parse_args(argv)
-    args.server, args.evidence, args.attack_confirmation = None, "observer", "auto"
+    args.server, args.evidence = None, "observer"
     os.umask(0o077)
 
     def terminate(signum, frame):

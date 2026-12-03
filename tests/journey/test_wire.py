@@ -8,13 +8,11 @@ packet API, and a duplicated hit must not be counted twice.
 import struct
 import sys
 import unittest
-from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "qeynos2-journey"))
 
 import checks  # noqa: E402
-import guest  # noqa: E402
 import observer  # noqa: E402
 import wire  # noqa: E402
 from servertrace import Trace  # noqa: E402
@@ -266,20 +264,15 @@ class ClientAutoAttack(unittest.TestCase):
         other = b"\0\x09" + (7).to_bytes(2, "big") + (0x075D).to_bytes(2, "little") + bytes(4)
         self.assertIsNone(observer.decode_datagram(other, PEER, ZONE, ZONE, CHARACTER))
 
-    def test_same_sequence_bad_copy_is_not_deduplicated_away(self):
+    def test_decodes_different_auto_attack_bodies_with_the_same_sequence(self):
         good = observer.decode_datagram(b"\0\x09" + (9).to_bytes(2, "big") + (0x109D).to_bytes(2, "little")
                                         + bytes([1, 0, 0, 0]), PEER, ZONE, ZONE, CHARACTER)
         bad = observer.decode_datagram(b"\0\x09" + (9).to_bytes(2, "big") + (0x109D).to_bytes(2, "little")
                                        + bytes([7, 0, 0, 0]), PEER, ZONE, ZONE, CHARACTER)
-        seen, rows = set(), []
-        for r, t in ((good, 5.0), (good, 5.1), (bad, 30.0)):  # retransmit, then a different body
-            key = (r["sequence"], r["payload_hex"])
-            if key not in seen:
-                seen.add(key)
-                rows.append({"on": r["on"], "sequence": r["sequence"], "t": t})
-        self.assertEqual(len(rows), 2)
-        with self.assertRaises(checks.CheckFailed):
-            checks.auto_attack_window({"observer": rows}, died_at=20.0, rearm_command="journey-attack-k1")
+        self.assertEqual(good["sequence"], bad["sequence"])
+        self.assertNotEqual(good["payload_hex"], bad["payload_hex"])
+        self.assertEqual(good["on"], 1)
+        self.assertIsNone(bad["on"])
 
     def test_api_outbound_rejects_other_bodies(self):
         rows = [api_row(1, "OP_AUTO_ATTACK", {}, 5, direction="out", payload_hex="01000001", ack=False)]
@@ -345,8 +338,7 @@ class NativeCombat(unittest.TestCase):
     """central-yzof.13/.14: native's melee on the wire, which the Rust server adopts.
 
     Rat 2, player 1: a target reply at 100 %, a miss (damage 0), a landed hit at type 0 with its health reply
-    sent twice, the rat's own swing at the player, and a killing blow with no OP_Damage or health reply, only
-    the death set ending in OP_DeleteSpawn for id 0.
+    sent twice, the rat's own swing at the player, and a second nonlethal hit.
     """
 
     trace = Trace(
@@ -355,17 +347,17 @@ class NativeCombat(unittest.TestCase):
         "npc_type=2011 damage=8 hp_before=11 hp_after=3\n"
         "gameplay attempt=1 outcome=npc_hit source_entity=2 target_entity=1 damage=2 hp_before=31 hp_after=29\n"
         "gameplay attempt=1 outcome=melee_hit source_entity=1 target_entity=2 incarnation=1 spawn_id=10863 "
-        "npc_type=2011 damage=3 hp_before=3 hp_after=0\n")
+        "npc_type=2011 damage=2 hp_before=3 hp_after=1\n")
 
-    def rows(self, *, kind=0, death=True, extra=()):
+    def rows(self, *, kind=0, extra=()):
         out = [observed(10, 0x37B1, struct.pack("<HB", 2, 100)),
                observed(11, 0x6F15, damage_body(2, 1, 0, kind)),
                observed(12, 0x37B1, struct.pack("<HB", 2, 27)),
                observed(13, 0x6F15, damage_body(2, 1, 8, kind)),
                observed(14, 0x37B1, struct.pack("<HB", 2, 27)),
-               observed(15, 0x6F15, damage_body(1, 2, 2, 4))]
-        if death:
-            out.append(observed(16, 0x7280, b"\x00\x00\x00\x00\x01"))
+               observed(15, 0x6F15, damage_body(1, 2, 2, 4)),
+               observed(16, 0x6F15, damage_body(2, 1, 2, kind)),
+               observed(17, 0x37B1, struct.pack("<HB", 2, 9))]
         return out + list(extra)
 
     def check(self, rows):
@@ -374,13 +366,10 @@ class NativeCombat(unittest.TestCase):
 
     def test_native_passes(self):
         damage, health = self.check(self.rows())
-        self.assertEqual([d["damage"] for d in damage], [8])
+        self.assertEqual([d["damage"] for d in damage], [8, 2])
+        self.assertEqual([h["percent"] for h in health], [100, 27, 27, 9])
         checks.combat_replies_match(self.rows(), self.trace.gameplay("melee_hit"), self.trace.gameplay("melee_miss"),
                                     player=1)
-
-    def test_a_kill_without_its_packets_needs_the_death_set(self):
-        with self.assertRaises(checks.CheckFailed):
-            self.check(self.rows(death=False))
 
     def test_an_unknown_damage_type_fails(self):
         with self.assertRaises(checks.CheckFailed):
@@ -388,7 +377,7 @@ class NativeCombat(unittest.TestCase):
 
     def test_a_health_percent_off_the_chain_fails(self):
         with self.assertRaises(checks.CheckFailed):
-            self.check(self.rows(extra=[observed(17, 0x37B1, struct.pack("<HB", 2, 50))]))
+            self.check(self.rows(extra=[observed(18, 0x37B1, struct.pack("<HB", 2, 50))]))
 
     def test_an_unlogged_miss_fails(self):
         hits = self.trace.gameplay("melee_hit")
@@ -396,9 +385,6 @@ class NativeCombat(unittest.TestCase):
             checks.melee_wire(hits, proof(self.rows()), player=1, rat=2, max_hp=11, misses=[])
         with self.assertRaises(checks.CheckFailed):
             checks.combat_replies_match(self.rows(), hits, [], player=1)
-
-    def test_native_damage_and_kill_counts_are_in_range(self):
-        self.assertEqual((guest.F.DAMAGE_RANGE, guest.F.KILL_HITS), ((1, 8), (1, 11)))
 
 
 class WrongServerReplyFailsBothModes(unittest.TestCase):
@@ -459,46 +445,3 @@ class WrongServerReplyFailsBothModes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class KillFromObserver(unittest.TestCase):
-    """central-yzof.5: the kill and death evidence come from observer rows, and fail without the death packets."""
-
-    hits = Trace("".join(
-        f"gameplay attempt=1 outcome=melee_hit source_entity=1 target_entity=2 incarnation=1 spawn_id=10863 "
-        f"npc_type=2011 damage={d} hp_before={b} hp_after={a}\n" for d, b, a in ((3, 11, 8), (3, 8, 5), (3, 5, 2),
-                                                                               (2, 2, 0)))).gameplay("melee_hit")
-
-    def rows(self, with_death=True):
-        out, seq = [], 10
-        for line in self.hits:
-            after = int(line.fields["hp_after"])
-            if after == 0 and not with_death:
-                break
-            out += [observed(seq, 0x6F15, damage_body(2, 1, int(line.fields["damage"]))),
-                    observed(seq + 1, 0x37B1, struct.pack("<HB", 2, checks.hp_percent(after, 11)))]
-            seq += 2
-        if with_death:
-            out.append(observed(seq, 0x7280, b"\x02\x00\x00\x00\x01"))
-        return out
-
-    def journey(self, rows):
-        source = mock.Mock(rows=rows, error=None, mode="observer")
-        source.correlate = lambda selected: [{"reply": r} for r in selected]
-        j = guest.Journey.__new__(guest.Journey)
-        j.wire_source = source
-        return j
-
-    def test_kill_and_death_pass_with_the_death_packets(self):
-        rows = self.rows()
-        checks.melee_wire(self.hits, proof(rows), player=1, rat=2, max_hp=11)
-        with mock.patch.object(guest.F, "WIRE_ACK_TIMEOUT", 0.2):
-            delete = self.journey(rows).wire(lambda rs: checks.unique_replies(rs, "0x7280"), "delete spawn ACKed")
-        self.assertEqual(delete[0]["reply"]["entity"], 2)
-
-    def test_kill_and_death_fail_when_the_observer_saw_no_death_packets(self):
-        rows = self.rows(with_death=False)
-        with self.assertRaises(checks.CheckFailed):  # the killing damage and 0 % health are missing
-            checks.melee_wire(self.hits, proof(rows), player=1, rat=2, max_hp=11)
-        with mock.patch.object(guest.F, "WIRE_ACK_TIMEOUT", 0.2), self.assertRaises(checks.CheckFailed):
-            self.journey(rows).wire(lambda rs: checks.unique_replies(rs, "0x7280"), "delete spawn ACKed")

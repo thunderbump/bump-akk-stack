@@ -234,284 +234,6 @@ class Wire(unittest.TestCase):
         self.assertEqual(len(checks.unique_replies(rows, "0x7dfc")), 2)
 
 
-def hit_lines(*rows, incarnation=1, attempt=1):
-    text = "".join(f"gameplay attempt={attempt} outcome=melee_hit source_entity=1 target_entity=2 "
-                   f"incarnation={incarnation} spawn_id=10863 npc_type=2011 damage={d} hp_before={b} hp_after={a}\n"
-                   for d, b, a in rows)
-    text += "gameplay attempt=1 outcome=npc_died entity_id=2 incarnation=1 spawn_id=10863 npc_type=2011\n"
-    trace = Trace(text)
-    return trace.gameplay("melee_hit"), trace.gameplay("npc_died")[0]
-
-
-class Kill(unittest.TestCase):
-    def chain(self, hits, died):
-        return checks.hit_chain(hits, died, attempt="1", player=1, rat=2, incarnation=1, spawn_id=10863,
-                                npc_type=2011, max_hp=11, damage_range=(1, 3), hit_range=(4, 11))
-
-    def test_seeded_fresh_server_sequence(self):
-        # Rust thread: a fresh server rolls 2, 2, 2, 3, 2 and the rat dies on the fifth hit.
-        self.assertEqual(self.chain(*hit_lines((2, 11, 9), (2, 9, 7), (2, 7, 5), (3, 5, 2), (2, 2, 0))),
-                         [2, 2, 2, 3, 2])
-
-    def test_hit_on_dead_rat_rejected(self):
-        with self.assertRaises(checks.CheckFailed):
-            self.chain(*hit_lines((3, 11, 8), (3, 8, 5), (3, 5, 2), (2, 2, 0), (1, 0, 0)))
-
-    def test_overkill_clamps_to_zero(self):
-        self.chain(*hit_lines((3, 11, 8), (3, 8, 5), (3, 5, 2), (3, 2, 0)))
-
-    def test_rejections(self):
-        for rows in (((2, 11, 9), (2, 9, 7), (2, 7, 5)),  # alive at the end / too few
-                     ((2, 11, 9), (2, 8, 6), (3, 6, 3), (3, 3, 0)),  # chain gap
-                     ((4, 11, 7), (3, 7, 4), (3, 4, 1), (1, 1, 0)),  # damage over 3
-                     ((2, 10, 8), (3, 8, 5), (3, 5, 2), (2, 2, 0)),  # does not start at 11
-                     ((2, 11, 9), (2, 9, 7), (2, 7, 5), (3, 5, 1), (1, 1, 0))):  # wrong hp_after
-            with self.assertRaises(checks.CheckFailed, msg=rows):
-                self.chain(*hit_lines(*rows))
-        with self.assertRaises(checks.CheckFailed):
-            self.chain(*hit_lines((3, 11, 8), (3, 8, 5), (3, 5, 2), (2, 2, 0), incarnation=2))
-        hits, died = hit_lines((3, 11, 8), (3, 8, 5), (3, 5, 2), (2, 2, 0))
-        late = Trace("\n".join([died.raw] + [h.raw for h in hits]) + "\n")
-        with self.assertRaises(checks.CheckFailed):  # hits after the death line
-            self.chain(late.gameplay("melee_hit"), late.gameplay("npc_died")[0])
-
-
-class HeldAttack(unittest.TestCase):
-    """The kill-respawn resume assertion: one OP_AutoAttack 1 (the re-arm), no 0."""
-
-    def sources(self, observer_extra=(), trace_extra=()):
-        return {"observer": [{"on": 1, "sequence": 9, "t": 5.0}, *observer_extra],
-                "client_trace": [{"on": 1, "wire_seq": 9, "n": 25, "command_id": "journey-attack-k1"}, *trace_extra]}
-
-    def check(self, sources):
-        checks.auto_attack_window(sources, died_at=20.0, rearm_command="journey-attack-k1")
-
-    def test_clean(self):
-        self.check(self.sources())
-        self.check({"client_trace": self.sources()["client_trace"]})  # client-api mode
-
-    def test_failures(self):
-        cases = [
-            self.sources(observer_extra=[{"on": 1, "sequence": 14, "t": 31.0}]),  # new attack-on after the kill
-            self.sources(trace_extra=[{"on": 1, "wire_seq": 14, "n": 60, "command_id": "journey-target-respawned"}]),
-            self.sources(observer_extra=[{"on": 0, "sequence": 12, "t": 24.0}]),  # attack dropped while held
-            self.sources(trace_extra=[{"on": None, "wire_seq": 12, "n": 40, "command_id": None}]),  # undecodable
-            {"observer": [{"on": 1, "sequence": 9, "t": 25.0}]},  # only ON is after the death
-            {"client_trace": [{"on": 1, "wire_seq": 9, "n": 25, "command_id": "journey-attack-hold-3"}]},
-            {"observer": [{"on": 1, "sequence": 9, "t": 5.0}],
-             "client_trace": [{"on": 1, "wire_seq": 10, "n": 25, "command_id": "journey-attack-k1"}]},  # disagree
-            {"observer": [], "client_trace": self.sources()["client_trace"]},  # observer missed the re-arm
-        ]
-        for case in cases:
-            with self.assertRaises(checks.CheckFailed, msg=case):
-                self.check(case)
-
-    def test_renewal_receipts(self):
-        good = {"terminal": True, "status": "applied_local",
-                "evidence": {"kind": "lease_extended", "extends": "journey-attack-k1", "lease_ms": 5000}}
-        self.assertIsNone(checks.renewal_ok(good, "journey-attack-k1"))
-        for bad in ({**good, "terminal": False}, {**good, "status": "refused", "reason": "not_ready"},
-                    {**good, "evidence": {"kind": "attack_on"}},
-                    {**good, "evidence": {"kind": "lease_extended", "extends": None}}):
-            self.assertIsNotNone(checks.renewal_ok(bad, "journey-attack-k1"), bad)
-
-
-class AttackConfirmation(unittest.TestCase):
-    """Offline controls for the confirmed attack receipt (bump-eqoxide a297c1a)."""
-
-    def receipt(self, **evidence):
-        ev = {"kind": "attributed_swing", "target_entity": 2, "target_command": "journey-target-1", "combat_id": 7,
-              "ack_to_swing_ms": 3504, "loss_since_on": {"inbound_gaps": 0, "resent": 0}, "packets": [23, 29]}
-        ev.update(evidence)
-        return {"id": "journey-attack-k1", "status": "confirmed", "terminal": True, "evidence": ev}
-
-    def check(self, receipt):
-        return checks.attack_confirmed(receipt, rat=2, target_command="journey-target-1", min_ack_to_swing_ms=400)
-
-    def test_good_receipt(self):
-        self.assertEqual(self.check(self.receipt()), [23, 29])
-        self.assertEqual(self.check(self.receipt(loss_since_on={"inbound_gaps": 0, "resent": 3})), [23, 29])
-
-    def test_bad_receipts(self):
-        bad = [
-            {**self.receipt(), "status": "unknown", "reason": "no_server_evidence_within_window"},
-            {**self.receipt(), "status": "sent", "terminal": False},
-            {**self.receipt(), "terminal": 1},
-            self.receipt(kind="lease_extended"),
-            self.receipt(target_entity=3),
-            self.receipt(target_entity=True),
-            self.receipt(target_command=None),
-            self.receipt(target_command="journey-target-respawned"),
-            self.receipt(combat_id=-1),
-            self.receipt(ack_to_swing_ms=399),
-            self.receipt(ack_to_swing_ms=400.5),
-            self.receipt(ack_to_swing_ms=None),
-            self.receipt(loss_since_on={"inbound_gaps": 1, "resent": 0}),
-            self.receipt(loss_since_on={"inbound_gaps": False, "resent": 0}),
-            self.receipt(loss_since_on={"inbound_gaps": 0}),
-            self.receipt(loss_since_on={"inbound_gaps": 0, "resent": -1}),
-            self.receipt(packets=[23]),
-            self.receipt(packets=[29, 23]),
-            self.receipt(packets=[23, True]),
-        ]
-        extra = self.receipt()
-        extra["evidence"]["extra"] = 1
-        bad.append(extra)
-        for receipt in bad:
-            with self.assertRaises(checks.CheckFailed, msg=receipt):
-                self.check(receipt)
-
-    def rows(self, **swing):
-        on = {"n": 23, "dir": "out", "opcode_name": "OP_AUTO_ATTACK", "reliable": True,
-              "command_id": "journey-attack-k1", "first_byte": 1, "wire_seq": 9, "at_ms": 4312}
-        hit = {"n": 29, "dir": "in", "opcode_name": "OP_DAMAGE", "reliable": True, "wire_seq": 14,
-               "arrived_at_ms": 7975, "fields": {"source": 1, "target": 2, "type": 4, "spell": 65535, "damage": 2}}
-        fields = swing.pop("fields", {})
-        hit = {**hit, **swing, "fields": {**hit["fields"], **fields}}
-        return [on, hit]
-
-    def find(self, rows, on_command="journey-attack-k1"):
-        return checks.confirming_rows([23, 29], rows, on_command=on_command, player=1, rat=2,
-                                      melee_types=F.MELEE_DAMAGE_TYPES, no_spell=F.NO_SPELL)
-
-    def test_rows_named_by_evidence(self):
-        on, swing = self.find(self.rows())
-        self.assertEqual((on["wire_seq"], swing["wire_seq"]), (9, 14))
-        self.find(self.rows(fields={"damage": 0}))  # a miss counts
-        for t in F.MELEE_DAMAGE_TYPES:
-            self.find(self.rows(fields={"type": t}))
-
-    def test_rows_refused(self):
-        bad = [self.rows(fields={"source": 2, "target": 1}), self.rows(fields={"target": 3}),
-               self.rows(fields={"type": 8}), self.rows(fields={"spell": 12}), self.rows(fields={"damage": -4}),
-               self.rows(dir="out"), self.rows(opcode_name="OP_MOB_HEALTH"), self.rows(reliable=False),
-               self.rows(wire_seq=None)]
-        for rows in bad:
-            with self.assertRaises(checks.CheckFailed, msg=rows):
-                self.find(rows)
-        rows = self.rows()
-        rows[0]["first_byte"] = 0
-        with self.assertRaises(checks.CheckFailed):
-            self.find(rows)
-        with self.assertRaises(checks.CheckFailed):
-            self.find(self.rows(), on_command="journey-attack-1")
-        with self.assertRaises(checks.CheckFailed):
-            self.find(self.rows()[:1])
-        with self.assertRaises(checks.CheckFailed):
-            self.find(self.rows() + [self.rows()[0]])  # a duplicate n
-
-    def hit(self, damage, before, incarnation=1, target=2):
-        return parse_line(f"gameplay attempt=1 outcome=melee_hit source_entity=1 target_entity={target} "
-                          f"incarnation={incarnation} spawn_id=1 npc_type=1 damage={damage} hp_before={before} "
-                          f"hp_after={before - damage}")
-
-    def test_swing_matches_wire_and_server(self):
-        damage_rows = [{"sequence": s, "source": 1, "target": 2, "type": 4, "spell": 65535, "damage": d}
-                       for s, d in ((10, 2), (12, 2), (14, 2), (16, 3))]
-        hits = [self.hit(2, 11), self.hit(2, 9), self.hit(2, 7), self.hit(3, 5)]
-        swing = self.rows()[1]
-        match = checks.swing_matches_wire(swing, damage_rows, hits, player=1, rat=2, incarnation=1)
-        self.assertEqual(match["index"], 2)
-        with self.assertRaises(checks.CheckFailed):  # no wire reply with that sequence
-            checks.swing_matches_wire({**swing, "wire_seq": 15}, damage_rows, hits, player=1, rat=2, incarnation=1)
-        with self.assertRaises(checks.CheckFailed):  # the wire body differs from the client's claim
-            checks.swing_matches_wire({**swing, "fields": {**swing["fields"], "damage": 3}}, damage_rows, hits,
-                                      player=1, rat=2, incarnation=1)
-        with self.assertRaises(checks.CheckFailed):  # the paired server line is another incarnation
-            checks.swing_matches_wire(swing, damage_rows, hits[:2] + [self.hit(2, 7, incarnation=2)] + hits[3:],
-                                      player=1, rat=2, incarnation=1)
-        with self.assertRaises(checks.CheckFailed):  # two wire replies under one sequence
-            checks.swing_matches_wire(swing, damage_rows + [damage_rows[2]], hits + [hits[2]],
-                                      player=1, rat=2, incarnation=1)
-
-
-class AttackTiming(unittest.TestCase):
-    def timing(self, **kw):
-        args = {"ack_t": 10.0, "swing_t": 13.646, "earlier_ts": [10.145], "claimed_ms": 3646, "min_ms": 400,
-                "slack": 0.010, "max_understate": 0.250}
-        args.update(kw)
-        return checks.attack_timing(**args)
-
-    def test_good(self):
-        out = self.timing()
-        self.assertEqual(out["ack_to_swing_s"], 3.646)
-        self.assertEqual(out["earlier_swings_after_ack_s"], [0.145])
-        self.timing(earlier_ts=[], swing_t=10.4, claimed_ms=400)
-        # The client stamps the ACK late, so it may understate (live: about 5 ms); one-sided bound.
-        self.assertEqual(self.timing(claimed_ms=3600)["claim_understated_s"], 0.046)
-
-    def test_refused(self):
-        for kw in ({"swing_t": 10.389, "claimed_ms": 400},  # under 400 ms after the ACK
-                   {"claimed_ms": 400},  # the claim disagrees with the observer by 3.2 s
-                   {"claimed_ms": 3660},  # claims 14 ms more than observed
-                   {"claimed_ms": 3390},  # understates by 256 ms
-                   {"earlier_ts": [10.145, 10.5]}):  # an earlier swing had already qualified
-            with self.assertRaises(checks.CheckFailed, msg=kw):
-                self.timing(**kw)
-
-    def test_client_clock_whole_ms(self):
-        # Live 20261129T015442Z-b628bf: arrived 8029 ms, claim 3647 ms; ms / 1000 is not exact in floats.
-        ack_ms = 8029 - 3647
-        out = checks.attack_timing(ack_t=ack_ms / 1000, swing_t=8029 / 1000, earlier_ts=[4528 / 1000],
-                                   claimed_ms=3647, min_ms=400, slack=F.CLIENT_TIME_SLACK,
-                                   max_understate=F.CLIENT_TIME_SLACK)
-        self.assertEqual(out["ack_to_swing_s"], 3.647)
-        with self.assertRaises(checks.CheckFailed):
-            checks.attack_timing(ack_t=ack_ms / 1000, swing_t=8029 / 1000, earlier_ts=[], claimed_ms=3646,
-                                 min_ms=400, slack=F.CLIENT_TIME_SLACK, max_understate=F.CLIENT_TIME_SLACK)
-
-    def test_client_api_false_claim_refused(self):
-        # Client-api run 20261129T015720Z-ab030f: on sent 4382 ms; swings at 4537 (seq 13), 8036 (seq 15,
-        # confirmed with 3644 ms) and 11539 (seq 17). A receipt naming seq 17 with ack_to_swing_ms 400
-        # implies an ACK 6757 ms after the send, which hides the earlier qualifying swing; refused.
-        with self.assertRaises(checks.CheckFailed):
-            checks.implied_ack_ms(on_at=4382, swing_at=11539, claimed_ms=400, max_send_to_ack_ms=F.MAX_SEND_TO_ACK_MS)
-        self.assertEqual(checks.implied_ack_ms(on_at=4382, swing_at=8036, claimed_ms=3644,
-                                               max_send_to_ack_ms=F.MAX_SEND_TO_ACK_MS), 4392)
-        with self.assertRaises(checks.CheckFailed):  # an ACK before the send
-            checks.implied_ack_ms(on_at=4382, swing_at=8036, claimed_ms=3700, max_send_to_ack_ms=250)
-
-    def test_observer_on_ack(self):
-        on = {"direction": "client_to_server", "opcode": "0x109d", "on": 1, "sequence": 0xFFFF, "src_port": 7,
-              "monotonic": 5.0}
-        early = {"direction": "server_to_client", "ACK": 0xFFFF, "dst_port": 7, "monotonic": 4.9}
-        other_port = {"direction": "server_to_client", "ACK": 0xFFFF, "dst_port": 8, "monotonic": 5.001}
-        behind = {"direction": "server_to_client", "ACK": 0xFFFE, "dst_port": 7, "monotonic": 5.001}
-        wrapped = {"direction": "server_to_client", "ACK": 1, "dst_port": 7, "monotonic": 5.002}
-        resend = dict(on, monotonic=5.5)
-        out = checks.observer_on_ack([early, on, other_port, behind, resend, wrapped], 0xFFFF)
-        self.assertEqual((out["ack"], out["copies"], out["on"]), (wrapped, 2, on))
-        self.assertIsNone(checks.observer_on_ack([early, wrapped], 0xFFFF))
-        self.assertIsNone(checks.observer_on_ack([on, early, behind], 0xFFFF)["ack"])
-
-    def test_replayed_later_swing_refused(self):
-        # Observer run 20261129T013722Z-8eaf26 rebased: ACK, then swings 0.145, 3.646, 7.149 s later.
-        # A receipt naming the third swing (sequence 16) with an honest claim must fail.
-        with self.assertRaises(checks.CheckFailed):
-            self.timing(swing_t=17.149, claimed_ms=7149, earlier_ts=[10.145, 13.646])
-
-    def test_rearm_states(self):
-        checks.rearm_states(["accepted", "sent", "confirmed"])
-        checks.rearm_states(["sent", "confirmed"])
-        for bad in (["accepted", "confirmed"], ["confirmed"], ["sent"], ["sent", "unknown"],
-                    ["sent", "confirmed", "sent"], ["accepted", "sent", "accepted", "sent", "confirmed"]):
-            with self.assertRaises(checks.CheckFailed, msg=bad):
-                checks.rearm_states(bad)
-
-    def test_conflicting_copy_refused(self):
-        d = {"direction": "server_to_client", "opcode": "0x6f15", "sequence": 14, "dst_port": 5, "source": 1,
-             "target": 2, "type": 4, "spell": 65535, "damage": 2, "payload_hex": "aa"}
-        hit = parse_line("gameplay attempt=1 outcome=melee_hit source_entity=1 target_entity=2 incarnation=1 "
-                         "spawn_id=1 npc_type=1 damage=2 hp_before=9 hp_after=7")
-        swing = {"wire_seq": 14, "fields": {"source": 1, "target": 2, "type": 4, "spell": 65535, "damage": 2}}
-        checks.swing_matches_wire(swing, [d], [hit], player=1, rat=2, incarnation=1, all_rows=[d, dict(d)])
-        other = {**d, "damage": 3, "payload_hex": "bb"}
-        with self.assertRaises(checks.CheckFailed):
-            checks.swing_matches_wire(swing, [d], [hit], player=1, rat=2, incarnation=1, all_rows=[d, other])
-        checks.swing_matches_wire(swing, [d], [hit], player=1, rat=2, incarnation=1,
-                                  all_rows=[d, {**other, "dst_port": 6}])  # another peer's stream
-
-
 class TransactionsUnblocked(unittest.TestCase):
     def test_clear(self):
         self.assertEqual(checks.transactions_unblocked(
@@ -540,8 +262,6 @@ class SecretForms(unittest.TestCase):
 
 
 class RejectionTolerance(unittest.TestCase):
-    """guest.Journey.trace: a rejection is tolerated only if first read while its reason was allowed."""
-
     class Server:
         name = "server1"
 
@@ -554,32 +274,20 @@ class RejectionTolerance(unittest.TestCase):
     def journey(self):
         import guest
         stub = type("J", (), {})()
-        stub.allowed_rejections, stub.tolerated_rejections, stub.result = set(), set(), {}
-        stub.variant = "routine"
+        stub.result = {}
         return guest.Journey.trace.__get__(stub), stub
 
-    def test_window(self):
+    def test_gameplay_rejection_fails(self):
         trace, stub = self.journey()
         server = self.Server()
         reject = "entry attempt=1 stage=gameplay outcome=rejected outside_hunting_approach"
-        server.lines.append("gameplay attempt=1 outcome=moved sequence=0 x=-925 y=1194 z=3.125")
-        trace(server)
-        stub.allowed_rejections.add("outside_hunting_approach")
         server.lines.append(reject)
-        trace(server)  # read while allowed: tolerated from now on
-        stub.allowed_rejections.discard("outside_hunting_approach")
-        trace(server)
-        server.lines.append(reject)  # the same reason after the window: not tolerated
-        with self.assertRaises(checks.CheckFailed):
+        with self.assertRaisesRegex(checks.CheckFailed, "server rejected gameplay input"):
             trace(server)
-        server.lines.pop()
-        stub.allowed_rejections.add("outside_hunting_approach")
-        server.lines.append("entry attempt=1 stage=gameplay outcome=rejected movement_too_fast")
-        with self.assertRaises(checks.CheckFailed):  # another reason is never tolerated
-            trace(server)
+        self.assertEqual(stub.result["server_rejections"], [reject])
 
     def test_position_corrected_fails(self):
-        trace, stub = self.journey()
+        trace, _ = self.journey()
         server = self.Server()
         server.lines.append("gameplay attempt=1 outcome=position_corrected reason=movement_too_fast "
                             "x=-983.75 y=1194 z=3.125")

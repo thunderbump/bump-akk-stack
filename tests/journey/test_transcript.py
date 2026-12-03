@@ -257,7 +257,7 @@ class CompareTest(unittest.TestCase):
                                            "first_failed_milestone": "stop"}}
         self.assertFalse(compare.compare(self.native, self.rust, self.native_b, self.rows(), failed)["passed"])
         # The noise floor must be a second native run of the same journey (review of PR 62).
-        for wrong in ({"server_kind": "rust"}, {"variant": "kill-respawn"}):
+        for wrong in ({"server_kind": "rust"}, {"variant": "hold"}):
             results = {**self.results, "native_b": {**self.results["native_b"], **wrong}}
             self.assertFalse(compare.compare(self.native, self.rust, self.native_b, self.rows(), results)["passed"])
 

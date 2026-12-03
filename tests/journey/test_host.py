@@ -70,10 +70,6 @@ class Inputs(unittest.TestCase):
                                     "a297c1a2491590dc31f8bfd0fb0a525c45855d4e",
                                     "ab56712f65c455990b4d05d882da733a5347e584",
                                     "1097f4689e4889c59fba7a1244d962c353406b31"])
-        confirm = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("attack_confirmation")]
-        self.assertEqual(confirm, ["eb68b874a8cc2eb785511f712b4a572e23616e1c", "4e01bd7345576ef511e86f928a5015eeed828653", "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
-                                   "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
-                                   "a297c1a2491590dc31f8bfd0fb0a525c45855d4e"])
 
     def test_missing_inputs(self):
         with self.assertRaises(host.UsageError):
@@ -119,21 +115,6 @@ class Table(unittest.TestCase):
         self.assertFalse(F.passing(na, "observer"))
         self.assertFalse(F.passing({"name": "entry", "status": "not_applicable"}, "client-api"))
         self.assertFalse(F.passing({"name": "entry", "status": "not_run"}, "client-api"))
-
-    def test_not_applicable_attack_receipt_only_when_not_required(self):
-        na = {"name": "attack_receipt", "status": "not_applicable"}
-        self.assertTrue(F.passing(na, "observer", "auto"))
-        self.assertFalse(F.passing(na, "observer", "required"))
-        self.assertFalse(F.passing({"name": "kill", "status": "not_applicable"}, "observer", "auto"))
-        self.assertFalse(F.passing({"name": "attack_receipt", "status": "fail"}, "observer", "auto"))
-
-    def test_kill_respawn_table(self):
-        table = host.milestone_table(None, {}, None, "kill-respawn")
-        names = [m["name"] for m in table]
-        self.assertEqual(names, list(F.milestones("kill-respawn")))
-        self.assertEqual(names[names.index("hit") + 1:names.index("camp")], ["kill", "attack_receipt", "death", "no_swing_after_death", "respawn"])
-        self.assertEqual(F.VARIANTS["kill-respawn"]["server_mode"], "qeynos2-hunting-fast")
-        self.assertEqual(F.VARIANTS["routine"]["server_mode"], "qeynos2-hunting")
 
 
 def quiet(fn, *args):
@@ -355,33 +336,6 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual(result["launcher_contract"], "auto")
         i = FakeContainer.last_argv.index("--launcher-contract")
         self.assertEqual(FakeContainer.last_argv[i + 1], "auto")
-        self.assertEqual(result["attack_confirmation"], "auto")
-        i = FakeContainer.last_argv.index("--attack-confirmation")
-        self.assertEqual(FakeContainer.last_argv[i + 1], "auto")
-
-    def kill_na(self):
-        return guest_result(names=F.VARIANTS["kill-respawn"]["milestones"],
-                            statuses={"attack_receipt": "not_applicable"})
-
-    def test_attack_receipt_not_applicable_verdict(self):
-        """not_applicable attack_receipt passes only when confirmation is not required."""
-        self.argv += ["--variant", "kill-respawn"]
-        code, result = self.run_with(guest=self.kill_na())
-        self.assertEqual((code, result["status"], result["attack_confirmation"]), (0, "PASS", "auto"))
-        for p in (self.root / "runs").glob("*/result.json"):
-            p.unlink()
-        self.argv += ["--attack-confirmation", "required"]
-        code, result = self.run_with(guest=self.kill_na())
-        self.assertEqual((code, result["status"], result["first_failed_milestone"]),
-                         (host.EXIT_FAIL, "FAIL", "attack_receipt"))
-
-    def test_attack_receipt_on_request_even_for_a_pinned_client(self):
-        # central-yzof.5: the receipt check verifies the client, so a pin no longer turns it on.
-        pin = {"revision": "f" * 40, "role": "routine", "attack_confirmation": True}
-        self.argv += ["--variant", "kill-respawn"]
-        with mock.patch.dict(F.VALIDATION_CLIENTS, {host.sha256(self.root / "client"): pin}):
-            code, result = self.run_with(guest=self.kill_na())
-        self.assertEqual((code, result["attack_confirmation"]), (0, "auto"))
 
     def test_guest_verdict_failure_fails_the_host(self):
         """Run-level guest failures still fail the host when every milestone passes."""
@@ -401,13 +355,6 @@ class RunVerdict(unittest.TestCase):
         code, result = self.run_with(guest={**guest_result(), "verdict_failures": []})
         self.assertNotIn("guest_verdict", [m["name"] for m in result["milestones"]])
         self.assertEqual(result["status"], "PASS")
-
-    def test_attack_confirmation_forced_for_candidate(self):
-        self.argv += ["--attack-confirmation", "required"]
-        code, result = self.run_with(guest=guest_result())
-        self.assertEqual(result["attack_confirmation"], "required")
-        i = FakeContainer.last_argv.index("--attack-confirmation")
-        self.assertEqual(FakeContainer.last_argv[i + 1], "required")
 
     def test_symlinked_result_refused(self):
         target = self.root / "elsewhere.json"
@@ -479,8 +426,7 @@ class NativeVariants(unittest.TestCase):
         import native  # noqa: E402 (tools/qeynos2-journey is on sys.path)
         for variant in F.NATIVE_VARIANTS:
             args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m", variant=variant,
-                                      launcher_contract="auto", server=None, evidence="observer",
-                                      attack_confirmation="auto")
+                                      launcher_contract="auto", server=None, evidence="observer")
             journey = native.NativeJourney(args)
             self.assertEqual(journey.milestones, F.NATIVE_VARIANTS[variant])
             self.assertEqual(journey.address, F.HOLD_ADDRESS if variant == "hold" else "127.0.0.1")
@@ -490,7 +436,7 @@ class NativeVariants(unittest.TestCase):
         import native  # noqa: E402
         args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m", variant="hold",
                                   launcher_contract="auto", server=None, evidence="observer",
-                                  attack_confirmation="auto", hold_address="127.0.0.1")
+                                  hold_address="127.0.0.1")
         self.assertEqual(native.NativeJourney(args).address, "127.0.0.1")
 
     def test_a_hold_journey_logs_in_with_the_hosts_account(self):
