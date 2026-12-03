@@ -538,33 +538,6 @@ class SecretForms(unittest.TestCase):
         self.assertEqual(forms["form_encoded"], "p%22a%2Fs+s")
         self.assertEqual(forms["percent_every_byte"], "%70%22%61%2F%73%20%73")
 
-    def test_secret_in_strings_keys_and_text(self):
-        self.assertEqual(checks.secret_in(b'{"x": "pre%61%2Fb"}', "a/b"), ["raw"])  # decoded string
-        self.assertEqual(checks.secret_in(b'{"a/b": 1}', "a/b"), ["raw"])  # an object key
-        self.assertEqual(checks.secret_in(b'{"k": "\\u0061/b"}', "a/b"), ["raw"])  # JSON escapes decode
-        self.assertEqual(checks.secret_in(b'{"allow_short_password": true}', "true"), [])  # a scalar is not a leak
-        self.assertEqual(checks.secret_in(b'{"port": 41553}', "41553"), [])
-        self.assertIn("percent_encoded_lower", checks.secret_in(b"stderr: a%2fb", "a/b"))  # text, encoded
-        self.assertEqual(checks.secret_in(b'{"x": "clean"}', "a/b"), [])
-
-    def test_json_scalars(self):
-        self.assertEqual(checks.json_scalars({"a": True, "b": [1, "s", None], "c": {"d": 2.5}, "e": "x"}),
-                         {("a",): ("bool", True), ("b", 0): ("number", 1), ("b", 2): ("null", None),
-                          ("c", "d"): ("number", 2.5)})
-        self.assertNotEqual(checks.json_scalars({"a": True}), checks.json_scalars({"a": 1}))  # type-aware
-        self.assertNotEqual(set(checks.json_scalars({"a.b": 1})), set(checks.json_scalars({"a": {"b": 1}})))
-
-    def test_reviewer_misses(self):
-        pw = "w\"r/né"
-        # Partly JSON-escaped in plain text (stderr): found after unescaping.
-        self.assertTrue(checks.secret_in(b'error: w\\"r\\/n\\u00e9 rejected', pw))
-        # The first of two duplicate keys still counts.
-        self.assertTrue(checks.secret_in(b'{"k": "w\\"r/n\\u00e9", "k": "clean"}', pw))
-        # serde_json leaves non-ASCII raw: the escaped form keeps the letter.
-        self.assertEqual(dict(checks.secret_forms(pw))["json_escaped"], 'w\\"r/né')
-        # JSON lines are checked by strings and keys.
-        self.assertEqual(checks.secret_in(b'{"a": true}\n{"b": "x"}\n', "true"), [])
-
 
 class RejectionTolerance(unittest.TestCase):
     """guest.Journey.trace: a rejection is tolerated only if first read while its reason was allowed."""

@@ -53,17 +53,14 @@ POSE_FILE = "clientab.pose"
 # in result.json as identity.client.validation_pin; never used as a gate.
 # `attack_confirmation` marks a client whose attack-on receipt becomes
 # `confirmed` by its first attributed swing (bump-eqoxide PR 13); the
-# kill-respawn variant then asserts that receipt (`attack_receipt`). `wait_route` marks a client with
-# POST /v2/player/wait (bump-eqoxide PR 20) for the ctl variant's `ctl_wait` milestone.
+# kill-respawn variant then asserts that receipt (`attack_receipt`).
 VALIDATION_CLIENTS = {
     "76c7d51109020c95015916c428a73d0658f5867775fd42855bb42392097e19b8": {
         "revision": "eb68b874a8cc2eb785511f712b4a572e23616e1c", "role": "routine", "launcher_contract": True,
-        "attack_confirmation": True, "wait_route": True,
-        "ctl_sha256": "6394bc0b51943b5a8785d219e2c31c98089ceb7bb8da263d64f64f7835060c29"},
+        "attack_confirmation": True},
     "453b541394cbbf8f0eefcbe19e426926cc5bbe9e73ceb829e71419745a579665": {
         "revision": "4e01bd7345576ef511e86f928a5015eeed828653", "role": "previous_routine", "launcher_contract": True,
-        "attack_confirmation": True,
-        "ctl_sha256": "cd76a5efadf14f3dcda841f1cbef3d64e2473e474e3ab8f67951c5d96e43d757"},
+        "attack_confirmation": True},
     "e95528a790a680b976443b4b5be5af3411c48b9606b77df67d5118d00403c7a4": {
         "revision": "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9", "role": "historical", "launcher_contract": True,
         "attack_confirmation": True},
@@ -137,16 +134,10 @@ VARIANTS = {
     "login-failure": {"server_mode": SERVER_MODE,
                       "milestones": ("observer_self_check", "server_start", "login_failure")},
     "kill-respawn": {"server_mode": "qeynos2-hunting-fast", "milestones": KILL_RESPAWN},
-    # One session driven through eqoxide-headless-ctl (bump-eqoxide 4e01bd7), and a short-password launch.
-    "ctl": {"server_mode": SERVER_MODE,
-            "milestones": ("observer_self_check", "server_start", "ctl_launch", "ctl_goto", "ctl_resume", "ctl_wait",
-                           "ctl_camp", "ctl_bad_password", "ctl_stop", "ctl_files", "ctl_redaction")},
-    "ctl-short": {"server_mode": SERVER_MODE, "milestones": ("observer_self_check", "server_start", "ctl_short")},
     # One hand-played stock RoF2 client session on published ports (central-ojv4.3), as NATIVE_VARIANTS["hold"].
     # Both rats respawn after 10 s, as native's hold does (native.content_sql), for the stock client's second round.
     "hold": {"server_mode": "qeynos2-hunting-fast", "milestones": ("observer_self_check", "server_start", "hold")},
 }
-CTL_VARIANTS = ("ctl", "ctl-short")
 
 
 # The native baseline (native.py, central-92xq) checks outcomes only: it has
@@ -313,19 +304,3 @@ def fixture_rats(entities: list[dict], *, live: bool = True) -> list[dict]:
     spawn 10865), so the journey's rat is chosen by its spawn point, not by being the only one."""
     return [e for e in entities if e["name"].startswith(RAT_NAME_PREFIX) and e["npc"]
             and not (live and e["dead"]) and all(abs(a - b) <= 1.0 for a, b in zip(e["position"][:2], RAT_XYZ[:2]))]
-
-
-# ctl variants (bump-eqoxide 4e01bd7 eqoxide-headless-ctl)
-CTL_LAUNCH_TIMEOUT_MS = 120000
-CTL_GOTO_GOAL = (-940.0, 1194.0)
-CTL_MOVE = {"east": -1, "north": 0, "duration_ms": 200}
-CTL_EVENT_TIMEOUT = 10.0
-CTL_PENDING_TIMEOUT = 5.0
-CTL_RESUME_TRIES = 3  # attempts to deliver an interrupted PUT to the frozen client
-CTL_SEND_GRACE = 0.1  # after the CLI connects, its PUT is written at once; allow this before killing it
-CTL_SPEED = 35.0  # the headless client's run speed (units/s): one 200 ms move travels about 7
-CTL_TRAVEL_SLACK = 1.0
-# ctl-short draws a 7-character lowercase password per run (ctl.short_password); none is committed.
-CTL_STATE_SETTLE = 2.0  # wait this long for a state snapshot that shows the goto at rest
-CTL_SUPERVISOR_EXIT = 1.0  # after the stops, let supervisors finish their records before the /proc sweep
-CTL_EVENT_DRAIN = 1.0

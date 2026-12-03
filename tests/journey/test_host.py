@@ -64,8 +64,6 @@ class Inputs(unittest.TestCase):
                          ["eb68b874a8cc2eb785511f712b4a572e23616e1c"])
         self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v["role"] == "previous_routine"],
                          ["4e01bd7345576ef511e86f928a5015eeed828653"])
-        self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("wait_route")],
-                         ["eb68b874a8cc2eb785511f712b4a572e23616e1c"])
         contract = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("launcher_contract")]
         self.assertEqual(contract, ["eb68b874a8cc2eb785511f712b4a572e23616e1c", "4e01bd7345576ef511e86f928a5015eeed828653", "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
                                     "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
@@ -385,41 +383,10 @@ class RunVerdict(unittest.TestCase):
             code, result = self.run_with(guest=self.kill_na())
         self.assertEqual((code, result["attack_confirmation"]), (0, "auto"))
 
-    def test_ctl_variant_stages_the_cli_beside_the_client(self):
-        (self.root / "ctl").write_bytes(b"ctl-bytes")
-        self.argv += ["--variant", "ctl", "--ctl", str(self.root / "ctl")]
-        code, result = self.run_with(guest=guest_result(names=F.VARIANTS["ctl"]["milestones"]))
-        run = next((self.root / "runs").glob("*/inputs/ctl"))
-        self.assertEqual(sorted(p.name for p in run.iterdir()), ["eqoxide-headless", "eqoxide-headless-ctl"])
-        self.assertEqual((run / "eqoxide-headless").read_bytes(), (self.root / "client").read_bytes())
-        self.assertEqual(result["identity"]["ctl"]["sha256"], host.sha256(self.root / "ctl"))
-        i = FakeContainer.last_argv.index("--ctl")
-        self.assertEqual(FakeContainer.last_argv[i + 1], "/inputs/ctl/eqoxide-headless-ctl")
-
-    def test_ctl_must_match_the_client_pin(self):
-        (self.root / "ctl").write_bytes(b"ctl-bytes")
-        self.argv += ["--variant", "ctl", "--ctl", str(self.root / "ctl")]
-        client = host.sha256(self.root / "client")
-        for pinned, expected in ((host.sha256(self.root / "ctl"), True), ("0" * 64, False)):
-            pin = {"revision": "f" * 40, "role": "routine", "ctl_sha256": pinned}
-            with mock.patch.dict(F.VALIDATION_CLIENTS, {client: pin}):
-                code, result = self.run_with(guest=guest_result(names=F.VARIANTS["ctl"]["milestones"]))
-            if expected:
-                self.assertTrue(result["identity"]["ctl"]["matches_client_pin"])
-            else:
-                self.assertEqual(code, host.EXIT_USAGE)
-            for f in (self.root / "runs").glob("*/result.json"):
-                f.unlink()
-
-    def test_ctl_variant_needs_the_cli(self):
-        self.argv += ["--variant", "ctl"]
-        code, result = self.run_with(guest=guest_result())
-        self.assertEqual(code, host.EXIT_USAGE)
-
     def test_guest_verdict_failure_fails_the_host(self):
         """Run-level guest failures still fail the host when every milestone passes."""
         for failures in (["transcript incomplete: observer capture failed"],
-                         ["credential leak in the final scan after cleanup"], []):
+                         ["transcript incomplete: datagram budget"], []):
             with self.subTest(failures=failures):
                 guest = {**guest_result(status="FAIL"), "verdict_failures": failures}
                 code, result = self.run_with(guest=guest, run={"exit": 1, "oom_killed": False, "timed_out": False})
@@ -434,17 +401,6 @@ class RunVerdict(unittest.TestCase):
         code, result = self.run_with(guest={**guest_result(), "verdict_failures": []})
         self.assertNotIn("guest_verdict", [m["name"] for m in result["milestones"]])
         self.assertEqual(result["status"], "PASS")
-
-    def test_no_wait_route_flag_for_an_old_pin_only(self):
-        client = host.sha256(self.root / "client")
-        for pin, flagged in ((None, False), ({"revision": "a" * 40, "role": "historical"}, True),
-                             ({"revision": "b" * 40, "role": "routine", "wait_route": True}, False)):
-            with self.subTest(pin=pin and pin["revision"][:1]):
-                with mock.patch.dict(F.VALIDATION_CLIENTS, {client: pin} if pin else {}):
-                    self.run_with(guest=guest_result())
-                self.assertEqual("--no-wait-route" in FakeContainer.last_argv, flagged)
-                for f in (self.root / "runs").glob("*/result.json"):
-                    f.unlink()
 
     def test_attack_confirmation_forced_for_candidate(self):
         self.argv += ["--attack-confirmation", "required"]
