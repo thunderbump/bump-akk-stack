@@ -8,8 +8,9 @@ sealed hold, compared with native ([Scripted stock client](#scripted-stock-clien
 
 For a bump-eqemu-rust change, build the exact commit, then run the stock client against it (central-3ohd, Brian,
 2026-12-03). One round, about 3.2 minutes. It needs a one-time `stock-prepare` and a native reference (see
-[Scripted stock client](#scripted-stock-client-central-35hv)). Its status covers the session, the hold, the fight
-within the cap and, with `--relog`, the log-back-in position. Those gates fail the run. Every other difference from
+[Scripted stock client](#scripted-stock-client-central-35hv)). Its status covers the session, the hold, the number of
+rounds played (`rounds`), the fight within the cap (`kill_within_cap`) and, with `--relog`, the log-back-in position
+(`relog_at_camp_position`). Those gates fail the run. Every other difference from
 native it lists does not, so read them (`stock-result.json`, `report.md`):
 
 ```sh
