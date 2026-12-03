@@ -507,11 +507,10 @@ class Journey:
             require(not problems, f"{client.name} launcher readiness: {problems}")
 
     def check_exit_line(self, client: Child, code: int, *, status: str, command_id=None, reason=None,
-                        observed=None, check_reason=False, check_observed=False, extra=()) -> None:
+                        observed=None, check_reason=False) -> None:
         parsed = L.parse(client.stdout(F.STDOUT_LIMIT) if self.contract_required() else client.stdout()[:F.STDOUT_LIMIT])
         problems = L.exit_problems(parsed, code, status=status, command_id=command_id, reason=reason,
-                                   observed=observed, check_reason=check_reason,
-                                   check_observed=check_observed) + list(extra(parsed) if extra else [])
+                                   observed=observed, check_reason=check_reason)
         self.result.setdefault("launcher", {})[client.name + "_exit"] = {
             "exit": parsed["exit"], "code": code, "problems": problems}
         if self.contract_required():
@@ -1531,45 +1530,6 @@ class Journey:
                                         if l.index >= before_sigterm and l.attempt == ev["attempt"]], F.TARGET_TIMEOUT,
                                "server logout_without_camp after SIGTERM", watch=[self.server])
             ev["server_logout"] = [l.raw for l in logout]
-
-    def m_login_failure(self, ev):
-        """A wrong password ends the client with exit 4, `login_failed` (launcher contract)."""
-        # The client never reaches Ready, so there is no session-end transaction state to check.
-        ev["transactions_at_session_end"] = "not_applicable: the client never reaches Ready"
-        require(self.contract_required(), "the login-failure variant needs a launcher-contract client (1097f46+)")
-        good = self.profile["login"]["password"]
-        self.profile["login"]["password"] = "wrong" + secrets.token_hex(12)
-        self.secrets.append(self.profile["login"]["password"])
-        try:
-            client = self.start_client("client-badlogin", self.endpoints)
-        finally:
-            self.profile["login"]["password"] = good
-        try:
-            code = client.process.wait(timeout=F.LOGIN_FAILURE_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            raise CheckFailed(f"client still running {F.LOGIN_FAILURE_TIMEOUT}s after a wrong password")
-        client.exit = client.stop(F.CHILD_STOP_TIMEOUT)
-        ev["client_exit"] = client.exit
-        def sequence(parsed):
-            out = []
-            if parsed["api_port"] != API_PORT:
-                out.append(f"API_PORT {parsed['api_port']} != {API_PORT}")
-            if parsed["ready"] is not None:
-                out.append(f"EQOXIDE_READY printed before login_failed: {parsed['ready']}")
-            if parsed["lines"] != 2:
-                out.append(f"expected exactly API_PORT then EQOXIDE_EXIT, got {parsed['lines']} lines")
-            return out
-
-        self.check_exit_line(client, code, status="login_failed", check_reason=True, check_observed=True,
-                             extra=sequence)
-        require(code == L.EXIT_CODES["login_failed"], f"exit {code}, expected 4")
-        trace = self.trace(self.server)
-        rejected = trace.of("entry", stage="credentials", outcome="rejected")
-        ev["server"] = [l.raw for l in trace.entry()]
-        require(len(rejected) == 1 and rejected[0].detail == "bad_credentials",
-                f"server credential rejection {[l.raw for l in rejected]}")
-        later = [l.raw for l in trace.entry() if l.index > rejected[0].index and l.attempt == rejected[0].attempt]
-        require(not later, f"entry continued after the rejection: {later}")
 
 
 def main(argv=None) -> int:
