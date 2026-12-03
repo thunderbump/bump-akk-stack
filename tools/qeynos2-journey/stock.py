@@ -30,10 +30,11 @@ SOURCE = Path("/home/bump/Projects/eqclient/Everquest-RoF2")
 DEFAULT_IMAGE = "eqemu-stock-client:1"
 # The hold's own headless client and maps (central-2m8p). The native hold needs them: its seed client logs in once so
 # native creates Clientab (native.py, client0-seed) and must reach Ready with the maps. The Rust server seeds Clientab
-# itself; it takes them only because `run` requires them. Both are the fixture's pins (a run folder kept with .keep).
+# itself; it takes them only because `run` requires them. The client is the fixture's pin (a run folder kept with .keep);
+# the maps folder holds the pinned qeynos2 files and, for --zoning, the pinned qeytoqrg files (fixture.ZONING_MAPS).
 DEFAULT_CLIENT = "/home/bump/.local/state/runs/bump-akk-stack/20261129-client-eb68b87/eqoxide-headless-eb68b87"
 DEFAULT_CLIENT_REVISION = "eb68b874a8cc2eb785511f712b4a572e23616e1c"
-DEFAULT_MAPS = "/home/bump/.local/state/eqoxide-headless-interface/2026-11-03/maps"
+DEFAULT_MAPS = "/home/bump/.local/state/eqemu-rust-journey/maps"
 EQGAME_SHA256 = "2a8702ad9f722704f01355c0750be7d6f164a8b9c9128ba0cf286ea32b405b0e"  # the build Brian played
 STOCK_DIR = H.HERE / "stock"
 # eqclient.ini values for the 1024x768 Xvfb display (Brian's are for a 3440-wide desktop), and the chat log,
@@ -276,6 +277,9 @@ def stock_run(args) -> int:
     if bool(args.native) == bool(args.server):
         raise H.UsageError("pass exactly one of --native BUNDLE and --server BIN --server-revision SHA")
     two = getattr(args, "clients", 1) == 2
+    zoning = getattr(args, "zoning", False)
+    if zoning and (two or args.relog):
+        raise H.UsageError("--zoning cannot be used with --relog or --clients 2")
     if two and args.relog:
         raise H.UsageError("--relog is a one-client session: not with --clients 2")
     if two and not (instance(root, 2) / "pristine/files.json").is_file():
@@ -285,20 +289,23 @@ def stock_run(args) -> int:
     # Native runs promoted by hand (README): with none, a native run still plays and reports, without comparing.
     rounds = 2 if args.relog else 1
     # The references that play the rounds asked for, parsed once: the same set is checked here, compared and reported.
-    # Two-client runs have their own (references-two/).
-    found = sorted(p for p in (root / ("references-two" if two else "references")).glob("*")
-                   if (p / "transcript.jsonl").is_file())
+    suffix = "-zoning" if zoning else "-two" if two else ""
+    reference_dir = root / f"references{suffix}"
+    found = sorted(p for p in reference_dir.glob("*") if (p / "transcript.jsonl").is_file())
     if two:
         eligible = [(p, SC.two_facts(p / "transcript.jsonl", names, characters)) for p in found]
+    elif zoning:
+        parsed = [(p, SC.zoning_facts(p / "transcript.jsonl", names)) for p in found]
+        eligible = [(p, f) for p, f in parsed if f["path"] == SC.ZONING_PATH]
     else:
         parsed = [(p, SC.facts(p / "transcript.jsonl", names, args.fight_cap)) for p in found]
         eligible = [(p, f) for p, f in parsed if len(f.get("rounds", [])) >= rounds]
     references = [p for p, _ in eligible]
     if not args.native and not eligible:
-        raise H.UsageError(f"no native reference in {root / ('references-two' if two else 'references')} "
-                           f"{'has two clients' if two else f'plays {rounds} round(s)'}: a Rust run is compared "
+        required = "plays the zoning path" if zoning else "has two clients" if two else f"plays {rounds} round(s)"
+        raise H.UsageError(f"no native reference in {reference_dir} {required}: a Rust run is compared "
                            "with native, so promote a native stock-run first (README, Scripted stock client)")
-    out = root / "runs" / f"{H.stamp()}-{'native' if args.native else 'rust'}{'-two' if two else ''}"
+    out = root / "runs" / f"{H.stamp()}-{'native' if args.native else 'rust'}{suffix}"
     clients = [1, 2] if two else [1]
     evidence = {n: out / ("client" if n == 1 else f"client{n}") for n in clients}
     for n in clients:
@@ -313,6 +320,8 @@ def stock_run(args) -> int:
                  "--client", args.client, "--maps", args.maps, "--label", f"stock-run-{out.name}"]
     if two:
         hold_argv.append("--second-account")
+    if zoning:
+        hold_argv.append("--zoning")
     # The pinned revision goes only with the pinned client; another client's revision is the caller's to give.
     revision = args.client_revision or (DEFAULT_CLIENT_REVISION if args.client == DEFAULT_CLIENT else None)
     if revision:
@@ -328,6 +337,8 @@ def stock_run(args) -> int:
     if two:
         result["characters"] = characters
         result["client_build"]["client2_eqgame_sha256"] = (prepared.get("client2") or {}).get("eqgame_sha256")
+    if zoning:
+        result["zoning"] = True
     hold = subprocess.Popen(hold_argv, stdout=subprocess.PIPE, stderr=open(out / "hold.stderr", "wb"), text=True)
     run_dir, docker = None, None
     container = {n: f"eqemu-stock-client-{out.name}" + ("" if n == 1 else f"-{n}") for n in clients}
@@ -360,6 +371,8 @@ def stock_run(args) -> int:
                 argv += ["--env", f"DISPLAY_NUM={98 + n}", "--env", f"PEER={characters[2 - n]}",
                          "--env", f"AFTER_PEER={1 if n == 2 else 0}",
                          "--mount", f"type=bind,src={out / 'barrier'},dst=/barrier"]
+            if zoning:
+                argv += ["--env", "ZONING=1"]
             argv += ["--entrypoint", "/stock/session.sh", args.image]
             result["client_argv" if n == 1 else f"client{n}_argv"] = argv
             sessions[n] = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -408,15 +421,26 @@ def stock_run(args) -> int:
         if references:
             result["differences"] = SC.compare_two(facts, [f for _, f in eligible])
     elif transcript and transcript.is_file():
-        facts = SC.facts(transcript, names, args.fight_cap)
+        facts = SC.zoning_facts(transcript, names) if zoning else SC.facts(transcript, names, args.fight_cap)
         result["facts"] = facts
         if references:
-            result["differences"] = SC.compare(facts, [f for _, f in eligible], rounds=rounds)
+            refs = [f for _, f in eligible]
+            result["differences"] = SC.compare_zoning(facts, refs) if zoning else SC.compare(facts, refs, rounds=rounds)
     if two:
         # Both sessions reached every step, the hold passed, and each client was sent the other's live spawn.
         seen = [c.get("peer_seen") for c in ((result.get("facts") or {}).get("clients") or {}).values()]
         result["status"] = ("PASS" if client_summary.get("result") == "pass" and result["client2"].get("result") == "pass"
                             and result["hold_status"] == "PASS" and seen == [True, True] else "FAIL")
+    elif zoning:
+        facts = result.get("facts") or {}
+        if (client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
+                and facts.get("path") == SC.ZONING_PATH):
+            outbound, hills, back = facts["sessions"]
+            replied = [s["zone_change_reply"] or {} for s in (outbound, hills)]
+            destinations = [(r.get("zone_id"), r.get("success")) for r in replied]
+            if (outbound["zone_change"] and hills["zone_change"]
+                    and destinations == [(F.HILLS_ZONE_ID, 1), (F.ZONE_ID, 1)] and back["camped"]):
+                result["status"] = "PASS"
     else:
         # The session must reach every step, the hold must pass, and the fight must end within the cap: on
         # native the kill, on a server without the death set the rat's despawn.
@@ -444,7 +468,7 @@ def report(result: dict) -> str:
              f"- Compared with {len(result['references'])} native reference runs." if result["references"] else
              "- No native references: nothing compared (README, Scripted stock client).", "", "## Facts", ""]
     for key, value in facts.items():
-        if key not in ("server_types", "rounds", "clients"):
+        if key not in ("server_types", "rounds", "clients", "sessions"):
             lines.append(f"- {key}: `{json.dumps(value)}`")
     for character, client in (facts.get("clients") or {}).items():  # a two-client run
         lines += ["", f"### {character}", ""]
@@ -452,6 +476,9 @@ def report(result: dict) -> str:
     for i, facts_round in enumerate(facts.get("rounds") or [], 1):
         lines += ["", f"### Round {i}", ""]
         lines += [f"- {key}: `{json.dumps(value)}`" for key, value in facts_round.items()]
+    for i, session in enumerate(facts.get("sessions") or [], 1):
+        lines += ["", f"### Session {i} ({session['stream']})", ""]
+        lines += [f"- {key}: `{json.dumps(value)}`" for key, value in session.items() if key != "stream"]
     lines += ["", "## Differences from native", ""]
     diffs = result.get("differences")
     lines += [f"- {d['check']}: run `{json.dumps(d['run'])}`, native `{json.dumps(d['native'])}`" for d in diffs or []]

@@ -7,6 +7,7 @@
 # password and, for a second client, character; Clientab when absent).
 # Env: FIGHT_CAP (s), RAT_X RAT_Y (screen position of a_large_rat001 after the walk), RUN_S WALK_S (s),
 # RELOG=1 to play the log-back-in round (stock-run --relog), DISPLAY_NUM (the X display number, 99).
+# ZONING=1 to cross into the Hills and back, CROSS_CAP (seconds per crossing, default 20).
 # Two clients (stock-run --clients 2, central-enys): PEER names the other client's character and /barrier (rw) is
 # shared. Each client touches /barrier/CHARACTER.zone, .target or .failed; AFTER_PEER=1 (the second client) waits
 # for the peer's .zone before it launches. Both clients then wait for each other in the zone, target the nearest
@@ -53,6 +54,48 @@ waitfor(){ n=0; while [ $n -lt $(($4*2)) ]; do [ "$($1 | grep -cE "$2")" -ge $3 
 # peerwait EVENT TIMEOUT_S: the other client's /barrier/PEER.EVENT; fails at once if the other client failed.
 peerwait(){ n=0; while [ $n -lt $(($2*2)) ]; do [ -e /barrier/$PEER.$1 ] && return 0; [ -e /barrier/$PEER.failed ] && return 1; sleep 0.5; n=$((n+1)); done; return 1; }
 
+# cross KEY STEP: release the movement key as soon as the client starts a new zone connection.
+cross(){
+  n0=$(dbg | grep -c "Zone Connect -- 0")
+  xdotool keydown "$1"
+  polls=0
+  cap=$((${CROSS_CAP:-20} * 10))
+  while [ "$polls" -lt "$cap" ]; do
+    sleep 0.1
+    if [ "$(dbg | grep -c "Zone Connect -- 0")" -gt "$n0" ]; then
+      xdotool keyup "$1"
+      return
+    fi
+    polls=$((polls + 1))
+  done
+  xdotool keyup "$1"
+  fail "$2"
+}
+
+# camp ROUND: /loc before the first camp of a relog run, /camp, then character select (the (ROUND+1)-th char select of the run).
+camp(){
+  r=$1
+  if [ "${RELOG:-0}" = 1 ] && [ $r = 1 ]; then  # where the camp leaves the client, as evidence for the relog round
+    cmd "/loc"; sleep 1.5
+    S "camp_loc$r=$(chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is //' | tr -d ' ')"
+  fi
+  T camp_$r; cmd "/camp"
+  waitfor dbg "completed camping" $r 60 || fail camp_$r
+  waitfor dbg "Starting char select" $((r + 1)) 60 || fail charselect_after_camp_$r
+  T charselect_after_camp_$r; sleep 8; shot charselect-after-camp-$r
+}
+
+# leave: Quit at character select returns the client to server select. A client that crashed while loading character
+# select (seen at the second return, central-igif) never answers the click, so require its "Quitting normally".
+leave(){
+  S "hits=$(chat | grep -cE 'You (crush|hit|punch|strike|kick|bash|slash|pierce) a large rat')"
+  T server_select; click 132 749
+  waitfor dbg "Quitting normally" 1 15 || fail server_select
+  sleep 6; wineserver -k
+  collect
+  S "result=pass"; exit 0
+}
+
 Xvfb :$D -screen 0 1024x768x24 -nolisten tcp >/dev/null 2>&1 &
 sleep 2
 if [ "${AFTER_PEER:-0}" = 1 ]; then T wait_peer_zone; peerwait zone 600 || fail peer_zone_before_launch; fi
@@ -76,6 +119,23 @@ dbg | grep -q "Zone Connect" || fail enter_world
 waitfor chat "You have entered" 1 150 || fail zonein
 T zonein_logged; sleep 10; xdotool mousemove 700 250; shot 05-inzone
 S "hmd_failures=$(dbg | grep -c 'Failed to init HMD')"
+
+if [ "${ZONING:-0}" = 1 ]; then
+  T cross_out; cross Up cross_out
+  waitfor chat "You have entered" 2 150 || fail zonein_hills
+  T zonein_hills_logged; sleep 10; shot 06-hills
+
+  T target_hills; xdotool key --delay 80 F8; sleep 1.5; xdotool mousemove 700 250; sleep 0.3; shot 08-targeted
+  RED=$(convert $E/08-targeted.png -crop 150x4+412+510 -format "%[fx:mean.r-mean.b]" info:)
+  S "target_bar_redness=$RED"
+  [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] || fail target_hills
+
+  T cross_back; cross Down cross_back
+  waitfor chat "You have entered" 3 150 || fail zonein_back
+  T zonein_back_logged; sleep 10; shot 09-back
+  camp 1
+  leave
+fi
 
 # Two clients: both in the zone at once, each targets the nearest NPC, then both exit.
 if [ -n "$PEER" ]; then
@@ -133,30 +193,6 @@ fight(){
   if [ $kill != seen ]; then T attack_off_$r; cmd "/attack off"; sleep 2; fi
   sleep 3
 }
-# camp ROUND: /loc before the first camp of a relog run, /camp, then character select (the (ROUND+1)-th char select of the run).
-camp(){
-  r=$1
-  if [ "${RELOG:-0}" = 1 ] && [ $r = 1 ]; then  # where the camp leaves the client, as evidence for the relog round
-    cmd "/loc"; sleep 1.5
-    S "camp_loc$r=$(chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is //' | tr -d ' ')"
-  fi
-  T camp_$r; cmd "/camp"
-  waitfor dbg "completed camping" $r 60 || fail camp_$r
-  waitfor dbg "Starting char select" $((r + 1)) 60 || fail charselect_after_camp_$r
-  T charselect_after_camp_$r; sleep 8; shot charselect-after-camp-$r
-}
-
-# leave: Quit at character select returns the client to server select. A client that crashed while loading character
-# select (seen at the second return, central-igif) never answers the click, so require its "Quitting normally".
-leave(){
-  S "hits=$(chat | grep -cE 'You (crush|hit|punch|strike|kick|bash|slash|pierce) a large rat')"
-  T server_select; click 132 749
-  waitfor dbg "Quitting normally" 1 15 || fail server_select
-  sleep 6; wineserver -k
-  collect
-  S "result=pass"; exit 0
-}
-
 fight 1
 camp 1
 [ "${RELOG:-0}" = 1 ] || leave

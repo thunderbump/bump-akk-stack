@@ -396,8 +396,8 @@ scripts/qeynos2-journey stock-prepare --opcodes /abs/bump-EQEmu/utils/patches/pa
 scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA
 ```
 
-`--client`, `--client-revision` and `--maps` default to the fixture's pinned eb68b87 headless client and the
-2026-11-03 maps (central-2m8p). The hold needs them, not the stock session: native's hold logs that client in once
+`--client`, `--client-revision` and `--maps` default to the fixture's pinned eb68b87 headless client and the pinned
+maps in `~/.local/state/eqemu-rust-journey/maps`. Native's hold logs the headless client in once
 so native creates Clientab (`native.py`, `client0-seed`), and it must reach Ready with the maps. The Rust server
 seeds Clientab itself and takes them only because `run` requires them.
 
@@ -508,6 +508,21 @@ compared with the references' same round: one round by default, two with `--relo
   - the corpse's lifetime: an empty corpse decays after 1 s, one with loot stays.
 
 A native run should list no differences.
+
+#### Zoning (central-5xob)
+
+```sh
+scripts/qeynos2-journey stock-run --native BUNDLE --zoning
+scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --zoning
+```
+
+Clientab starts near the Qeynos2 north line, runs into Qeynos Hills (`qeytoqrg`), targets the fixture rat
+with F8, then backs across the south line. It camps in Qeynos2 and quits to server select. The hold uses
+`--variant hold --sealed --zoning`. Native runs the Hills as a second static zone on UDP 7002.
+
+Use one client and one login, with `--relog` omitted. If you override `--maps`, include both zones'
+`.map` and `.wtr` files. Promote passing native references to `stock-client/references-zoning/` before
+running Rust. The report lists all three zone sessions, including both zone-change replies and the final camp.
 
 #### Two clients (central-enys)
 

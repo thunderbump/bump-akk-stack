@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ import stockcompare as SC  # noqa: E402
 
 NAMES = {"0x000d": "OP_ZoneEntry", "0x000c": "OP_ExpUpdate", "0x000b": "OP_ClientUpdate", "0x0001": "OP_TargetMouse", "0x0002": "OP_MobHealth", "0x0003": "OP_AutoAttack", "0x0004": "OP_Death",
          "0x0005": "OP_DeleteSpawn", "0x0006": "OP_Camp", "0x0007": "OP_Logout", "0x0008": "OP_CancelTrade",
-         "0x0009": "OP_WorldClientReady", "0x000a": "OP_Damage"}
+         "0x0009": "OP_WorldClientReady", "0x000a": "OP_Damage", "0x000e": "OP_ZoneChange"}
 OPS = {v: k for k, v in NAMES.items()}
 
 
@@ -191,6 +192,74 @@ def zone_entry(name: str) -> str:
 
 def spawn(name: str, entity: int) -> str:
     return (name.encode() + b"\0" + entity.to_bytes(4, "little")).hex()
+
+
+def zoning_rows() -> list[dict]:
+    def change(t, stream, direction, zone_id, success, port):
+        body = bytearray(100)
+        struct.pack_into("<HH", body, 64, zone_id, 0)
+        struct.pack_into("<fffIi", body, 76, 1399.5, -625.0, 3.125, 7, success)
+        return app(t, stream, direction, "OP_ZoneChange", body.hex(), client=port)
+
+    return [
+        dict(app(0.1, "zone", "s2c", "OP_CancelTrade", client=10), crc=None),  # seed leftover
+        app(1.0, "zone", "c2s", "OP_ClientUpdate", update(77, -625.0), client=13),
+        app(1.5, "zone", "c2s", "OP_ClientUpdate", update(77, -626.0), client=13),
+        change(2.0, "zone", "c2s", 4, 0, 13),
+        change(2.02, "zone", "s2c", 4, 1, 13),
+        app(3.0, "qeytoqrg", "s2c", "OP_ZoneEntry", spawn("fixture_rat", 42), client=14),
+        app(4.0, "qeytoqrg", "c2s", "OP_TargetMouse", "2a000000", client=14),
+        app(4.02, "qeytoqrg", "s2c", "OP_MobHealth", "2a0064", client=14),
+        change(5.0, "qeytoqrg", "c2s", 2, 0, 14),
+        change(5.02, "qeytoqrg", "s2c", 2, 1, 14),
+        {"layer": "session", "t": 6.0, "stream": "zone", "dir": "c2s", "kind": "session_request", "client": 13},
+        app(7.0, "zone", "c2s", "OP_Camp", client=13),
+        app(37.0, "zone", "c2s", "OP_Logout", client=13),
+        app(37.02, "zone", "s2c", "OP_CancelTrade", client=13),
+        app(37.7, "world", "c2s", "OP_WorldClientReady", client=12),
+    ]
+
+
+class Zoning(unittest.TestCase):
+    def facts(self, rows):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transcript.jsonl"
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            return SC.zoning_facts(path, NAMES)
+
+    def test_the_path_crossings_target_and_camp_are_measured(self):
+        facts = self.facts(zoning_rows())
+        self.assertEqual(facts["path"], ["zone", "qeytoqrg", "zone"])
+        first, hills, last = facts["sessions"]
+        self.assertEqual((first["client"], hills["client"], last["client"]), (13, 14, 13))
+        self.assertEqual(first["zone_change"], {"zone_id": 4, "instance_id": 0, "x": -625.0, "y": 1399.5,
+                                                "z": 3.125, "zone_reason": 7, "success": 0})
+        self.assertEqual((first["zone_change_reply"]["success"], first["zone_change_reply_s"]), (1, 0.02))
+        self.assertEqual((first["first_position"][0], first["last_position"][0]), (-625.0, -626.0))
+        self.assertEqual((hills["target"], hills["target_answered"]), ("fixture_rat", True))
+        self.assertEqual((last["camped"], last["camp_to_logout_s"], last["logout_set"], last["return_s"]),
+                         (True, 30.0, ["OP_CancelTrade"], 0.7))
+        self.assertEqual(SC.compare_zoning(facts, [facts]), [])
+        report = stock.report({"status": "PASS", "server": "native", "references": [], "facts": facts})
+        self.assertIn("### Session 2 (qeytoqrg)", report)
+
+    def test_comparison_reports_bad_replies_and_timing_and_checks_all_streams(self):
+        rows = zoning_rows()
+        native = self.facts(rows)
+        for row in rows:
+            if row["t"] == 2.02:
+                row["body"] = row["body"][:-2]  # a 99-byte body is not a ZoneChange_Struct
+            elif row["t"] == 4.02:
+                row["crc"] = None
+            elif row["t"] >= 37.0:
+                row["t"] += 3.0 if row["stream"] == "world" else 1.5
+        changed = self.facts(rows)
+        self.assertIsNone(changed["sessions"][0]["zone_change_reply"])
+        checks = {d["check"] for d in SC.compare_zoning(changed, [native])}
+        self.assertEqual(checks, {"session1.zone_change_reply.success", "session2.target_answered",
+                                  "qeytoqrg_server_types_missing", "camp_to_logout_29.5_30.5s",
+                                  "character_select_within_2s"})
+        self.assertNotIn("session2.target_answered", {d["check"] for d in SC.compare_zoning(changed, [native, changed])})
 
 
 def two_client_rows(*, second: bool = True, peer_id: int = 78) -> list[dict]:
@@ -396,6 +465,27 @@ class Copy(unittest.TestCase):
             args = argparse.Namespace(state_root=tmp, native=None, server="/s", server_revision="a" * 40, relog=False,
                                       fight_cap=90)
             with self.assertRaises(host.UsageError):
+                stock.stock_run(args)
+
+    def test_zoning_refuses_relog_and_two_clients(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "stock-client"
+            root.mkdir()
+            (root / "prepared.json").write_text("{}")
+            for extra in (["--relog"], ["--clients", "2"]):
+                args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--native", "/n", "--zoning", *extra])
+                with self.assertRaisesRegex(host.UsageError, "--zoning"):
+                    stock.stock_run(args)
+
+    def test_a_rust_zoning_run_needs_a_reference_with_the_zoning_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "stock-client"
+            (root / "references-zoning/incomplete").mkdir(parents=True)
+            (root / "references-zoning/incomplete/transcript.jsonl").write_text("")
+            (root / "prepared.json").write_text("{}")
+            (root / "patch_RoF2.conf").write_text("")
+            args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--server", "/s", "--zoning"])
+            with self.assertRaisesRegex(host.UsageError, "references-zoning.*plays the zoning path"):
                 stock.stock_run(args)
 
     def test_two_clients_need_the_second_instance_their_own_references_and_no_relog(self):
