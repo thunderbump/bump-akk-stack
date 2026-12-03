@@ -17,6 +17,13 @@ WORLD_HOST = "127.0.0.1"
 # Server model-origin seed pose on an empty state directory.
 SEED_XYZ = (-925.0, 1194.0, 3.125)
 SEED_HEADING = 0
+ZONING_START_XYZ = (-625.0, 1300.0, 3.125)  # central-5xob, open ground south of the qeynos2.wtr north line
+ZONING_START_HEADING = 0  # central-5xob, native north (+y)
+HILLS_ZONE_ID = 4  # pinned dump: zone.zoneidnumber
+HILLS_ZONE_NAME = "qeytoqrg"  # pinned dump: zone.short_name
+HILLS_PORT = 7002  # central-5xob, native static zone port after Qeynos2's 7001
+HILLS_RAT_SPAWN_ID = 4451  # pinned dump: spawn2.id, spawngroup 6386
+HILLS_RAT_NPC_TYPE = 4024  # pinned dump: spawngroup 6386's sole spawnentry, level 3 a_large_field_rat
 # Headless subtracts this from wire Z to report its feet position.
 CLIENT_FEET_OFFSET = 3.125
 # Native lifts the player's own zone-entry spawn by 6/8 of a unit (bump-EQEmu client_packet.cpp:1757-1759), and
@@ -82,6 +89,11 @@ VALIDATION_CLIENTS = {
 PINNED_MAPS = {
     "qeynos2.map": "040343c54e3b02bfd1637ce8fca8839dd676e17c41fb24c042ccfa0bd649435c",
     "qeynos2.wtr": "237d114e3b60a839c9ee0b2cba23dc4221057afc7add8aabae55ee61e89c4bdc",
+}
+# Pinned Hills maps for central-5xob, staged only for zoning holds.
+ZONING_MAPS = {
+    "qeytoqrg.map": "09a292cf182d37c6b0c98bda49777e84306fc9d40d788940b269cae0381ba942",
+    "qeytoqrg.wtr": "79adf1c74d5343b8d679f7f356e7d181b83f1531d148ab1dacbcf7e59a528662",
 }
 
 # Ordered journey milestones. The host owns inputs, environment and cleanup;
@@ -213,6 +225,15 @@ HOLD_FIXTURE = {
     "rats_path_when_idle": False,
     "npcs_flee": False,
     "respawn_seconds": 10,  # both rats, both servers: the log-back-in round fights the respawned rat (central-expg)
+}
+
+# The pinned dump's spawn2 position and the zoning SQL's pathing and flee settings.
+ZONING_FIXTURE = {
+    "start": {"zone_id": ZONE_ID, "xyz": list(ZONING_START_XYZ), "heading": ZONING_START_HEADING},
+    "hills": {"zone_id": HILLS_ZONE_ID, "zone": HILLS_ZONE_NAME, "port": HILLS_PORT,
+              "rat": {"name": "a_large_field_rat000", "native_spawn": HILLS_RAT_SPAWN_ID,
+                      "npc_type": HILLS_RAT_NPC_TYPE, "spawn_xyz": [-624.88, -128.88, -3.4],
+                      "pathgrid": 0, "flees": False}},
 }
 
 

@@ -163,6 +163,7 @@ class Journey:
         self.client_bin = args.client
         self.maps = Path(args.maps)
         self.variant = getattr(args, "variant", "routine")
+        self.zoning = getattr(args, "zoning", False)
         self.hold_address = getattr(args, "hold_address", F.HOLD_ADDRESS)  # a --sealed hold: 127.0.0.1
         self.server_mode = F.VARIANTS.get(self.variant, {}).get("server_mode")  # None for native-only variants
         self.milestones = F.VARIANTS.get(self.variant, {}).get("milestones")  # native.py sets its own
@@ -312,6 +313,8 @@ class Journey:
     def start_transcript(self, endpoints) -> None:
         """Capture every datagram on the server's ports for evidence/transcript.jsonl."""
         ports = {endpoints.login: "login", endpoints.world: "world", endpoints.zone: "zone"}
+        if self.zoning:
+            ports[F.HILLS_PORT] = F.HILLS_ZONE_NAME
         if self.capture:
             self.capture.add_ports(ports)
         else:
@@ -500,6 +503,13 @@ class Journey:
         self.credentials.chmod(0o600)
         self.state_dir = self.out / "state"
         self.state_dir.mkdir(mode=0o700)
+        start, heading, outcome = F.SEED_XYZ, F.SEED_HEADING, "seeded"
+        if self.zoning:
+            start, heading, outcome = F.ZONING_START_XYZ, F.ZONING_START_HEADING, "ok"
+            x, y, z = start
+            pose = self.state_dir / F.POSE_FILE
+            pose.write_text(f"{F.POSE_FORMATS[-1]} {F.CHARACTER} {F.ZONE_ID} {x:g} {y:g} {z:g} {heading} 0\n")
+            pose.chmod(0o600)
         map_bytes = (self.maps / "qeynos2.map").read_bytes()
         self.geometry_digest = "sha256:" + hashlib.sha256(map_bytes).hexdigest()
         self.profile_path = private / "client-profile.json"
@@ -523,10 +533,11 @@ class Journey:
             self.hold_watch = [server]
         load = trace.lines[1]
         ev["load"] = load.raw
-        require(load.kind == "persistence" and load.stage == "load" and load.outcome == "seeded",
+        require(load.kind == "persistence" and load.stage == "load" and load.outcome == outcome,
+                "zoning pose file did not report load ok" if self.zoning else
                 "empty state directory did not report load seeded")
         require(load.fields["character"] == F.CHARACTER and int(load.fields["zone"]) == F.ZONE_ID
-                and load.xyz() == list(F.SEED_XYZ) and int(load.fields["heading"]) == F.SEED_HEADING,
+                and load.xyz() == list(start) and int(load.fields["heading"]) == heading,
                 f"seed pose {load.raw}")
         self.endpoints = endpoints
         self.start_observer()
@@ -813,6 +824,7 @@ def main(argv=None) -> int:
     parser.add_argument("--variant", choices=sorted(F.VARIANTS), default="routine")
     parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
                         help="hold only: the address the server advertises (127.0.0.1 for a sealed hold)")
+    parser.add_argument("--zoning", action="store_true")
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
     args = parser.parse_args(argv)
     os.umask(0o077)

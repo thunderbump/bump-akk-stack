@@ -393,7 +393,8 @@ def stage_inputs(args, run_dir: Path) -> dict:
         raise UsageError(f"--maps {args.maps} is not a directory")
     (inputs / "maps").mkdir(mode=0o700)
     files = {}
-    for name, pinned in F.PINNED_MAPS.items():
+    pinned_maps = F.PINNED_MAPS | F.ZONING_MAPS if getattr(args, "zoning", False) else F.PINNED_MAPS
+    for name, pinned in pinned_maps.items():
         source = maps / name
         if not source.is_file():
             raise UsageError(f"--maps lacks {name}")
@@ -495,7 +496,7 @@ def container_consistent(run: dict, guest: dict) -> str | None:
 
 
 def hold_manifest(result: dict, guest_rows) -> dict:
-    """What a stock-client capture was made with (central-9lwd): every value is copied from result.json."""
+    """What a stock-client capture was made with (central-9lwd)."""
     hold = next((m for m in guest_rows or [] if isinstance(m, dict) and m.get("name") == "hold"), {})
     native = (result.get("identity") or {}).get("native") or {}
     rust = (result.get("identity") or {}).get("server")
@@ -511,6 +512,7 @@ def hold_manifest(result: dict, guest_rows) -> dict:
         "stack": {k: result["harness"].get(k) for k in ("commit", "dirty")},
         "sealed": result.get("sealed"),
         "fixture": F.HOLD_FIXTURE,
+        **({"zoning_fixture": F.ZONING_FIXTURE} if result.get("zoning") else {}),
         "published": ((result.get("environment") or {}).get("daemon") or {}).get("published"),
         "hold": {k: (hold.get("evidence") or {}).get(k) for k in ("address", "ready_utc", "stop_utc")},
         "transcript": ((result.get("guest") or {}).get("transcript")),
@@ -597,6 +599,8 @@ def command_run(args) -> int:
                 raise UsageError("--sealed is a hold option: it needs --variant hold")
             if args.second_account and not args.sealed:
                 raise UsageError("--second-account is a sealed hold option: it needs --variant hold --sealed")
+            if args.zoning and (not hold or not args.sealed or args.second_account):
+                raise UsageError("--zoning needs --variant hold --sealed with a single account")
             if hold and args.server and not re.fullmatch(r"[0-9a-f]{40}", args.server_revision or ""):
                 raise UsageError("a Rust hold needs --server-revision FULL_40_CHARACTER_SHA: the manifest names the "
                                  "Rust commit")
@@ -618,6 +622,8 @@ def command_run(args) -> int:
                 "binary_matches": result["identity"]["server"].get("sha256") == known["binary_sha256"]}
             result["server_mode"] = F.VARIANTS.get(args.variant, {}).get("server_mode")
             result["sealed"] = bool(args.sealed)
+            if args.zoning:
+                result["zoning"] = True
             if hold:
                 client_dir = Path(args.stock_client).expanduser().resolve()
                 result["stock_client"] = {"dir": str(client_dir),
@@ -671,6 +677,8 @@ def command_run(args) -> int:
                                      "--variant", args.variant,
                                      "--launcher-contract", result["launcher_contract"]]
                                     + (["--hold-address", "127.0.0.1"] if args.sealed else []))
+                        if args.zoning:
+                            argv.append("--zoning")
                         if hold:
                             ready = {"hold": str(run_dir / "inputs/hold.json"),
                                      "ready_when": str(out / "progress.json") + " shows hold running",
@@ -1033,7 +1041,8 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--server", help="Rust server executable")
     run.add_argument("--native", help="a prepare-native bundle: run the pinned native server instead of Rust")
     run.add_argument("--client", required=True, help="eqoxide-headless executable")
-    run.add_argument("--maps", required=True, help="directory with qeynos2.map and qeynos2.wtr")
+    run.add_argument("--maps", required=True, help="directory with qeynos2.map and qeynos2.wtr "
+                     "(plus qeytoqrg.map and qeytoqrg.wtr with --zoning)")
     run.add_argument("--server-revision", help="source revision the server was built from: recorded, and a revision "
                                                 "in fixture.SERVER_REVISIONS is compared with the binary's hash (a mismatch is recorded; the run "
                                                 "proceeds)")
@@ -1056,6 +1065,8 @@ def parser() -> argparse.ArgumentParser:
                      help=f"sealed hold only: also a login for a second stock client ({HOLD_ACCOUNT_2}, "
                           f"{HOLD_CHARACTER_2}, in the ready line's hold2), which native seeds; the unit's memory "
                           f"cap is {HOLD_MEMORY_MAX[True]}")
+    run.add_argument("--zoning", action="store_true",
+                     help="sealed single-account hold only: start near the Qeynos Hills zone line")
     run.add_argument("--native-rule", action="append", default=[], metavar="CATEGORY:NAME=VALUE",
                      help="native only, test use: override one rule_values row (diagnostics such as "
                           "Network:CompressZoneStream=false); recorded in result.json and the manifest")
@@ -1078,7 +1089,7 @@ def parser() -> argparse.ArgumentParser:
                       "seed client, which has native create Clientab (default: the pinned eb68b87)")
     srun.add_argument("--client-revision", help="its source revision (recorded only; the pinned client's by default)")
     srun.add_argument("--maps", default=stock.DEFAULT_MAPS, help="directory with qeynos2.map and qeynos2.wtr "
-                      "(default: the 2026-11-03 maps)")
+                      "(plus qeytoqrg.map and qeytoqrg.wtr with --zoning; default: %(default)s)")
     srun.add_argument("--image", default=stock.DEFAULT_IMAGE, help="the stock-client image")
     srun.add_argument("--clients", type=int, choices=(1, 2), default=1,
                       help="2: a second stock client on a second account in the same hold (central-enys); both enter "
@@ -1088,6 +1099,8 @@ def parser() -> argparse.ArgumentParser:
     srun.add_argument("--relog", action="store_true", help="also play the log-back-in round (central-expg): Enter "
                       "World again, kill the respawned rat, camp again; the client can crash at its third character select "
                       "under Wine/DXVK (central-igif)")
+    srun.add_argument("--zoning", action="store_true",
+                      help="cross into Qeynos Hills, target the fixture mob and cross back to camp")
     srun.set_defaults(func=stock.command_stock_run)
     prep = sub.add_parser("prepare-image", help="load the runtime image into the harness data root")
     prep.add_argument("--archive", required=True)

@@ -243,6 +243,35 @@ class RunVerdict(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(quiet(host.main, self.argv + ["--sealed"]), host.EXIT_USAGE)
 
+    def test_zoning_needs_a_sealed_single_account_hold(self):
+        hold = ["--variant", "hold", "--stock-client", str(self.root / "stock")]
+        for extra in ([], hold, hold + ["--sealed", "--second-account"]):
+            with self.subTest(extra=extra):
+                with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                    code = host.main(self.argv + extra + ["--zoning"])
+                self.assertEqual(code, host.EXIT_USAGE)
+                self.assertIn("--zoning", json.loads(stdout.getvalue())["message"])
+
+    def test_a_zoning_hold_stages_the_hills_maps_and_records_the_fixture(self):
+        stock = self.root / "stock"
+        stock.mkdir()
+        for name in host.STOCK_CLIENT_FILES:
+            (stock / name).write_bytes(name.encode())
+        for name in F.ZONING_MAPS:
+            (self.root / "maps" / name).write_bytes(b"hills")
+        self.argv += ["--variant", "hold", "--sealed", "--stock-client", str(stock), "--server-revision", "a" * 40,
+                      "--zoning"]
+        code, result = self.run_with(guest=guest_result(names=F.VARIANTS["hold"]["milestones"]))
+        self.assertEqual((code, result["status"], result["zoning"]), (0, "PASS", True))
+        self.assertEqual(FakeContainer.last_argv[-3:], ["--hold-address", "127.0.0.1", "--zoning"])
+        run_dir = next((self.root / "runs").glob("*"))
+        for name in F.ZONING_MAPS:
+            self.assertEqual((run_dir / "inputs/maps" / name).read_bytes(), b"hills")
+            self.assertFalse(result["identity"]["maps"]["files"][name]["pinned"])
+        manifest = json.loads((run_dir / "manifest.json").read_text())
+        self.assertEqual(manifest["fixture"], F.HOLD_FIXTURE)
+        self.assertEqual(manifest["zoning_fixture"], F.ZONING_FIXTURE)
+
     def test_a_sealed_rust_hold_publishes_nothing_and_advertises_loopback(self):
         stock = self.root / "stock"
         stock.mkdir()
@@ -256,6 +285,7 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual(FakeContainer.last_argv[-2:], ["--hold-address", "127.0.0.1"])
         manifest = json.loads((next((self.root / "runs").glob("*")) / "manifest.json").read_text())
         self.assertEqual((manifest["sealed"], manifest["published"], manifest["fixture"]), (True, None, F.HOLD_FIXTURE))
+        self.assertNotIn("zoning_fixture", manifest)
 
     def test_a_second_account_is_a_sealed_hold_option_with_more_memory(self):
         stock = self.root / "stock"
@@ -429,6 +459,36 @@ class InputStore(unittest.TestCase):
 
 
 class NativeVariants(unittest.TestCase):
+    HOLD_CONTENT_SQL = (
+        "DELETE FROM spawn2 WHERE zone='qeynos2' AND id NOT IN (10863,10865);\n"
+        "UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber=2 AND version=0;\n"
+        "UPDATE rule_values SET rule_value='false' WHERE rule_name IN ('Zone:UseZoneController','Bots:Enabled',"
+        "'Analytics:CrashReporting','Zone:StateSavingOnShutdown');\n"
+        "DELETE FROM start_zones WHERE zone_id=2 AND player_class=7 AND player_race=1 AND player_deity=396;\n"
+        "INSERT INTO start_zones (x,y,z,heading,zone_id,bind_id,player_choice,player_class,player_deity,player_race,"
+        "start_zone,bind_x,bind_y,bind_z) VALUES (-925.0,1194.0,3.125,0,2,2,0,7,396,1,2,-925.0,1194.0,3.125);\n"
+        "UPDATE npc_types SET mindmg=1, maxdmg=1 WHERE id=2011;\n"
+        "UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
+        "'21,1', CONCAT(special_abilities, '^21,1')) WHERE id=2011;\n"
+        "UPDATE spawn2 SET respawntime=10, variance=0 WHERE id IN (10863,10865);\n"
+    )
+
+    def test_existing_content_sql_is_unchanged(self):
+        import native
+        self.assertEqual(native.content_sql("hold"), self.HOLD_CONTENT_SQL)
+        self.assertEqual(native.content_sql("routine"), self.HOLD_CONTENT_SQL.rsplit("\n", 2)[0] + "\n")
+
+    def test_zoning_content_sql_moves_the_start_and_sets_up_the_hills_rat(self):
+        import native
+        expected = self.HOLD_CONTENT_SQL.replace("-925.0,1194.0,3.125", "-625.0,1300.0,3.125") + (
+            "DELETE FROM spawn2 WHERE zone='qeytoqrg' AND id NOT IN (4451);\n"
+            "UPDATE spawn2 SET pathgrid=0 WHERE id=4451;\n"
+            "UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
+            "'21,1', CONCAT(special_abilities, '^21,1')) WHERE id=4024;\n"
+            "UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber=4 AND version=0;\n"
+        )
+        self.assertEqual(native.content_sql("hold", zoning=True), expected)
+
     def test_every_native_variant_builds_its_journey(self):
         import native  # noqa: E402 (tools/qeynos2-journey is on sys.path)
         for variant in F.NATIVE_VARIANTS:

@@ -59,7 +59,9 @@ SECOND_RAT_SPAWN_ID = 10865  # the Rust hunting modes' second rat (bump-eqemu-ru
 POLL = 0.5  # each transcript read decodes the whole capture so far: keep it off the one CPU
 
 
-def content_sql(variant: str) -> str:
+def content_sql(variant: str, zoning: bool = False) -> str:
+    start = F.ZONING_START_XYZ if zoning else F.SEED_XYZ
+    heading = F.ZONING_START_HEADING if zoning else F.SEED_HEADING
     sql = [
         f"DELETE FROM spawn2 WHERE zone='{F.ZONE_NAME}' AND id NOT IN ({F.RAT_SPAWN_ID},{SECOND_RAT_SPAWN_ID})",
         f"UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber={F.ZONE_ID} AND version=0",
@@ -69,7 +71,7 @@ def content_sql(variant: str) -> str:
         f"AND player_race={CREATE['race']} AND player_deity={CREATE['deity']}",
         "INSERT INTO start_zones (x,y,z,heading,zone_id,bind_id,player_choice,player_class,player_deity,player_race,"
         "start_zone,bind_x,bind_y,bind_z) VALUES ({0},{1},{2},{3},{4},{4},0,{5},{6},{7},{4},{0},{1},{2})".format(
-            *F.SEED_XYZ, F.SEED_HEADING, F.ZONE_ID, CREATE["class"], CREATE["deity"], CREATE["race"]),
+            *start, heading, F.ZONE_ID, CREATE["class"], CREATE["deity"], CREATE["race"]),
     ]
     # Native NPCs fight back: the rat (7 per hit) killed a level 1 monk about 21 s after the routine hit
     # (run 044525Z-c96b1a), during the camp. The Rust server's NPCs never attack; that is a difference
@@ -79,12 +81,20 @@ def content_sql(variant: str) -> str:
     # Native NPCs also flee when hurt: at 9% the rat ran out of reach and the client got 37
     # TARGET_TOO_FAR messages (string 124) in 120 s (run 051727Z-e4c0c6). The Rust rat never flees, and
     # this client cannot chase. Ability 21 (FleeingImmunity, zone/fearpath.cpp:78) keeps it in reach.
-    sql.append(f"UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
-               f"'21,1', CONCAT(special_abilities, '^21,1')) WHERE id={F.RAT_NPC_TYPE}")
+    no_flee = ("UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
+               "'21,1', CONCAT(special_abilities, '^21,1')) WHERE id={}")
+    sql.append(no_flee.format(F.RAT_NPC_TYPE))
     if variant == "hold":
         # The stock client's log-back-in round fights the rat it killed before its camp (central-expg): both rats
         # respawn after 10 s, as the Rust server's qeynos2-hunting-fast mode does.
         sql.append(f"UPDATE spawn2 SET respawntime=10, variance=0 WHERE id IN ({F.RAT_SPAWN_ID},{SECOND_RAT_SPAWN_ID})")
+    if zoning:
+        sql += [
+            f"DELETE FROM spawn2 WHERE zone='{F.HILLS_ZONE_NAME}' AND id NOT IN ({F.HILLS_RAT_SPAWN_ID})",
+            f"UPDATE spawn2 SET pathgrid=0 WHERE id={F.HILLS_RAT_SPAWN_ID}",
+            no_flee.format(F.HILLS_RAT_NPC_TYPE),
+            f"UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber={F.HILLS_ZONE_ID} AND version=0",
+        ]
     return ";\n".join(sql) + ";\n"
 
 
@@ -160,7 +170,7 @@ class NativeJourney(guest.Journey):
         version = self.sql("SELECT version,bots_version,custom_version FROM db_version;", capture=True)
         ev["db_version"] = version
         require(version == DB_VERSION, f"db_version {version!r}, want {DB_VERSION!r}")
-        content = content_sql(self.variant)
+        content = content_sql(self.variant, self.zoning)
         ev["content_sql"] = content
         self.sql(content)
         ev["rules"] = {}
@@ -179,6 +189,9 @@ class NativeJourney(guest.Journey):
         shutil.copytree(self.native / "quests", ROOT / "quests")
         shutil.copyfile(self.maps / "qeynos2.map", ROOT / "maps/base/qeynos2.map")
         shutil.copyfile(self.maps / "qeynos2.wtr", ROOT / "maps/water/qeynos2.wtr")
+        if self.zoning:
+            shutil.copyfile(self.maps / "qeytoqrg.map", ROOT / "maps/base/qeytoqrg.map")
+            shutil.copyfile(self.maps / "qeytoqrg.wtr", ROOT / "maps/water/qeytoqrg.wtr")
         for name in ("login_opcodes.conf", "login_opcodes_sod.conf"):
             shutil.copyfile(self.native / "login" / name, ROOT / name)
         config = {"server": {
@@ -227,6 +240,10 @@ class NativeJourney(guest.Journey):
         self.server = self.zone  # what the base class watches
         self.wait(lambda: tcp_link(self.zone.process.pid, self.world.process.pid, ENDPOINTS.world),
                   STARTUP_TIMEOUT, "zone connected to world", interval=0.5, watch=[self.world, self.zone])
+        if self.zoning:
+            self.hills = self.native_child("hills" + suffix, ["zone", f"{F.HILLS_ZONE_NAME}:{F.HILLS_PORT}"])
+            self.wait(lambda: tcp_link(self.hills.process.pid, self.world.process.pid, ENDPOINTS.world),
+                      STARTUP_TIMEOUT, "Hills connected to world", interval=0.5, watch=[self.world, self.hills])
 
     # ---- transcript reads -------------------------------------------------
     def app_rows(self, opcode: str, direction: str = "s2c") -> list[dict]:
@@ -268,6 +285,8 @@ class NativeJourney(guest.Journey):
         self.endpoints = ENDPOINTS
         self.seed_character(ev)
         self.hold_watch = [self.login, self.world, self.zone]
+        if self.zoning:
+            self.hold_watch.append(self.hills)
         self.start_transcript(ENDPOINTS)
         ev["endpoints"] = ENDPOINTS._asdict()
 
@@ -410,6 +429,7 @@ def main(argv=None) -> int:
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
     parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
                         help="hold only: the address native advertises (127.0.0.1 for a sealed hold)")
+    parser.add_argument("--zoning", action="store_true")
     args = parser.parse_args(argv)
     args.server = None
     os.umask(0o077)
