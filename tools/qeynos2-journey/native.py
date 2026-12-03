@@ -396,7 +396,7 @@ def main(argv=None) -> int:
     parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
                         help="hold only: the address native advertises (127.0.0.1 for a sealed hold)")
     args = parser.parse_args(argv)
-    args.server, args.evidence = None, "observer"
+    args.server = None
     os.umask(0o077)
 
     def terminate(signum, frame):

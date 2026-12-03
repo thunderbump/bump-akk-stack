@@ -168,8 +168,6 @@ class Journey:
         self.result = {
             "schema": "qeynos2-journey-guest/v1",
             "variant": getattr(args, "variant", "routine"),
-            "evidence_mode": getattr(args, "evidence", "observer"),
-            "known_traffic_control": getattr(args, "evidence", "observer") == "observer",
             "started_utc": utc(),
             "milestones": [],
             "first_failed_milestone": None,
@@ -179,12 +177,11 @@ class Journey:
         }
         self.children: list[Child] = []
         self.wire_source = None
-        self.evidence_mode = getattr(args, "evidence", "observer")
         self.launcher_contract = getattr(args, "launcher_contract", "auto")
         self.secrets: list[str] = []
         self.api = None
         self.facts = {}
-        self.capture = None  # the application-layer transcript (observer mode)
+        self.capture = None  # the application-layer transcript
         hold = self.variant == "hold"
         self.max_datagrams = HOLD_MAX_DATAGRAMS if hold else T.MAX_DATAGRAMS
         self.undecoded_fails = not hold  # a hold run keeps undecoded datagrams as findings
@@ -308,18 +305,15 @@ class Journey:
                 verdict.append(f"transcript incomplete: {self.result.get('transcript_error') or transcript['error']}")
             self.result["verdict_failures"] = verdict
             self.result["status"] = (
-                "PASS" if all(F.passing(m, self.evidence_mode)
-                              for m in self.result["milestones"]) and not verdict else "FAIL"
+                "PASS" if all(F.passing(m) for m in self.result["milestones"]) and not verdict else "FAIL"
             )
             self.result["command_receipts"] = self.api.receipts if self.api else []
             self.write_json(self.out / "guest-result.json", self.result)
         return self.result
 
     def start_transcript(self, endpoints) -> None:
-        """Capture every datagram on the server's ports for evidence/transcript.jsonl (observer mode only)."""
+        """Capture every datagram on the server's ports for evidence/transcript.jsonl."""
         ports = {endpoints.login: "login", endpoints.world: "world", endpoints.zone: "zone"}
-        if self.evidence_mode != "observer":
-            return
         if self.capture:
             self.capture.add_ports(ports)
         else:
@@ -339,9 +333,7 @@ class Journey:
     def cleanup(self):
         if self.wire_source:
             try:
-                alive = self.client is not None and self.client.alive() if hasattr(self, "client") else False
-                snap = (self.wire_source.snapshot(refresh=alive) if isinstance(self.wire_source, W.ApiSource)
-                        else self.wire_source.snapshot())
+                snap = self.wire_source.snapshot()
                 self.save_evidence("wire-final", snap)
             except Exception as error:  # evidence only
                 self.result["wire_snapshot_error"] = repr(error)
@@ -468,12 +460,6 @@ class Journey:
     def m_observer_self_check(self, ev):
         self.logs.mkdir(mode=0o700)
         self.evidence_dir.mkdir(mode=0o700)
-        if self.evidence_mode == "client-api":
-            ev["evidence_mode"] = "client-api"
-            ev["known_traffic_control"] = False
-            ev["note"] = ("client-api mode takes wire evidence from the client's packet trace; "
-                          "it has no known-traffic control (offline controls only)")
-            return "not_applicable"
         result = obs.self_check(F.CHARACTER)
         ev["status"] = result["status"]
         ev["file"] = self.save_evidence("observer-self-check", result)
@@ -538,22 +524,12 @@ class Journey:
         self.start_transcript(endpoints)
 
     def start_observer(self):
-        if self.evidence_mode == "observer":
-            self.wire_source = W.ObserverSource(self.endpoints.zone, F.CHARACTER)
-            require(self.wire_source.error is None, f"observer: {self.wire_source.error}")
-
-    def start_client_evidence(self):
-        # The client's own packet trace (GET /v2/player/packets) is the wire source in client-api mode only.
-        # In observer mode no milestone reads it (central-yzof.5): server evidence is the observer and the
-        # server trace, and the journey runs on clients without the route (d034b7e).
-        self.client_trace = None
-        if self.evidence_mode == "client-api":
-            self.client_trace = self.wire_source = W.ApiSource(self.api, F.CHARACTER)
+        self.wire_source = W.ObserverSource(self.endpoints.zone, F.CHARACTER)
+        require(self.wire_source.error is None, f"observer: {self.wire_source.error}")
 
     def m_entry(self, ev):
         self.client = self.start_client("client1", self.endpoints)
         state = self.await_ready(self.server, self.client)
-        self.start_client_evidence()  # after Ready: the state fence now names this session
         ev["client_ready"] = {k: state.get(k) for k in ("phase", "zone", "geometry", "self")}
         self.attempt = self.entry_stages(self.server, ev)
         ev["attempt"] = self.attempt
@@ -604,16 +580,6 @@ class Journey:
         trace = self.trace(self.server)
         lines = trace.gameplay("moved", "stopped")
         ev["server_samples"] = [l.raw for l in lines]
-        # Observation (bump-eqoxide PR 8): the client's own reason per outbound
-        # update the move command drove, ending with the rest update.
-        try:
-            require(self.client_trace is not None, "not read: no client packet trace in observer mode")
-            updates = [r for r in self.client_trace.outbound("OP_CLIENT_UPDATE")
-                       if r.get("command_id") == "journey-move-1"]
-            ev["move_to_rest_reasons"] = [{"sequence": (r.get("fields") or {}).get("sequence"),
-                                           "reason": (r.get("fields") or {}).get("reason")} for r in updates]
-        except Exception as error:  # an observation never fails the milestone
-            ev["move_to_rest_reasons_error"] = repr(error)
         moves, stop = checks.ordered_movement(lines, self.attempt, F.SEED_XYZ)
         self.stop_line = stop
         self.stop_samples = [l.raw for l in lines]
@@ -716,12 +682,7 @@ class Journey:
         ev["client_application"] = applied
 
     def m_camp(self, ev):
-        if self.evidence_mode == "client-api":
-            # The client's packet history ends with its process: read session 1 now.
-            self.wire_source.refresh()
-            require(not self.wire_source.gap, "packet trace reported gap:true before camp")
-            ev["session1_trace_rows_before_camp"] = len(self.wire_source.raw)
-        # Final session-1 combat count in both modes: a late duplicate reply fails here.
+        # Final session-1 combat count: a late duplicate reply fails here.
         trace = self.trace(self.server)
         checks.combat_replies_match(self.wire_source.rows, trace.gameplay("melee_hit"), trace.gameplay("melee_miss"),
                                     player=self.player)
@@ -780,8 +741,7 @@ class Journey:
         self.pose, self.pose_raw = pose, raw
 
     def m_restart(self, ev):
-        snapshot = (self.wire_source.snapshot() if self.evidence_mode == "observer"
-                    else self.wire_source.snapshot(refresh=False))
+        snapshot = self.wire_source.snapshot()
         ev["first_observation"] = self.save_evidence("wire-session1", snapshot)
         self.wire_source = None
         self.server.exit = self.server.stop(F.SERVER_STOP_TIMEOUT)
@@ -803,7 +763,6 @@ class Journey:
     def m_relog(self, ev):
         self.client = self.start_client("client2", self.endpoints)
         state = self.await_ready(self.server, self.client)
-        self.start_client_evidence()  # after Ready: the state fence now names the new session
         ev["client_ready"] = {k: state.get(k) for k in ("phase", "zone", "geometry", "self")}
         ev["attempt"] = self.entry_stages(self.server, ev)
         spawn = self.self_spawn("relog self spawn ACKed")
@@ -820,12 +779,6 @@ class Journey:
         require((self.state_dir / F.POSE_FILE).read_bytes() == self.pose_raw, "pose file changed after reload")
         ev["transactions_at_session_end"] = checks.transactions_unblocked(self.api.state())
         # Fast logout for a disposable fixture: SIGTERM -> exit 0, signal_logout.
-        # Read the session-2 trace first: it is gone once the client exits.
-        if self.client_trace is not None:
-            try:
-                self.client_trace.refresh()
-            except (OSError, obs.ObserverError) as error:
-                ev["trace_refresh_before_sigterm_error"] = repr(error)
         before_sigterm = len(self.trace(self.server).lines)
         self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
         ev["client2_sigterm_exit"] = self.client.exit
@@ -851,7 +804,6 @@ def main(argv=None) -> int:
     parser.add_argument("--variant", choices=sorted(F.VARIANTS), default="routine")
     parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
                         help="hold only: the address the server advertises (127.0.0.1 for a sealed hold)")
-    parser.add_argument("--evidence", choices=("observer", "client-api"), default="observer")
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
     args = parser.parse_args(argv)
     os.umask(0o077)

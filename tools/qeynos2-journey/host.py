@@ -555,7 +555,6 @@ def command_run(args) -> int:
         "exit_code": None, "first_failed_milestone": None, "failure": None, "started_utc": utc(),
         "harness": harness_identity(), "fixture": fixture_identity(), "image": args.image,
         "variant": args.variant, "server_mode": F.VARIANTS.get(args.variant, {}).get("server_mode"),
-        "evidence_mode": args.evidence, "known_traffic_control": args.evidence == "observer",
     }
     pre: dict = {}
     state = {"run_dir": None, "daemon": None, "container": None}
@@ -578,8 +577,8 @@ def command_run(args) -> int:
         try:
             if bool(args.native) == bool(args.server):
                 raise UsageError("pass exactly one of --server (Rust) and --native (a prepare-native bundle)")
-            if args.native and (args.variant not in F.NATIVE_VARIANTS or args.evidence != "observer"):
-                raise UsageError(f"--native runs {sorted(F.NATIVE_VARIANTS)} with observer evidence only")
+            if args.native and args.variant not in F.NATIVE_VARIANTS:
+                raise UsageError(f"--native runs {sorted(F.NATIVE_VARIANTS)}")
             if args.native_rule and not args.native:
                 raise UsageError("--native-rule needs --native")
             for rule in args.native_rule:
@@ -589,8 +588,6 @@ def command_run(args) -> int:
             hold = args.variant == "hold"
             if hold != bool(args.stock_client):
                 raise UsageError("the hold variant needs --stock-client; the others do not take it")
-            if hold and args.evidence != "observer":
-                raise UsageError("the hold variant uses observer evidence")
             if args.sealed and not hold:
                 raise UsageError("--sealed is a hold option: it needs --variant hold")
             if hold and args.server and not re.fullmatch(r"[0-9a-f]{40}", args.server_revision or ""):
@@ -658,7 +655,7 @@ def command_run(args) -> int:
                             argv = (["python3", "-B", "-s", "-E",
                                      "/journey/guest.py", "--output", "/output",
                                      "--server", "/inputs/server", "--client", "/inputs/client", "--maps", "/inputs/maps",
-                                     "--variant", args.variant, "--evidence", args.evidence,
+                                     "--variant", args.variant,
                                      "--launcher-contract", result["launcher_contract"]]
                                     + (["--hold-address", "127.0.0.1"] if args.sealed else []))
                         if hold:
@@ -740,12 +737,12 @@ def command_run(args) -> int:
             # Run-level guest checks and any guest FAIL the rows do not show.
             reasons = [str(r)[:300] for r in (guest.get("verdict_failures") or [])][:10]
             if guest.get("status") != "PASS" and not reasons and all(
-                    F.passing(m, args.evidence) for m in table):
+                    F.passing(m) for m in table):
                 reasons = [f"guest status {guest.get('status')!r} with every milestone passing"]
             if reasons:
                 table.insert(len(table) - 1, {"name": "guest_verdict", "status": "fail", "note": "; ".join(reasons)})
         result["milestones"] = table
-        failed = [m for m in table if not F.passing(m, args.evidence)]
+        failed = [m for m in table if not F.passing(m)]
         first = next((m for m in failed if m["status"] == "fail"), failed[0] if failed else None)
         if first is None:
             exit_code = EXIT_PASS
@@ -1029,9 +1026,6 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--output-root", help="parent directory for the run directory")
     run.add_argument("--image", default=DEFAULT_IMAGE)
     run.add_argument("--allow-unpinned-maps", action="store_true")
-    run.add_argument("--evidence", choices=("observer", "client-api"), default="observer",
-                     help="wire evidence: the external raw-socket observer (default, independent) or the "
-                          "client's packet API (client-reported; no known-traffic control)")
     run.add_argument("--launcher-contract", choices=("auto", "required"), default="auto",
                      help="require the headless launcher contract (EQOXIDE_READY/EXIT, exit codes) even for an "
                           "unpinned candidate; pinned contract clients always require it")
