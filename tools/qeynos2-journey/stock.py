@@ -275,15 +275,14 @@ def command_stock_run(args) -> int:
 
 def two_zoning_path(clients: dict, characters: list[str]) -> bool:
     paths = [clients.get(c, {}).get("path") for c in characters]
-    return paths == [["zone", F.HILLS_ZONE_NAME], ["zone"]]
+    return paths == [["zone", F.HILLS_ZONE_NAME, "zone"], ["zone"]]
 
 
 def two_zoning_complete(clients: dict, characters: list[str]) -> bool:
     if not two_zoning_path(clients, characters):
         return False
-    first = (clients[characters[0]].get("sessions") or [{}])[0]
-    reply = first.get("zone_change_reply") or {}
-    if (reply.get("zone_id"), reply.get("success")) != (F.HILLS_ZONE_ID, 1):
+    replies = [s.get("zone_change_reply") or {} for s in clients[characters[0]].get("sessions", [])[:2]]
+    if [(r.get("zone_id"), r.get("success")) for r in replies] != [(F.HILLS_ZONE_ID, 1), (F.ZONE_ID, 1)]:
         return False
     for character in characters:
         client = clients[character]

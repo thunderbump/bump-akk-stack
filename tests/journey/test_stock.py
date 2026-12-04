@@ -22,7 +22,7 @@ NAMES = {"0x000d": "OP_ZoneEntry", "0x000c": "OP_ExpUpdate", "0x000b": "OP_Clien
          "0x0005": "OP_DeleteSpawn", "0x0006": "OP_Camp", "0x0007": "OP_Logout", "0x0008": "OP_CancelTrade",
          "0x0009": "OP_WorldClientReady", "0x000a": "OP_Damage", "0x000e": "OP_ZoneChange", "0x000f": "OP_SendCharInfo"}
 NAMES.update({"0x0010": "OP_CombatAbility", "0x0011": "OP_Animation", "0x0012": "OP_TargetCommand",
-              "0x0013": "OP_SimpleMessage"})
+              "0x0013": "OP_SimpleMessage", "0x0014": "OP_PlayerProfile"})
 OPS = {v: k for k, v in NAMES.items()}
 
 
@@ -556,7 +556,7 @@ def server_update(entity: int, x: float, y: float, heading=0) -> str:
 
 
 class SharedFight(unittest.TestCase):
-    def facts(self, killer=77, respawn_t=62, extra=()):
+    def facts(self, killer=77, respawn_t=62, extra=(), omit=()):
         rows = two_client_rows()
         # The first kill is rat 1. Both clients then target respawn 79.
         for r in rows:
@@ -573,17 +573,29 @@ class SharedFight(unittest.TestCase):
         add(59.5, "c2s", "OP_EnterWorld", b"Clientcd\0".hex(), 22, "world")
         add(64, "c2s", "OP_ReqClientSpawn", "", 23)
         add(65, "c2s", "OP_ClientReady", "", 23)
+        add(11, "c2s", "OP_ClientReady", "", 13)
         for port, char in ((13, "Clientab"), (23, "Clientcd")):
+            peer_id = 78 if port == 13 else 77
+            sit_body = struct.pack("<HHI", peer_id, 14, 110).hex()
+            peer_camp = 84 if port == 13 else 89
+            add(peer_camp - 0.1, "c2s", "OP_SpawnAppearance", sit_body, 23 if port == 13 else 13)
+            for t in (peer_camp - 0.08, peer_camp - 0.07):
+                add(t, "s2c", "OP_SpawnAppearance", sit_body, port)
+            for t in range(69, 111, 10):
+                add(t, "s2c", "OP_ClientUpdate", server_update(peer_id, 0, 0), port)
+            camp = 89 if port == 13 else 84
             add(respawn_t, "s2c", "OP_NewSpawn", spawn("a_large_rat003", 79), port)
             add(81, "c2s", "OP_AutoAttack", "01", port)
             for src, dst in ((77, 79), (78, 79), (79, 77)):
                 add(82, "s2c", "OP_Damage", struct.pack("<HH", dst, src).hex(), port)
             add(83, "s2c", "OP_Death", struct.pack("<III", 79, killer, 79).hex(), port)
             add(83.1, "c2s", "OP_AutoAttack", "00", port)
-            add(84, "c2s", "OP_Camp", "", port)
-            add(114, "c2s", "OP_Logout", "", port)
-            add(114.4, "s2c", "OP_SendCharInfo", char.encode().hex() + "00", port + 20, "world")
-            add(114.5, "c2s", "OP_WorldClientReady", "", port + 20, "world")
+            add(camp, "c2s", "OP_Camp", "", port)
+            add(camp + 30, "c2s", "OP_Logout", "", port)
+            add(camp + 30.4, "s2c", "OP_SendCharInfo", char.encode().hex() + "00", port + 20, "world")
+            add(camp + 30.5, "c2s", "OP_WorldClientReady", "", port + 20, "world")
+        add(114.03, "s2c", "OP_DeleteSpawn", "4e00000001", 13)
+        rows = [r for r in rows if (r["client"], r["dir"], NAMES.get(r.get("opcode"), r.get("opcode"))) not in omit]
         for row in extra:
             add(*row)
         with tempfile.TemporaryDirectory() as tmp:
@@ -603,6 +615,32 @@ class SharedFight(unittest.TestCase):
         self.assertEqual((a["final_blow"], b["final_blow"]), ("self", "peer"))
         self.assertEqual(a["damage"], {"self->target": 1, "peer->target": 1, "target->self": 1})
         self.assertEqual(b["damage"]["target->peer"], 1)
+
+    def test_camp_and_standing_resends(self):
+        """Clientab sees Clientcd sit twice, leave, and send a position every ten seconds while standing."""
+        ref = self.facts()
+        a = ref["clients"]["Clientab"]
+        self.assertEqual(a["peer_camp"]["sit_relays"], ["0e006e000000"] * 2)
+        self.assertAlmostEqual(a["peer_camp"]["sit_relay_s"], 0.03)
+        self.assertEqual(a["peer_camp"]["deletes"], ["000001"])
+        self.assertAlmostEqual(a["peer_camp"]["delete_after_logout_s"], 0.03)
+        self.assertEqual(a["standing_resend"][0]["resend_gaps_s"], [10] * 3)
+        self.assertEqual(SC.compare_shared(ref, [ref]), [])
+        for op, check in (("OP_ClientUpdate", "standing_resend.max_silence_s"),
+                          ("OP_SpawnAppearance", "peer_camp.sit_relays"), ("OP_DeleteSpawn", "peer_camp.deletes")):
+            run = self.facts(omit=[(13, "s2c", op)])
+            self.assertIn("Clientab." + check, [d["check"] for d in SC.compare_shared(run, [ref])])
+        no_window = self.facts(omit=[(13, "c2s", "OP_ClientReady")])
+        self.assertIn("Clientab.standing_resend.windows", [d["check"] for d in SC.compare_shared(no_window, [ref])])
+        moving = bytearray.fromhex(server_update(78, 2, 0))
+        moving[20] = 1
+        run = self.facts(extra=[(90, "s2c", "OP_ClientUpdate", moving.hex(), 13),
+                                (85, "s2c", "OP_SpawnAppearance", "4e000e006e000000", 13),
+                                (113, "s2c", "OP_DeleteSpawn", "4e00000001", 13)])
+        checks = [d["check"] for d in SC.compare_shared(run, [ref])]
+        for check in ("standing_resend.motion_zero", "standing_resend.position_within_1",
+                      "standing_resend.resend_gaps_s", "peer_camp.sit_relay_s", "peer_camp.delete_after_logout_s"):
+            self.assertIn("Clientab." + check, checks)
 
     def test_compare_across_roles(self):
         ref, run = self.facts(), self.facts(killer=78)
@@ -628,9 +666,9 @@ class SharedFight(unittest.TestCase):
 
     def test_the_other_player_where_it_is(self):
         """Clientcd last said (0, 0); Clientab is sent it there, or at a stale y 3.25 (Rust 7d72cf2)."""
-        to_cd = (70, "s2c", "OP_ClientUpdate", server_update(77, 0, 0), 23)  # Clientab last said (0, 0) too
-        here = self.facts(extra=[(70, "s2c", "OP_ClientUpdate", server_update(78, 0, 0), 13), to_cd])
-        stale = self.facts(extra=[(70, "s2c", "OP_ClientUpdate", server_update(78, 0, 3.25), 13), to_cd])
+        to_cd = (80, "s2c", "OP_ClientUpdate", server_update(77, 0, 0), 23)  # Clientab last said (0, 0) too
+        here = self.facts(extra=[(80, "s2c", "OP_ClientUpdate", server_update(78, 0, 0), 13), to_cd])
+        stale = self.facts(extra=[(80, "s2c", "OP_ClientUpdate", server_update(78, 0, 3.25), 13), to_cd])
         self.assertEqual(here["clients"]["Clientab"]["shared"]["peer_position_offset"], 0.0)
         self.assertEqual(stale["clients"]["Clientab"]["shared"]["peer_position_offset"], 3.25)
         self.assertIn("Clientab.peer_position_current", [d["check"] for d in SC.compare_shared(stale, [here])])
@@ -723,6 +761,21 @@ def two_zoning_rows() -> list[dict]:
             app(start + 60.5, "world", "s2c", "OP_SendCharInfo", (character.encode() + b"\0").hex(), client=back),
             app(start + 60.7, "world", "c2s", "OP_WorldClientReady", client=back),
         ]
+    # Move Clientab's camp to its return session, after Clientcd reaches character select.
+    tail = [r for r in rows if r["client"] == 33 and r["t"] >= 102]
+    rows = [r for r in rows if r not in tail]
+    rows += [dict(r, client=43, stream="zone", t=r["t"] + 30) for r in tail]
+    for r in rows:
+        if r["client"] == 42:
+            r["t"] += 30
+    rows += [dict(r, client=33, t=r["t"] + 123) for r in zoning_rows() if r["t"] in (5, 5.02)]
+    rows += [app(129, "zone", "c2s", "OP_ZoneEntry", zone_entry("Clientab"), client=43),
+             app(130, "zone", "c2s", "OP_ClientUpdate", update(77), client=43)]
+    profile = bytearray(1100)
+    profile[22] = 2
+    struct.pack_into("<I", profile, 948, 48)
+    struct.pack_into("<IIII8s", profile, 1000, 36, 0, 0, 64, b"Clientab")
+    rows.append(app(129.1, "zone", "s2c", "OP_PlayerProfile", profile.hex(), client=43))
     return sorted(rows, key=lambda r: r["t"])
 
 
@@ -736,7 +789,10 @@ class TwoZoning(unittest.TestCase):
     def test_a_native_run_matches_native_and_peers_use_qeynos2_ids(self):
         native = self.facts(two_zoning_rows())
         first, second = (native["clients"][c] for c in TwoClients.CHARACTERS)
-        self.assertEqual((first["path"], second["path"]), (["zone", "qeytoqrg"], ["zone"]))
+        self.assertEqual((first["path"], second["path"]), (["zone", "qeytoqrg", "zone"], ["zone"]))
+        self.assertEqual(first["sessions"][2]["profile"], dict(level=2, cur_hp=48, endurance=36))
+        self.assertEqual(first["round"]["sequence"][-3:], ["c2s OP_Camp 00000000", "c2s OP_Logout ", "s2c logout set"])
+        self.assertTrue(stock.two_zoning_complete(native["clients"], native["characters"]))
         self.assertEqual((first["player"], second["player"]), (77, 78))
         self.assertEqual((first["peer_spawn_ids"], second["peer_spawn_ids"]), ([78], [77]))
         self.assertEqual((first["round"]["zone_session"], second["round"]["zone_session"]), (33, 23))
@@ -745,12 +801,28 @@ class TwoZoning(unittest.TestCase):
         self.assertEqual(SC.compare_two_zoning(native, []),
                          [{"check": "references", "run": "two clients in two zones", "native": "no reference"}])
 
+    def test_return_profile_fields_compare_independently(self):
+        """A varying native HP still exposes a stale level or endurance on return."""
+        rows = two_zoning_rows()
+        native = self.facts(rows)
+        row = next(r for r in rows if r.get("opcode") == OPS["OP_PlayerProfile"])
+        profile = bytearray.fromhex(row["body"])
+        profile[948] -= 1
+        row["body"] = profile.hex()
+        hurt = self.facts(rows)
+        self.assertEqual([d["check"] for d in SC.compare_two_zoning(hurt, [native])], ["Clientab.session3.profile_hp"])
+        profile[22] = 1
+        profile[1000] = 0
+        row["body"] = profile.hex()
+        self.assertEqual([d["check"] for d in SC.compare_two_zoning(self.facts(rows), [native, hurt])],
+                         ["Clientab.session3.profile_level", "Clientab.session3.profile_endurance"])
+
     def test_missing_crossing_wrong_reply_and_missing_kill_are_named(self):
         rows = two_zoning_rows()
         native = self.facts(rows)
-        no_hills = [r for r in rows if r["stream"] != "qeytoqrg"]
+        no_hills = [r for r in rows if r["stream"] != "qeytoqrg" and r["client"] != 43]
         self.assertEqual({d["check"] for d in SC.compare_two_zoning(self.facts(no_hills), [native])},
-                         {"Clientab.path", "Clientab.round", "Clientab.qeytoqrg_server_types_missing"})
+                         {"Clientab.path", "Clientab.round", "Clientab.qeytoqrg_server_types_missing", "Clientab.zone_server_types_missing"})
         wrong_reply = [dict(r, body=r["body"][:-2] + "01") if r["t"] == 70.02 else r for r in rows]
         self.assertEqual({d["check"] for d in SC.compare_two_zoning(self.facts(wrong_reply), [native])},
                          {"Clientab.session1.zone_change_reply"})
@@ -1035,8 +1107,9 @@ class TwoZoningRun(unittest.TestCase):
 
     def facts(self):
         return {"characters": self.CHARACTERS, "clients": {
-            "Clientab": {"path": ["zone", "qeytoqrg"], "peer_seen": True, "sessions": [
-                {"zone_change_reply": {"zone_id": 4, "success": 1}}, {"zone_change_reply": None}],
+            "Clientab": {"path": ["zone", "qeytoqrg", "zone"], "peer_seen": True, "sessions": [
+                {"zone_change_reply": {"zone_id": 4, "success": 1}}, {"zone_change_reply": {"zone_id": 2, "success": 1}},
+                {"zone_change_reply": None}],
                 "round": {"kill_within_cap": True, "camp_to_logout_s": 30}},
             "Clientcd": {"path": ["zone"], "peer_seen": True, "sessions": [{"zone_change_reply": None}],
                 "round": {"kill_within_cap": True, "camp_to_logout_s": 30}},
@@ -1094,6 +1167,8 @@ class TwoZoningRun(unittest.TestCase):
             ("reply missing", "Clientab", {"sessions": []}),
             ("wrong zone", "Clientab", {"sessions": [{"zone_change_reply": {"zone_id": 2, "success": 1}}]}),
             ("failed crossing", "Clientab", {"sessions": [{"zone_change_reply": {"zone_id": 4, "success": 0}}]}),
+            ("failed return", "Clientab", {"sessions": [{"zone_change_reply": {"zone_id": 4, "success": 1}},
+                                                        {"zone_change_reply": {"zone_id": 2, "success": 0}}]}),
             ("no round", "Clientab", {"round": None}),
             ("missed fight cap", "Clientcd", {"round": {"kill_within_cap": False, "camp_to_logout_s": 30}}),
             ("no camp-to-logout time", "Clientcd", {"round": {"kill_within_cap": True, "camp_to_logout_s": None}}),
@@ -1154,8 +1229,8 @@ class TwoZoningRun(unittest.TestCase):
                     for c in self.CHARACTERS:
                         self.assertTrue((out / f"transcript-{c}.jsonl").is_file())
                     report = (out / "report.md").read_text()
-                    self.assertIn('path: `["zone", "qeytoqrg"]`', report)
-                    self.assertIn("#### Session 2", report)
+                    self.assertIn('path: `["zone", "qeytoqrg", "zone"]`', report)
+                    self.assertIn("#### Session 3", report)
                     self.assertEqual(report.count("#### Round"), 2)
 
 
