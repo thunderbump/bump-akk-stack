@@ -12,6 +12,8 @@ TEXTURES = ("helmtexture", "texture", "armtexture", "bracertexture", "handtextur
 # bf50825 common/light_source.cpp:59 and common/eq_packet_structs.h:262
 LIGHT_LEVEL = (0, 1, 2, 3, 6, 7, 8, 9, 10, 3, 7, 9, 4, 5, 4, 5)
 WEAPON_BITS = (64, 128)
+# RoF2 equipment slots 0-22 (common/emu_constants.h) that no texture slot shows.
+HIDDEN_SLOTS = sum(1 << i for i in range(23) if i not in SLOTS)
 # bf50825 common/ruletypes.h:678 and zone/corpse.cpp:172: 0 ms + 1000 ms, plus slack (six native empty deletes at 1.02-1.03 s).
 EMPTY_CORPSE_S = 1.1
 CORPSE = re.compile(r"(.+)`s_corpse(\d+)$")
@@ -114,8 +116,8 @@ def item_slots(npc, base, item):
     for i, inv in enumerate(SLOTS):
         if not item["slots"] & (1 << inv):
             continue
-        if i == 8 and item["itemtype"] not in (0, 2, 3, 8, 16, 45) and item["damage"]:
-            continue
+        # Any item placed in the secondary slot shows (equipment[] holds it, npc.cpp:1610); the 1H/shield/light
+        # condition at loot.cpp:478-486 only gates its wear change and PlayerState bit.
         model = str(item["idfile"])[2:]
         wear = (int(model) if model.isdecimal() else 0) if i >= 7 else item["material"]
         mat = base[i].material if i < 7 and npc["texture"] != 255 else wear
@@ -161,7 +163,8 @@ class Roll:
                 if LIGHT_LEVEL[light] > LIGHT_LEVEL[npc["light"]]:
                     self.lights.add(light)
             full = npc["race"] <= 12 or npc["race"] in (128, 130, 330, 522)
-            visible = bool(choices) and all(
+            # An item that can also fit an undisplayed slot (ear, neck, ...) may land there (loot.cpp:390-436).
+            visible = bool(choices) and not r["slots"] & HIDDEN_SLOTS and all(
                 (i >= 7 and (v.damage or v.material != self.base[i].material))
                 or (full and (v.color != self.base[i].color or v.elite or v.material != self.base[i].material))
                 or LIGHT_LEVEL[v.light] > LIGHT_LEVEL[npc["light"]] for i, v in choices)
@@ -245,6 +248,8 @@ def loot_consistent(spawn, slots):
         if slot.index >= 7:
             bit = WEAPON_BITS[slot.index - 7]
             states = {x.damage > 0 for x in slot.matches}
+            if slot.index == 8:
+                states.add(False)  # the secondary bit also needs the dual-wield roll (loot.cpp:476-490)
             if bool(values["state"] & bit) not in states:
                 errors.append(violation(spawn, f"state bit {bit}", bool(values["state"] & bit), sorted(states)))
         minimum = min((LIGHT_LEVEL[x.light] for x in slot.matches), default=0)

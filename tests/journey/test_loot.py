@@ -163,3 +163,15 @@ class Loot(unittest.TestCase):
             changed[offset] = 1
             sc.spawn_checks(facts(changed), [base], lambda k, *_: diffs.append(k))
         self.assertEqual(diffs, ["spawn_bodies", "spawn_bodies"])
+
+    def test_hidden_slot_is_not_guaranteed_and_secondary_needs_no_bit(self):
+        db = roster()
+        db["drops"][0]["slots"] = 1 << 13 | 1 << 1  # primary or ear: native may put it in the ear
+        self.assertEqual(check([packet("OP_ZoneEntry", spawn())], db), set())
+        db = roster()
+        db["drops"][0] |= dict(slots=1 << 14, itemtype=1, light=0)  # a damaging two-hander's model in secondary
+        body = bytearray(spawn())
+        s = loot.spawn_loot_fields(bytes(body))
+        struct.pack_into("<I", body, s["offsets"]["material8"], 123)  # shown without the dual-wield bit
+        self.assertEqual(check([packet("OP_ZoneEntry", bytes(body))], db), set())
+
