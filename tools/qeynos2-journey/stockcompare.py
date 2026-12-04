@@ -546,7 +546,7 @@ def combat_mode_checks(mine, theirs, check, prefix):
         check(name + "health_after_hits", all(k["health_reply"] == (k["outcome"] == "hit") for k in kicks
                                               if k["outcome"] in ("hit", "miss")), True)
         check_agreed(check, name + "reply_tails", sorted({k["reply_tail"] for k in kicks if k["reply_tail"]}),
-                     [sorted({k["reply_tail"] for k in r}) for r in refs])
+                     [sorted({k["reply_tail"] for k in r if k["reply_tail"]}) for r in refs])
     if all("target_change" in ref for ref in theirs):
         name = prefix + "target_change."
         change = mine.get("target_change", {})

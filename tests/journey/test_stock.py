@@ -112,6 +112,7 @@ class Compare(unittest.TestCase):
         killed = self.facts(sorted([r for r in rows if r is not death] + killing, key=lambda r: r["t"]))
         last = killed["rounds"][0]["kicks"][-1]
         self.assertEqual((last["outcome"], last["damage"]), ("kill", 4))
+        self.assertIsInstance(SC.compare(native, [killed]), list)  # a killing Kick in a reference: compared, no crash
 
     def test_target_change_requires_swings_after_switch_and_retarget(self):
         rows = session_rows(native=True)
