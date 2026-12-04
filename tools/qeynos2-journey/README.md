@@ -549,7 +549,7 @@ Qeynos2's own content filter is unchanged, so the other runs see the same zone.
   - exact, where every reference agrees: the path; per session, the client's `OP_ZoneChange` zone, the server's
     whole reply (destination zone, success 1, no position), the target's name and native's health reply, the camp;
     the start pose (session 1's first position) and each arrival's y and z (-220, 4 in the Hills; 1395, 4 back
-    in Qeynos2); the logout set; the login and world disconnects answered;
+    in Qeynos2), each z within one 1/8 step (central-iezo); the logout set; the login and world disconnects answered;
   - bounded: the zone-change reply within 1 s (native 7-33 ms); each arrival's x within 1 unit of the x the client
     crossed at (native: the crossing x on the 1/8 grid, -628.125 after backing up from -628.2); camp to logout
     29.5-30.5 s; character select within 2 s of `OP_Logout`;
@@ -650,7 +650,9 @@ The hold is `run --variant hold --sealed --second-account --zoning`: both accoun
   Rules from native runs 3, 4 and 6 (`20261203T235456Z-3c2ccc`, `20261204T000145Z-4ae591`,
   `20261204T002427Z-b25d0e`), which agreed on all of these. Each compared with the other two lists no differences:
   - both clients: the whole sequence from the target to the logout set, the death set and its `OP_ExpUpdate`, the
-    start pose (-625, 1300, 3.125) and (-925, 1194, 3.125), login and world disconnects answered;
+    start pose (-625, 1300, 3.125) and (-925, 1194, 3.125), login and world disconnects answered. The start's z
+    is the client's own first update and may be one 1/8 step lower: acceptance run 3 (`20261204T004314Z`) sent 3.0
+    for Clientcd, as did 5 of 63 native sessions at the seed (`FIRST_Z_STEP`, also for `--zoning`);
   - Clientab: the crossing reply in 21-33 ms, the Hills arrival at (-625, -220, 4); its kill brings level 2, so its
     death set adds `OP_SkillUpdate`, `OP_LevelUpdate`, `OP_SpawnAppearance` and the tribute packets;
   - the stagger: Clientab asked to cross 3.9-4.3 s after Clientcd's attack on and 8.1-13.8 s before its kill;

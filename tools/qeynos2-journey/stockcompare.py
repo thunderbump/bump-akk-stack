@@ -42,6 +42,9 @@ DEATH_SET_S = 0.1  # the death set's closing OP_DeleteSpawn (id 0) may follow OP
 RELOG_XY = 1.0  # the log-back-in round starts within a unit of where the camp left the client
 ZONE_CHANGE_REPLY_S = 1.0  # native answered OP_ZoneChange in 7-33 ms (central-5xob native runs 1-3)
 ZONE_X_KEPT = 1.0  # a zone point that keeps x: native's arrival x is the crossing x on the 1/8 grid
+# The client's first OP_ClientUpdate at its start pose: native z 3.125 at the seed in 58 sessions and one 1/8 step
+# lower (3.0) in 5, Clientcd's in central-iezo acceptance run 3 among them. The client's own sample, not the server's.
+FIRST_Z_STEP = 0.125
 STOCK_STREAMS = ("login", "world", "zone")
 ZONE_STREAMS = ("zone", HILLS_ZONE_NAME)
 ZONING_STREAMS = ("login", "world", *ZONE_STREAMS)
@@ -385,7 +388,11 @@ def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None,
         reply = mine.get("zone_change_reply_s")
         check(f"{prefix}.zone_change_reply_within_1s", reply is not None and reply <= ZONE_CHANGE_REPLY_S, True)
     first = mine.get("first_position") or []
-    check_agreed(check, f"{prefix}.first_position_yz", first[1:], [(s.get("first_position") or [])[1:] for s in theirs])
+    # y exactly where every reference agrees; z within one 1/8 step of it (FIRST_Z_STEP).
+    ok, expected = agreed([(s.get("first_position") or [])[1:] for s in theirs])
+    if ok and not (len(first) == 3 and len(expected) == 2 and first[1] == expected[0]
+                   and abs(first[2] - expected[1]) <= FIRST_Z_STEP):
+        check(f"{prefix}.first_position_yz", first[1:], expected)
     if previous is None:
         check_agreed(check, f"{prefix}.first_position_x", first[:1], [(s.get("first_position") or [])[:1] for s in theirs])
     else:

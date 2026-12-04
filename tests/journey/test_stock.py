@@ -395,6 +395,22 @@ class TwoClients(unittest.TestCase):
         self.assertNotIn(51, {r["client"] for r in parts["Clientab"]})
 
 
+class StartPose(unittest.TestCase):
+    def test_the_start_z_may_be_one_eighth_lower_and_y_is_exact(self):
+        """Native's first client update at the seed: z 3.125 in 58 sessions, 3.0 in 5."""
+        native = [{"first_position": [-925.0, 1194.0, 3.125]}]
+
+        def checks(position):
+            out = []
+            SC.zoning_session_checks({"first_position": position}, native, None,
+                                     lambda name, value, expected: out.append(name) if value != expected else None, "s")
+            return out
+
+        self.assertEqual(checks([-925.0, 1194.0, 3.0]), [])
+        self.assertEqual(checks([-925.0, 1194.0, 2.875]), ["s.first_position_yz"])
+        self.assertEqual(checks([-925.0, 1194.125, 3.125]), ["s.first_position_yz"])
+
+
 def two_zoning_rows() -> list[dict]:
     """Both players meet in Qeynos2, then Clientab plays the routine in the Hills."""
     rows = [r for r in two_client_rows() if r["t"] < 80]
