@@ -895,6 +895,24 @@ def shared_facts(transcript, names, characters, fight_cap, roster):
                 mid_entry=mid_entry(zones[first], zones[second], worlds[second], [clients[first], clients[second]], nm))
 
 
+# The death set's experience packets: native sends them to the top damager only (OP_SimpleMessage is its
+# "You gain experience" line).
+EXP_PACKETS = ("OP_SimpleMessage", "OP_ExpUpdate")
+
+
+def death_set_without_exp(shared):
+    return [op for op in shared["death_set"] if op not in EXP_PACKETS]
+
+
+def exp_packets(shared):
+    return [op for op in shared["death_set"] if op in EXP_PACKETS]
+
+
+def peer_damage_sent(shared):
+    """Whether this client was sent an OP_Damage involving the other player (native: never)."""
+    return any("peer" in key for key in shared["damage"])
+
+
 def compare_shared(run, references):
     differences = []
 
@@ -910,11 +928,15 @@ def compare_shared(run, references):
         return [row[:2] for row in f["mid_entry"]["delivered"]]
 
     check_agreed(check, "mid_entry.delivered", deliveries(run), [deliveries(r) for r in references])
+    every = [v["shared"] for r in references for v in r["clients"].values()]
+    # Native gives the experience to the top damager, whoever landed the final blow (bf50825 zone/attack.cpp
+    # NPC::Death, GetDamageTopOnHateList): exactly one client gets it.
+    gets_exp = lambda s: s["exp_update"] is not None
+    check_agreed(check, "experience_recipients", sum(gets_exp(v["shared"]) for v in run["clients"].values()),
+                 [sum(gets_exp(v["shared"]) for v in r["clients"].values()) for r in references])
     for c in run["characters"]:
         mine = run["clients"][c]
         shared = mine["shared"]
-        role = shared["final_blow"]
-        pool = [v["shared"] for r in references for v in r["clients"].values() if v["shared"]["final_blow"] == role]
 
         def client_check(name, value, expected):
             check(f"{c}.{name}", value, expected)
@@ -927,23 +949,39 @@ def compare_shared(run, references):
             for key in ("login_disconnects_answered", "world_disconnects_answered"):
                 check_agreed(client_check, key, mine[key], [v[key] for v in theirs])
         client_check("peer_seen", mine["peer_seen"], True)
-        if not pool:
-            client_check("pool", role, "no reference with this role")
-            continue
-        for key in ("target", "target_answered", "attack_on", "death", "death_fields", "death_set", "after_death",
-                    "sequence", "logout_set"):
-            check_agreed(client_check, key, shared.get(key), [v.get(key) for v in pool])
-        check_agreed(client_check, "exp_update", shared["exp_update"] is not None, [v["exp_update"] is not None for v in pool])
         client_check("kill_within_cap", run["kill_within_cap"], True)
         camp, back = shared.get("camp_to_logout_s"), shared.get("return_s")
         client_check("camp_to_logout_29.5_30.5s", camp is not None and CAMP_TO_LOGOUT[0] <= camp <= CAMP_TO_LOGOUT[1], True)
         client_check("character_select_within_2s", back is not None and back <= RETURN_S, True)
-        if all(v["attack_off_s"] is not None for v in pool):
+        # Every client, whatever its role: both swung, so both are on the NPC's hate list and get the same death set
+        # apart from the experience packets (native runs 2-4).
+        for key, value in (("target", None), ("target_answered", None), ("attack_on", None), ("death", None),
+                           ("death_set_without_exp", death_set_without_exp), ("after_death", None),
+                           ("logout_set", None), ("peer_damage_sent", peer_damage_sent)):
+            get = value or (lambda v, key=key: v.get(key))
+            check_agreed(client_check, key, get(shared), [get(v) for v in every])
+        if all(v["attack_off_s"] is not None for v in every):
             off = shared["attack_off_s"]
             client_check("attack_off_within_1s", off is not None and off <= ATTACK_OFF_S, True)
-        if all(v["damage"].get("peer->target", 0) > 0 for v in pool):
-            client_check("peer_attacks_seen", shared["damage"].get("peer->target", 0) > 0, True)
-        # Native sends the other player's swings as OP_Animation only, no OP_Damage (native run 1, 20261204T083151Z).
-        if all(v["animation"].get("peer", 0) > 0 for v in pool):
+        # Native sends the other player's swings as OP_Animation only, no OP_Damage (native runs 1-4).
+        if all(v["animation"].get("peer", 0) > 0 for v in every):
             client_check("peer_swings_seen", shared["animation"].get("peer", 0) > 0, True)
+        # The final blow: the death's fields and the sequence name the killer as self or peer.
+        role = shared["final_blow"]
+        blow = [v for v in every if v["final_blow"] == role]
+        if not blow:
+            client_check("final_blow_pool", role, "no reference with this role")
+        for key in ("death_fields", "sequence") if blow else ():
+            check_agreed(client_check, key, shared.get(key), [v.get(key) for v in blow])
+        # The experience: its packets in the death set against references with the same role. The ExpUpdate body
+        # carries the character's total, so Clientab's includes its solo kill (native: 0x75 after two kills, 0x3a
+        # after one): it is compared with the same character's references that got the experience, when there are any.
+        exp = [v for v in every if gets_exp(v) == gets_exp(shared)]
+        if not exp:
+            client_check("experience_pool", gets_exp(shared), "no reference with this role")
+        else:
+            check_agreed(client_check, "exp_packets", exp_packets(shared), [exp_packets(v) for v in exp])
+        same = [v["shared"]["exp_update"] for v in theirs if gets_exp(v["shared"]) == gets_exp(shared)]
+        if same:
+            check_agreed(client_check, "exp_update", shared["exp_update"], same)
     return differences
