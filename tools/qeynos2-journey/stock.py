@@ -302,6 +302,8 @@ def read_roster(directory: Path) -> dict:
         raise H.UsageError(f"cannot read spawn roster {path}: {error}") from error
     if not isinstance(roster, dict) or not all(isinstance(roster.get(z), list) for z in (F.ZONE_NAME, F.HILLS_ZONE_NAME)):
         raise H.UsageError(f"expected both zone lists in {path}")
+    if any("level" not in entry for rows in roster.values() for row in rows for entry in row["entries"]):
+        raise H.UsageError(f"missing NPC level in {path}")
     return roster
 
 

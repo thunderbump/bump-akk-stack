@@ -24,8 +24,8 @@ NAMES = {"0x000d": "OP_ZoneEntry", "0x000c": "OP_ExpUpdate", "0x000b": "OP_Clien
 OPS = {v: k for k, v in NAMES.items()}
 
 
-ROSTER = {"qeynos2": [dict(id=10865, x=0, y=0, entries=[dict(name="a_large_rat", chance=100)])],
-          "qeytoqrg": [dict(id=4451, x=0, y=0, entries=[dict(name="a_large_rat", chance=100)])]}
+ROSTER = {"qeynos2": [dict(id=10865, x=0, y=0, entries=[dict(name="a_large_rat", chance=100, level=1)])],
+          "qeytoqrg": [dict(id=4451, x=0, y=0, entries=[dict(name="a_large_rat", chance=100, level=1)])]}
 
 
 def app(t, stream, direction, name, body="", client=1):
@@ -149,7 +149,8 @@ class Relog(unittest.TestCase):
         for r in session_rows(native=True):
             if r["stream"] == "zone":
                 second.append(dict(r, t=r["t"] + 100, client=9))
-        second.append(app(100.5, "zone", "c2s", "OP_ClientUpdate", update(0x4D, x2), client=9))
+        second.append(app(100.4, "zone", "s2c", "OP_ZoneEntry", spawn("a_large_rat002", 0x4E), client=9))
+        second.append(app(100.5, "zone", "c2s", "OP_ClientUpdate", update(0x4F, x2), client=9))
         second.append(app(160.7, "world", "c2s", "OP_WorldClientReady", client=8))  # character select again
         for r in first + second:
             if r.get("opcode") == OPS["OP_Death"]:
@@ -163,6 +164,7 @@ class Relog(unittest.TestCase):
 
     def test_two_rounds_match_and_the_relog_position_is_checked(self):
         native = self.two_rounds()
+        self.assertEqual([set(r["entry_spawns"]) for r in native["rounds"]], [{2}, {2}])
         self.assertEqual((len(native["rounds"]), native["relog_xy_offsets"]), (2, [0.0]))
         self.assertEqual(SC.compare(native, [native], rounds=2), [])
         moved = self.two_rounds(x2=5.0)
@@ -201,6 +203,7 @@ def spawn(name: str, entity: int) -> str:
     body = bytearray(name.encode() + bytes(266))
     n = len(name)
     struct.pack_into("<I", body, n + 1, entity)
+    body[n + 5] = 1
     body[n + 10] = 1
     body[n + 24] = 1  # one body type
     struct.pack_into("<I", body, n + 65, 36)  # NPC race with weapon-only equipment
@@ -209,7 +212,7 @@ def spawn(name: str, entity: int) -> str:
 
 class SpawnList(unittest.TestCase):
     def test_shared_xy_and_respawn_identity_with_a_last_name(self):
-        roster = {"qeynos2": [dict(id=i, x=-42, y=19, entries=[dict(name=name, chance=100)])
+        roster = {"qeynos2": [dict(id=i, x=-42, y=19, entries=[dict(name=name, chance=100, level=1)])
                               for i, name in [(10722, "guard"), (10796, "rat")]]}
         def entry(entity, suffix):
             name = "guard" + suffix
@@ -220,20 +223,22 @@ class SpawnList(unittest.TestCase):
             struct.pack_into("<5I", body, offset, 152 << 12, 0, (-336) & 0x7ffff, 0, 0)
             return app(0, "zone", "s2c", "OP_ZoneEntry", body.hex())
         rows = [entry(12, "023"), app(1, "zone", "s2c", "OP_Death"), entry(90, "001")]
-        labels, initial = SC.session_spawns(rows, lambda r: NAMES[r["opcode"]], roster, "zone")
+        labels, initial = SC.session_spawns(rows, lambda r: NAMES[r["opcode"]], roster, "zone", 77)
         self.assertEqual(labels, dict.fromkeys((12, 90), "guard (spawn2 10722, 10796)"))
         self.assertEqual(set(initial), {12})
-        self.assertEqual(initial[12]["allowed"], ["guard", "rat"])
+        self.assertEqual(initial[12]["allowed"], [("guard", 1), ("rat", 1)])
 
     def test_rolls_suffix_and_reference_byte_agreement(self):
-        roster = {"qeynos2": [dict(id=7, x=0, y=0, entries=[dict(name="rat", chance=70),
-                                                             dict(name="bat", chance=30)])]}
-        def facts(name, last, entity=1, x=0):
+        roster = {"qeynos2": [dict(id=7, x=0, y=0, entries=[dict(name="rat", chance=70, level=1),
+                                                             dict(name="rat", chance=10, level=9),
+                                                             dict(name="bat", chance=20, level=1)])]}
+        def facts(name, last, entity=1, x=0, level=1):
             body = bytearray.fromhex(spawn(name, entity))
             struct.pack_into("<I", body, len(name) + 191, x * 8)
+            body[len(name) + 5] = level
             body[-1] = last
             r = app(0, "zone", "s2c", "OP_ZoneEntry", body.hex())
-            return {"entry_spawns": SC.session_spawns([r], lambda r: NAMES[r["opcode"]], roster, "zone")[1]}
+            return {"entry_spawns": SC.session_spawns([r], lambda r: NAMES[r["opcode"]], roster, "zone", 77)[1]}
         def differences(mine, *refs):
             checks = []
             SC.spawn_checks(mine, refs, lambda name, *_: checks.append(name))
@@ -243,10 +248,8 @@ class SpawnList(unittest.TestCase):
         self.assertEqual(differences(facts("rat016", 2), rat), ["spawn_bodies"])
         self.assertEqual(differences(facts("rat016", 2), rat, facts("rat009", 3)), [])
         self.assertEqual(differences(facts("bat009", 9), rat), [])
-        other_level = bytearray.fromhex(facts("rat016", 2)["entry_spawns"][1]["body"])
-        other_level[len("rat000") + 5] = 9  # the level byte: another NPC type of the same name
-        self.assertEqual(differences({"entry_spawns": {1: dict(facts("rat016", 2)["entry_spawns"][1],
-                                                            body=other_level.hex())}}, rat), [])
+        self.assertEqual(differences(facts("rat016", 2, level=9), rat), [])
+        self.assertEqual(differences(facts("rat016", 2, level=99), rat), ["spawn_names"])
         self.assertEqual(differences(facts("dog001", 0), rat), ["spawn_names"])
         unmapped = facts("rat010", 1, x=5)
         self.assertEqual(differences(unmapped, unmapped), ["spawn_names"])
@@ -827,6 +830,11 @@ class TwoZoningRun(unittest.TestCase):
         first = self.transcript(self.root / "references-two-zoning/a/transcript.jsonl")
         second = self.transcript(self.root / "references-two-zoning/b/transcript.jsonl")
         path = second.with_name("spawn-roster.json")
+        legacy = json.loads(path.read_text())
+        del legacy["qeytoqrg"][0]["entries"][0]["level"]
+        path.write_text(json.dumps(legacy))
+        with self.assertRaisesRegex(host.UsageError, "missing NPC level.*b/spawn-roster.json"):
+            stock.stock_run(self.args)
         path.unlink()
         with self.assertRaisesRegex(host.UsageError, "b/spawn-roster.json"):
             stock.stock_run(self.args)

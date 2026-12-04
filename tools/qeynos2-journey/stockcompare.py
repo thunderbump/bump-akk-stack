@@ -72,9 +72,11 @@ def facts(transcript: Path, names: dict[str, str], fight_cap: float, roster: dic
     # One round per zone session that camped, in time order: the play, then the log-back-in round (central-expg).
     world = [r for r in app if r["stream"] == "world"]
     out["rounds"] = []
-    for (stream, port), zone in zone_sessions(rows, ("zone",)):
+    sessions = zone_sessions(rows, ("zone",))
+    first_players = first_player_ids(sessions, nm)
+    for (stream, port), zone in sessions:
         if any(r["dir"] == "c2s" and nm(r) == "OP_Camp" for r in zone):
-            labels, initial = session_spawns(zone, nm, roster, stream)
+            labels, initial = session_spawns(zone, nm, roster, stream, first_players.get(stream))
             routine = round_facts(zone, world, port, nm, fight_cap, labels)
             out["rounds"].append(dict(routine, entry_spawns=initial))
     # Log back in where the camp left off: the client's first position in a round against its last in the one before.
@@ -206,7 +208,17 @@ def sequence(zone: list[dict], nm, target, out: dict, logout_t) -> list[str]:
     return [name for _, name in sorted(events, key=lambda e: e[0])]
 
 
-def session_spawns(zone, nm, roster, stream):
+def first_player_ids(sessions, nm):
+    """The lowest observed own player ID in each zone's allocation sequence."""
+    first = {}
+    for (stream, _), zone in sessions:
+        player = player_spawn_id(zone, nm)
+        if player is not None:
+            first[stream] = min(first.get(stream, player), player)
+    return first
+
+
+def session_spawns(zone, nm, roster, stream, first_player):
     """Label every spawn (including respawns), and index initial NPC bodies by entity ID."""
     labels, initial = {}, {}
     entering = True
@@ -237,8 +249,8 @@ def session_spawns(zone, nm, roster, stream):
             matches = []  # truncated position cannot identify a roster row
         ids = ", ".join(str(s["id"]) for s in matches)
         labels[entity] = f"{base} (spawn2 {ids})" if matches else f"{base} (unmapped)"
-        if entering and op == "OP_ZoneEntry":
-            allowed = sorted({e["name"] for s in matches for e in s["entries"]})
+        if entering and op == "OP_ZoneEntry" and first_player is not None and entity < first_player:
+            allowed = sorted({(e["name"], e["level"]) for s in matches for e in s["entries"]})
             initial.setdefault(entity, dict(base=base, allowed=allowed,
                                             body=(body[:end - 3] + b"000" + body[end:]).hex()))
     return labels, initial
@@ -254,14 +266,15 @@ def spawn_checks(mine, theirs, check, prefix=""):
     names, bodies = [], []
     for i, spawn in sorted(entries.items()):
         base = spawn["base"]
-        if base not in spawn["allowed"]:
-            names.append(dict(id=i, name=base, allowed=spawn["allowed"]))
         # The same NPC: the name and the level byte after the u32 ID (a group's same-name entries differ only in
         # level, e.g. Hills group 4180's a_gnoll at 3 or 5).
-        level = lambda body: body[len(base) + 3 + 5:len(base) + 3 + 6]
+        level_offset = len(base) + 3 + 5
         actual = bytes.fromhex(spawn["body"])
+        level = actual[level_offset] if len(actual) > level_offset else None
+        if (base, level) not in spawn["allowed"]:
+            names.append(dict(id=i, name=base, level=level, allowed=spawn["allowed"]))
         peers = [b for b in (bytes.fromhex(r[i]["body"]) for r in refs if i in r and r[i]["base"] == base)
-                 if level(b) == level(actual)]
+                 if len(b) > level_offset and b[level_offset] == level]
         if peers:
             for offset, (byte, *expected) in enumerate(zip_longest(actual, *peers)):
                 if len(set(expected)) == 1 and byte != expected[0]:
@@ -434,8 +447,11 @@ def zoning_facts(transcript: Path, names: dict[str, str], roster: dict) -> dict:
     app = [r for r in rows if r.get("layer") == "app"]
     out = stream_facts(rows, app, nm, ZONING_STREAMS)
     sessions = zone_sessions(rows, ZONE_STREAMS)
-    out["sessions"] = [zoning_session(zone, stream, port, nm, *session_spawns(zone, nm, roster, stream))
-                       for (stream, port), zone in sessions]
+    first_players = first_player_ids(sessions, nm)
+    out["sessions"] = []
+    for (stream, port), zone in sessions:
+        labels, initial = session_spawns(zone, nm, roster, stream, first_players.get(stream))
+        out["sessions"].append(zoning_session(zone, stream, port, nm, labels, initial))
     out["path"] = [s["stream"] for s in out["sessions"]]
     if sessions:
         out["sessions"][-1].update(camp_facts(app, sessions[-1][1], nm))
@@ -596,7 +612,8 @@ def client_facts(rows: list[dict], names: dict[str, str], roster: dict) -> dict:
                             for s in ("login", "world", "zone")},
            "zone_sessions": len({r["client"] for r in zone})}
     out["player"] = player_spawn_id(zone, nm)
-    spawns, out["entry_spawns"] = session_spawns(zone, nm, roster, "zone")
+    first_players = first_player_ids(zone_sessions(rows, ("zone",)), nm)
+    spawns, out["entry_spawns"] = session_spawns(zone, nm, roster, "zone", first_players.get("zone"))
     out["spawns"] = {str(k): v for k, v in sorted(spawns.items())}
     out.update(target_facts(zone, nm, spawns))
     return out
@@ -672,11 +689,12 @@ def two_zoning_facts(transcript: Path, names: dict[str, str], characters: list[s
     for character, own_rows in split(rows, names, characters).items():
         app = [r for r in own_rows if r.get("layer") == "app"]
         sessions = zone_sessions(own_rows, ZONE_STREAMS)
+        first_players = first_player_ids(sessions, nm)
         mine = stream_facts(own_rows, app, nm, ZONING_STREAMS)
         mine.update(sessions=[], spawns={}, player=None, round=None)
         world = [r for r in app if r["stream"] == "world"]
         for (stream, port), zone in sessions:
-            labels, initial = session_spawns(zone, nm, roster, stream)
+            labels, initial = session_spawns(zone, nm, roster, stream, first_players.get(stream))
             session = zoning_session(zone, stream, port, nm, labels, initial)
             if stream == "zone" and not mine["sessions"]:
                 mine["player"] = player_spawn_id(zone, nm)

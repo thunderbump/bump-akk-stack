@@ -122,7 +122,7 @@ def content_sql(variant: str, zoning: bool = False, second_account: bool = False
 
 
 ROSTER_SQL = f"""
-SELECT s.zone,s.id,s.x,s.y,s.z,s.heading,n.name,e.chance
+SELECT s.zone,s.id,s.x,s.y,s.z,s.heading,n.name,e.chance,n.level
 FROM spawn2 s JOIN spawnentry e ON e.spawngroupID=s.spawngroupID
 JOIN npc_types n ON n.id=e.npcID
 WHERE s.zone IN ('{F.ZONE_NAME}','{F.HILLS_ZONE_NAME}') AND s.version=0 AND e.chance>0
@@ -134,12 +134,12 @@ def spawn_roster(result: str) -> dict:
     """Group the ordered MariaDB batch output by zone and spawn2 row."""
     roster = {F.ZONE_NAME: [], F.HILLS_ZONE_NAME: []}
     for line in result.splitlines():
-        zone, ident, x, y, z, heading, name, chance = line.split("\t")
+        zone, ident, x, y, z, heading, name, chance, level = line.split("\t")
         rows = roster[zone]
         if not rows or rows[-1]["id"] != int(ident):
             rows.append(dict(id=int(ident), x=float(x), y=float(y), z=float(z),
                              heading=float(heading), entries=[]))
-        rows[-1]["entries"].append(dict(name=name, chance=int(chance)))
+        rows[-1]["entries"].append(dict(name=name, chance=int(chance), level=int(level)))
     return roster
 
 
