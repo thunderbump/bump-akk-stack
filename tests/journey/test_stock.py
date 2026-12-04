@@ -454,6 +454,136 @@ class TwoClients(unittest.TestCase):
         self.assertNotIn(51, {r["client"] for r in parts["Clientab"]})
 
 
+def server_update(entity: int, x: float, y: float) -> str:
+    """A 24-byte server OP_ClientUpdate (RoF2 PlayerPositionUpdateServer_Struct) for ``entity`` at (x, y)."""
+    body = bytearray(24)
+    struct.pack_into("<HHII", body, 0, entity, 0, (round(y * 8) & 0x7ffff) << 12, 0)
+    struct.pack_into("<I", body, 12, round(x * 8) & 0x7ffff)
+    return body.hex()
+
+
+class SharedFight(unittest.TestCase):
+    def facts(self, killer=77, respawn_t=62, extra=()):
+        rows = two_client_rows()
+        # The first kill is rat 1. Both clients then target respawn 79.
+        for r in rows:
+            if r.get("opcode") == OPS["OP_TargetMouse"]:
+                r["body"] = "4f000000"
+            if r.get("opcode") == OPS["OP_MobHealth"]:
+                r["body"] = "4f0064"
+
+        def add(t, direction, op, body, port, stream="zone"):
+            row = app(t, stream, direction, "OP_ZoneEntry", body, client=port)
+            rows.append(dict(row, opcode=OPS.get(op, op)))
+
+        add(52, "s2c", "OP_Death", "01000000", 13)
+        add(59.5, "c2s", "OP_EnterWorld", b"Clientcd\0".hex(), 22, "world")
+        add(64, "c2s", "OP_ReqClientSpawn", "", 23)
+        add(65, "c2s", "OP_ClientReady", "", 23)
+        for port, char in ((13, "Clientab"), (23, "Clientcd")):
+            add(respawn_t, "s2c", "OP_NewSpawn", spawn("a_large_rat003", 79), port)
+            add(81, "c2s", "OP_AutoAttack", "01", port)
+            for src, dst in ((77, 79), (78, 79), (79, 77)):
+                add(82, "s2c", "OP_Damage", struct.pack("<HH", dst, src).hex(), port)
+            add(83, "s2c", "OP_Death", struct.pack("<III", 79, killer, 79).hex(), port)
+            add(83.1, "c2s", "OP_AutoAttack", "00", port)
+            add(84, "c2s", "OP_Camp", "", port)
+            add(114, "c2s", "OP_Logout", "", port)
+            add(114.4, "s2c", "OP_SendCharInfo", char.encode().hex() + "00", port + 20, "world")
+            add(114.5, "c2s", "OP_WorldClientReady", "", port + 20, "world")
+        for row in extra:
+            add(*row)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transcript.jsonl"
+            path.write_text("".join(json.dumps(r) + "\n" for r in sorted(rows, key=lambda r: r["t"])))
+            return SC.shared_facts(path, NAMES, TwoClients.CHARACTERS, 90, ROSTER)
+
+    def test_shared_damage_and_mid_entry(self):
+        f = self.facts()
+        self.assertTrue(f["shared_kill"])
+        self.assertTrue(f["mid_entry"]["reached"])
+        self.assertEqual(f["mid_entry"]["phase"], "before_req_client_spawn")
+        # The entry only: the shared death, 18 s after ClientReady, is past the window.
+        self.assertEqual(f["mid_entry"]["delivered"], [["OP_NewSpawn", "before_ready", -3]])
+        self.assertFalse(self.facts(respawn_t=65)["mid_entry"]["reached"])
+        a, b = (f["clients"][c]["shared"] for c in f["characters"])
+        self.assertEqual((a["final_blow"], b["final_blow"]), ("self", "peer"))
+        self.assertEqual(a["damage"], {"self->target": 1, "peer->target": 1, "target->self": 1})
+        self.assertEqual(b["damage"]["target->peer"], 1)
+
+    def test_compare_across_roles(self):
+        ref, run = self.facts(), self.facts(killer=78)
+        self.assertEqual(SC.compare_shared(run, [ref]), [])
+        run["clients"]["Clientcd"]["shared"]["death_fields"] = "wrong killer"
+        self.assertEqual([d["check"] for d in SC.compare_shared(run, [ref])], ["Clientcd.death_fields"])
+
+    def test_the_death_set_starts_at_the_death_and_its_order_is_free(self):
+        """Native sends the last swing round in the death's tick, before OP_Death, and one client's
+        OP_XTargetResponse can come 32 ms late (native 20261204T084505Z, 092432Z)."""
+        ref = self.facts(extra=[(83, "s2c", "OP_XTargetResponse", "", 13), (83, "s2c", "OP_MobRename", "", 13)])
+        run = self.facts(extra=[(82.998, "s2c", "OP_Animation", "4d00", 13), (83, "s2c", "OP_MobRename", "", 13),
+                                (83.03, "s2c", "OP_XTargetResponse", "", 13)])
+        mine = run["clients"]["Clientab"]["shared"]
+        self.assertEqual(mine["death_tick"], ["OP_Animation"])
+        self.assertEqual(mine["death_set"], ["OP_Death", "OP_MobRename", "OP_XTargetResponse"])
+        self.assertNotIn("Clientab.death_set_without_exp", [d["check"] for d in SC.compare_shared(run, [ref])])
+
+    def test_swings_count_from_the_target(self):
+        """The other's first swing can come before this client's own attack on (native 20261204T092432Z)."""
+        f = self.facts(extra=[(80.5, "s2c", "OP_Animation", "4e00050a", 13)])
+        self.assertEqual(f["clients"]["Clientab"]["shared"]["animation"], {"peer": 1})
+
+    def test_the_other_player_where_it_is(self):
+        """Clientcd last said (0, 0); Clientab is sent it there, or at a stale y 3.25 (Rust 7d72cf2)."""
+        to_cd = (70, "s2c", "OP_ClientUpdate", server_update(77, 0, 0), 23)  # Clientab last said (0, 0) too
+        here = self.facts(extra=[(70, "s2c", "OP_ClientUpdate", server_update(78, 0, 0), 13), to_cd])
+        stale = self.facts(extra=[(70, "s2c", "OP_ClientUpdate", server_update(78, 0, 3.25), 13), to_cd])
+        self.assertEqual(here["clients"]["Clientab"]["shared"]["peer_position_offset"], 0.0)
+        self.assertEqual(stale["clients"]["Clientab"]["shared"]["peer_position_offset"], 3.25)
+        self.assertIn("Clientab.peer_position_current", [d["check"] for d in SC.compare_shared(stale, [here])])
+
+    def test_chance_driven_types_are_not_required(self):
+        """Whether a client gets OP_Damage at all follows the rolls (native 20261204T084505Z's Clientcd got none)."""
+        ref, run = self.facts(), self.facts()
+        for c in ("Clientab", "Clientcd"):
+            ref["clients"][c]["server_types"]["zone"] += ["OP_Damage", "OP_MobRename"]
+        checks = [(d["check"], d["run"]) for d in SC.compare_shared(run, [ref])]
+        self.assertIn(("Clientab.zone_server_types_missing", ["OP_MobRename"]), checks)
+
+    def test_review_mutations_are_caught(self):
+        """Review round 1 (PR #97): conflicting killers, what the death set clears, and what the swing was."""
+        def facts(clear="05000000", action="05"):
+            return self.facts(extra=[(83, "s2c", "OP_XTargetResponse", "05000000", 13),
+                                     (83, "s2c", "OP_XTargetResponse", clear, 23),
+                                     (82, "s2c", "OP_Animation", f"4d00{action}0a", 23),
+                                     (82, "s2c", "OP_Animation", "4e00050a", 13)])
+        ref = facts()
+        checks = lambda run: [d["check"] for d in SC.compare_shared(run, [ref])]
+        self.assertEqual(checks(facts()), [])
+        both = facts()
+        both["clients"]["Clientcd"]["shared"]["final_blow"] = "self"  # each client claims the kill
+        self.assertIn("final_blows", checks(both))
+        self.assertIn("Clientcd.death_set_payloads_without_exp", checks(facts(clear="05000000ff")))
+        self.assertIn("Clientcd.peer_animation_actions", checks(facts(action="0f")))
+
+    def test_a_reply_logged_before_its_target_at_the_same_time_counts(self):
+        """Rows sharing a timestamp are not in causal order (Rust 20261204T102014Z)."""
+        f = self.facts(extra=[(80.0, "s2c", "OP_MobHealth", "4f0064", 23)])
+        rows_first = [r for r in f["clients"]["Clientcd"]["shared"]["sequence"] if "target reply" in r]
+        self.assertTrue(f["clients"]["Clientcd"]["shared"]["target_answered"])
+        self.assertEqual(len(rows_first), 1)
+
+    def test_requires_two_clients_and_excludes_zoning_and_relog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "stock-client"
+            root.mkdir()
+            (root / "prepared.json").write_text("{}")
+            for flags in ([], ["--clients", "2", "--zoning"], ["--clients", "2", "--relog"]):
+                args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--native", "/n", "--shared-fight", *flags])
+                with self.assertRaisesRegex(host.UsageError, "--shared-fight"):
+                    stock.stock_run(args)
+
+
 class StartPose(unittest.TestCase):
     def test_the_start_z_may_be_one_eighth_lower_and_y_is_exact(self):
         """Native's first client update at the seed: z 3.125 in 58 sessions, 3.0 in 5."""

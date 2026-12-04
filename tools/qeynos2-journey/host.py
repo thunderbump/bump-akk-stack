@@ -1091,6 +1091,8 @@ def parser() -> argparse.ArgumentParser:
     srun.add_argument("--maps", default=stock.DEFAULT_MAPS, help="directory with qeynos2.map and qeynos2.wtr "
                       "(plus qeytoqrg.map and qeytoqrg.wtr with --zoning; default: %(default)s)")
     srun.add_argument("--image", default=stock.DEFAULT_IMAGE, help="the stock-client image")
+    srun.add_argument("--shared-fight", action="store_true",
+                      help="fight the same Qeynos2 respawn with two clients (requires --clients 2)")
     srun.add_argument("--clients", type=int, choices=(1, 2), default=1,
                       help="2: a second stock client in the same hold. Both meet in Qeynos2 and target an NPC, "
                            "or fight and camp in separate zones with --zoning. Incompatible with --relog.")

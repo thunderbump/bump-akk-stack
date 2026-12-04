@@ -100,6 +100,23 @@ def stream_facts(rows: list[dict], app: list[dict], nm, streams: tuple[str, ...]
     return out
 
 
+MID_ENTRY_AFTER_READY_S = 1.0
+DEATH_TIMERS = ("OP_ClientUpdate", "OP_AggroMeterTargetInfo", "OP_AggroMeterUpdate")
+
+
+def death_burst(zone, nm, d):
+    # The aggro meter is the client's timer: its update joined the set in 1 of 6 native deaths
+    # (central-w70t relog reference 20261204T052024Z, round 2).
+    burst = [r for r in zone if r["dir"] == "s2c" and abs(r["t"] - d) < 0.005
+             and nm(r) not in DEATH_TIMERS]
+    # The set ends with OP_DeleteSpawn for id 0, which native sometimes sends in a packet of its own
+    # (32 ms later in a 2026-12-02 native relog run).
+    if not any(nm(r) == "OP_DeleteSpawn" and bytes.fromhex(r.get("body") or "")[:4] == bytes(4) for r in burst):
+        burst += [r for r in zone if r["dir"] == "s2c" and nm(r) == "OP_DeleteSpawn"
+                  and d < r["t"] <= d + DEATH_SET_S and bytes.fromhex(r.get("body") or "")[:4] == bytes(4)][:1]
+    return burst
+
+
 def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: float, labels: dict) -> dict:
     """One zone session that camped: its target, attack, kill, attack off, camp and logout, and the return."""
     out = {"zone_session": port}
@@ -128,14 +145,7 @@ def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: f
         out["kill_within_cap"] = end is not None and end - start <= fight_cap
         if deaths:
             d = deaths[0]["t"]
-            # The aggro meter is the client's timer: its update joined the set in 1 of 6 native deaths
-            # (central-w70t relog reference 20261204T052024Z, round 2).
-            burst = [r for r in zone if r["dir"] == "s2c" and abs(r["t"] - d) < 0.005
-                     and nm(r) not in ("OP_ClientUpdate", "OP_AggroMeterTargetInfo", "OP_AggroMeterUpdate")]
-            # The set ends with OP_DeleteSpawn for id 0, which native sometimes sends in a packet of its own
-            # (32 ms later in a 2026-12-02 native relog run).
-            if not any(nm(r) == "OP_DeleteSpawn" and body(r)[:4] == bytes(4) for r in burst):
-                burst += [r for r in s2c("OP_DeleteSpawn") if d < r["t"] <= d + DEATH_SET_S and body(r)[:4] == bytes(4)][:1]
+            burst = death_burst(zone, nm, d)
             out["death_set"] = [nm(r) for r in burst]
             out["death_set_end_t"] = max(r["t"] for r in burst)
             exp = [r for r in s2c("OP_ExpUpdate") if abs(r["t"] - d) < 0.005]
@@ -202,7 +212,7 @@ def sequence(zone: list[dict], nm, target, out: dict, logout_t) -> list[str]:
         # Placed at the set's last packet (its id-0 OP_DeleteSpawn may come later, in a packet of its own), so the
         # client's attack off must still follow the whole set.
         events.append((out.get("death_set_end_t", deaths[0]["t"]),
-                       f"s2c death set {death_fields(zone, nm, deaths[0], entity)}"))
+                       "s2c death set " + (out.get("death_fields") or death_fields(zone, nm, deaths[0], entity))))
     if out.get("logout_set") and logout_t is not None:
         events.append((logout_t + LOGOUT_SET_S / 2, "s2c logout set"))
     return [name for _, name in sorted(events, key=lambda e: e[0])]
@@ -216,6 +226,14 @@ def first_player_ids(sessions, nm):
         if player is not None:
             first[stream] = min(first.get(stream, player), player)
     return first
+
+
+def spawn_entity(row):
+    body = bytes.fromhex(row.get("body") or "")
+    end = body.find(b"\0")
+    if end > 0 and len(body) >= end + 5:
+        return int.from_bytes(body[end + 1:end + 5], "little")
+    return None
 
 
 def session_spawns(zone, nm, roster, stream, first_player):
@@ -232,11 +250,11 @@ def session_spawns(zone, nm, roster, stream, first_player):
             entering = False
         if op not in ("OP_ZoneEntry", "OP_NewSpawn"):
             continue
-        body = bytes.fromhex(r.get("body") or "")
-        end = body.find(b"\0")
-        if end <= 0 or len(body) < end + 5:
+        entity = spawn_entity(r)
+        if entity is None:
             continue
-        entity = int.from_bytes(body[end + 1:end + 5], "little")
+        body = bytes.fromhex(r["body"])
+        end = body.index(b"\0")
         name = body[:end].decode("latin-1")
         labels[entity] = name
         if end < 3 or not body[end - 3:end].isdigit():
@@ -300,6 +318,10 @@ def death_fields(zone: list[dict], nm, death: dict, entity: int) -> str:
     player = {O.decode_client_update(bytes.fromhex(r["body"]))["entity"] for r in zone
               if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate"}
     who = "player" if len(player) == 1 and killer in player else f"entity {killer}"
+    return format_death(body, entity, who)
+
+
+def format_death(body, entity, who):
     corpse = "the target's" if int.from_bytes(body[8:12], "little") == entity else body[8:12].hex()
     return f"(target killed by {who}; corpse ID {corpse}; {(body[12:24] + body[28:]).hex()})"
 
@@ -761,3 +783,290 @@ def compare_two_zoning(run: dict, references: list[dict]) -> list[dict]:
         for diff in server_type_differences(mine, theirs, ZONING_STREAMS):
             out.append({**diff, "check": f"{character}.{diff['check']}"})
     return out
+
+
+def shared_round(zone, world, nm, labels, player, peer):
+    """Start at this client's final target. Express combat IDs relative to the observing client."""
+    targets = [r for r in zone if r["dir"] == "c2s" and nm(r) in ("OP_TargetMouse", "OP_TargetCommand") and r_entity(r)]
+    target = targets[-1] if targets else None
+    entity = r_entity(target) if target else None
+    # By time, not row order: rows sharing a timestamp are not in causal order (Rust 20261204T102014Z logged the
+    # server's OP_MobHealth reply, and its ack of the target, before the target at the same t).
+    fight = [r for r in zone if r["t"] >= target["t"]] if target else []
+    on = [r["t"] for r in fight if r["dir"] == "c2s" and nm(r) == "OP_AutoAttack" and r["body"].startswith("01")]
+    death = next((r for r in fight if on and r["t"] >= on[-1] and r["dir"] == "s2c"
+                  and nm(r) == "OP_Death" and r_entity(r) == entity), None)
+    out = target_facts(fight, nm, labels)
+    out.update(target_id=entity, attack_on=len(on), attack_on_t=on[-1] if on else None, kill_s=None,
+               death=bool(death), death_t=None, final_blow=None, death_fields=None, death_set=[], exp_update=None,
+               after_death=[], attack_off_s=None, target_clear_s=None, damage={}, animation={}, animation_actions={})
+    out.update(camp_facts(world, zone, nm))
+    if death:
+        d = death["t"]
+        body = bytes.fromhex(death["body"])
+        killer = int.from_bytes(body[4:8], "little")
+        roles = {player: "self", peer: "peer", entity: "target"}
+        who = "self" if killer == player else "peer" if killer == peer else f"entity {killer}"
+        # The death set is what follows OP_Death within DEATH_SET_S. With two attackers native sends the last swing
+        # round in the same tick, before OP_Death (Animation, PlayerStateAdd, TargetHoTT, HPUpdate, Damage; native run
+        # 3, 20261204T084505Z): reported as death_tick, not compared. Its order is not stable: native run 5
+        # (20261204T092432Z) sent one client's OP_XTargetResponse 32 ms later, after the id-0 OP_DeleteSpawn, so the
+        # set is compared as a multiset (compare_shared).
+        tick = death_burst(zone, nm, d)
+        at = fight.index(death)
+        burst = [r for r in fight[at:] if r["dir"] == "s2c" and r["t"] <= d + DEATH_SET_S and nm(r) not in DEATH_TIMERS]
+        out.update(death_t=d, kill_s=round(d - on[-1], 2), final_blow=who, death_fields=format_death(body, entity, who),
+                   death_tick=[nm(r) for r in tick[:tick.index(death)]],
+                   death_set=[nm(r) for r in burst], death_set_end_t=max(r["t"] for r in burst),
+                   death_set_payloads=sorted([nm(r), r.get("body") or ""] for r in burst if nm(r) in ID_FREE_PAYLOADS),
+                   exp_update=next((r["body"] for r in burst if nm(r) == "OP_ExpUpdate"), None))
+        off = next((r for r in fight if r["dir"] == "c2s" and nm(r) == "OP_AutoAttack" and r["t"] >= d
+                    and r["body"].startswith("00")), None)
+        out["attack_off_s"] = round(off["t"] - d, 3) if off else None
+        # The client drops its target itself: its OP_TargetMouse to 0 (native 0.18-0.43 s after OP_Death).
+        clear = next((r for r in fight if r["dir"] == "c2s" and nm(r) == "OP_TargetMouse" and r["t"] >= d
+                      and not r_entity(r)), None)
+        out["target_clear_s"] = round(clear["t"] - d, 3) if clear else None
+        # OP_HPUpdate is the player's own regeneration tick after the rat hit it (native 20261204T093637Z): a timer.
+        out["after_death"] = [nm(r) for r in fight if r["dir"] == "s2c" and d + DEATH_SET_S < r["t"] <= d + 2
+                              and nm(r) not in DEATH_TIMERS and nm(r) != "OP_HPUpdate"]
+        # Swings from the target on, not this client's own attack on: the other's first swing can come first (native
+        # run 5: Clientcd attacked 95 ms before Clientab, whose first hit killed).
+        for r in fight:
+            if r["dir"] != "s2c" or r["t"] > d:
+                continue
+            payload = bytes.fromhex(r.get("body") or "")
+            first = roles.get(int.from_bytes(payload[:2], "little"), "other")
+            if nm(r) == "OP_Damage" and len(payload) >= 4:
+                source = roles.get(int.from_bytes(payload[2:4], "little"), "other")
+                counts, key = out["damage"], f"{source}->{first}"
+            elif nm(r) == "OP_Animation" and len(payload) >= 3:
+                # Animation_Struct (rof2_structs.h:1454): the source and its action, 05 a monk's swing, 08 the rat's
+                actions = out["animation_actions"].setdefault(first, [])
+                if f"{payload[2]:02x}" not in actions:
+                    actions.append(f"{payload[2]:02x}")
+                    actions.sort()
+                counts, key = out["animation"], first
+            else:
+                continue
+            counts[key] = counts.get(key, 0) + 1
+    logout = [r["t"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_Logout"]
+    out["sequence"] = sequence(fight, nm, target, out, logout[-1] if logout else None)
+    return out
+
+
+def mid_entry(first, second, world, clients, nm):
+    solo = clients[0]["solo"]
+    solo_t = solo["death_t"] if solo else None
+    label = clients[0]["shared"]["target"]
+    spawn_ops = ("OP_ZoneEntry", "OP_NewSpawn")
+    respawn = next((r for r in first if solo_t is not None and r["t"] > solo_t and r["dir"] == "s2c"
+                    and nm(r) in spawn_ops and label and clients[0]["spawns"].get(str(spawn_entity(r))) == label), None)
+
+    def request(rows, opcode):
+        return next((r["t"] for r in rows if r["dir"] == "c2s" and nm(r) == opcode), None)
+
+    ze, req, ready = (request(second, op) for op in ("OP_ZoneEntry", "OP_ReqClientSpawn", "OP_ClientReady"))
+    enter = request(world, "OP_EnterWorld")
+    t = respawn["t"] if respawn else None
+    reached = None not in (ze, t, ready) and ze < t < ready
+    # The entry only: from OP_ZoneEntry to a second after OP_ClientReady, where native flushes what it held back
+    # (native run 1, 20261204T083151Z: the respawn's OP_ZoneEntry 20 ms after ClientReady). Later fight packets vary.
+    end = ready + MID_ENTRY_AFTER_READY_S if ready is not None else None
+    delivered = []
+    if respawn and None not in (ze, ready, end):
+        entity = spawn_entity(respawn)
+        for r in second:
+            if r["dir"] != "s2c" or not ze <= r["t"] <= end:
+                continue
+            if (spawn_entity(r) if nm(r) in spawn_ops else r_entity(r)) == entity:
+                delivered.append([nm(r), "before_ready" if r["t"] < ready else "after_ready", round(r["t"] - ready, 2)])
+    return dict(respawn_t=t, zone_entry_t=ze, req_client_spawn_t=req, client_ready_t=ready, reached=reached,
+                phase=("before_req_client_spawn" if t < req else "after_req_client_spawn") if reached and req is not None else None,
+                delivered=delivered, respawn_offset_s=round(t - solo_t, 2) if respawn else None,
+                enter_world_offset_s=round(enter - solo_t, 2) if None not in (enter, solo_t) else None)
+
+
+def server_update_xy(body: bytes) -> tuple[int, float, float]:
+    """A server OP_ClientUpdate (RoF2 PlayerPositionUpdateServer_Struct, bf50825 common/patches/rof2_structs.h:1625):
+    the spawn ID and the 19-bit signed x and y, in eighths."""
+    signed19 = lambda v: (v & 0x7ffff) - (0x80000 if v & 0x40000 else 0)
+    u32 = lambda at: int.from_bytes(body[at:at + 4], "little")
+    return int.from_bytes(body[:2], "little"), signed19(u32(12)) / 8, signed19(u32(4) >> 12) / 8
+
+
+def peer_position_offset(zone, peer_zone, nm, peer, until):
+    """How far the other player's last position this client was sent (before ``until``) is from where the other player
+    last said it was: native relays each move (native run 6, 20261204T093637Z: 24 updates), so a client stopping behind
+    the other is held where the other really is. Also the number of such updates after this client's ClientReady."""
+    ready = next((r["t"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientReady"), None)
+    seen = [(r["t"], server_update_xy(bytes.fromhex(r["body"]))) for r in zone if r["dir"] == "s2c"
+            and nm(r) == "OP_ClientUpdate" and len(r.get("body") or "") >= 48 and r["t"] <= until]
+    seen = [(t, xy) for t, (who, *xy) in seen if who == peer]
+    own = [O.decode_client_update(bytes.fromhex(r["body"]))["position"] for r in peer_zone
+           if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate" and r["t"] <= until]
+    offset = round(math.dist(seen[-1][1], own[-1][:2]), 2) if seen and own else None
+    return dict(peer_position_offset=offset,
+                peer_updates_after_ready=sum(1 for t, _ in seen if ready is not None and t > ready))
+
+
+def shared_facts(transcript, names, characters, fight_cap, roster):
+    rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
+    nm = lambda r: names.get(r["opcode"], r["opcode"])
+    clients, zones, worlds, labels = {}, {}, {}, {}
+    for c, mine in split(rows, names, characters).items():
+        app = [r for r in mine if r.get("layer") == "app"]
+        worlds[c] = [r for r in app if r["stream"] == "world"]
+        sessions = zone_sessions(mine, ("zone",))
+        zone = zones[c] = sessions[0][1] if sessions else []
+        player = player_spawn_id(zone, nm)
+        labels[c], initial = session_spawns(zone, nm, roster, "zone", player)
+        clients[c] = dict(stream_facts(mine, app, nm, STOCK_STREAMS), player=player, zone_sessions=len(sessions),
+                          spawns={str(k): v for k, v in labels[c].items()}, entry_spawns=initial, solo=None)
+    mark_peer_visibility(clients, characters)
+    first, second = characters
+    for c, peer in (characters, characters[::-1]):
+        clients[c]["shared"] = shared_round(zones[c], worlds[c], nm, labels[c], clients[c]["player"], clients[peer]["player"])
+    death = next((r for r in zones[first] if r["dir"] == "s2c" and nm(r) == "OP_Death"), None)
+    if death:
+        entity = r_entity(death)
+        clients[first]["solo"] = dict(target=labels[first].get(entity, f"entity {entity}"), death_t=death["t"],
+                                      death_set=[nm(r) for r in death_burst(zones[first], nm, death["t"])])
+    for c, peer in (characters, characters[::-1]):
+        mine = clients[c]["shared"]
+        until = mine["attack_on_t"] or max((r["t"] for r in zones[c] if r["dir"] == "c2s"), default=0)
+        mine.update(peer_position_offset(zones[c], zones[peer], nm, clients[peer]["player"], until))
+    a, b = (clients[c]["shared"] for c in characters)
+    same = a["target_id"] is not None and a["target_id"] == b["target_id"]
+    attacks = [a["attack_on_t"], b["attack_on_t"]]
+    shared_kill = same and None not in attacks and all(s["death"] and s["death_t"] >= max(attacks) for s in (a, b))
+    within_cap = shared_kill and all(s["death_t"] - max(attacks) <= fight_cap for s in (a, b))
+    return dict(characters=list(characters), clients=clients, shared_kill=shared_kill, kill_within_cap=within_cap,
+                mid_entry=mid_entry(zones[first], zones[second], worlds[second], [clients[first], clients[second]], nm))
+
+
+# The death set's experience packets: native sends them to the top damager only (OP_SimpleMessage is its
+# "You gain experience" line).
+EXP_PACKETS = ("OP_SimpleMessage", "OP_ExpUpdate")
+# Death-set packets whose bodies carry no spawn ID, so they compare across servers byte for byte: the rest state, the
+# extended-target clear, the id-0 OP_DeleteSpawn and the experience message.
+ID_FREE_PAYLOADS = ("OP_RestState", "OP_XTargetResponse", "OP_DeleteSpawn", "OP_SimpleMessage")
+CHANCE_TYPES = {"OP_Damage", "OP_SimpleMessage", "OP_AggroMeterUpdate"}
+
+
+def death_set_without_exp(shared):
+    """The death set's packets other than the experience, as a multiset (sorted): their order is not stable."""
+    return sorted(op for op in shared["death_set"] if op not in EXP_PACKETS)
+
+
+def exp_packets(shared):
+    return sorted(op for op in shared["death_set"] if op in EXP_PACKETS)
+
+
+def payloads_without_exp(shared):
+    return [p for p in shared.get("death_set_payloads", []) if p[0] not in EXP_PACKETS]
+
+
+def exp_payloads(shared):
+    return [p for p in shared.get("death_set_payloads", []) if p[0] in EXP_PACKETS]
+
+
+def peer_damage_sent(shared):
+    """Whether this client was sent an OP_Damage involving the other player (native: never)."""
+    return any("peer" in key for key in shared["damage"])
+
+
+def compare_shared(run, references):
+    differences = []
+
+    def check(name, value, expected):
+        if value != expected:
+            differences.append(dict(check=name, run=value, native=expected))
+
+    mid = run["mid_entry"]
+    check("mid_entry.reached", mid["reached"], True)
+    check_agreed(check, "mid_entry.phase", mid["phase"], [r["mid_entry"]["phase"] for r in references])
+
+    def deliveries(f):
+        # A multiset: native sends the held OP_ZoneEntry and an OP_ClientUpdate in one tick after ClientReady, in
+        # either order (native 20261204T100057Z).
+        return sorted(row[:2] for row in f["mid_entry"]["delivered"])
+
+    check_agreed(check, "mid_entry.delivered", deliveries(run), [deliveries(r) for r in references])
+    every = [v["shared"] for r in references for v in r["clients"].values()]
+    # Native gives the experience to the top damager, whoever landed the final blow (bf50825 zone/attack.cpp
+    # NPC::Death, GetDamageTopOnHateList): exactly one client gets it.
+    gets_exp = lambda s: s["exp_update"] is not None
+    check_agreed(check, "experience_recipients", sum(gets_exp(v["shared"]) for v in run["clients"].values()),
+                 [sum(gets_exp(v["shared"]) for v in r["clients"].values()) for r in references])
+    # Both clients are sent the same OP_Death: one sees the final blow as its own, the other as the other player's.
+    blows = lambda f: sorted(str(v["shared"]["final_blow"]) for v in f["clients"].values())
+    check_agreed(check, "final_blows", blows(run), [blows(r) for r in references])
+    for c in run["characters"]:
+        mine = run["clients"][c]
+        shared = mine["shared"]
+
+        def client_check(name, value, expected):
+            check(f"{c}.{name}", value, expected)
+
+        theirs = [r["clients"][c] for r in references]
+        if theirs:
+            spawn_checks(mine, theirs, client_check)
+            # Server types against every reference client: which combat packets a client gets follows the rolls
+            # (native run 3: Clientcd's only hit was the killing blow, so it got no OP_Damage, and no experience).
+            # Whether a client gets OP_Damage, OP_SimpleMessage or OP_AggroMeterUpdate at all follows the rolls and its
+            # role (native run 3's Clientcd got none), and the role checks below cover them: not required as missing.
+            pooled = [v for r in references for v in r["clients"].values()]
+            for diff in server_type_differences(mine, pooled, STOCK_STREAMS):
+                run_types = diff["run"]
+                if diff["check"].endswith("_missing"):
+                    run_types = [t for t in run_types if t not in CHANCE_TYPES]
+                if run_types:
+                    client_check(diff["check"], run_types, diff["native"])
+            for key in ("login_disconnects_answered", "world_disconnects_answered"):
+                check_agreed(client_check, key, mine[key], [v[key] for v in theirs])
+        client_check("peer_seen", mine["peer_seen"], True)
+        client_check("kill_within_cap", run["kill_within_cap"], True)
+        camp, back = shared.get("camp_to_logout_s"), shared.get("return_s")
+        client_check("camp_to_logout_29.5_30.5s", camp is not None and CAMP_TO_LOGOUT[0] <= camp <= CAMP_TO_LOGOUT[1], True)
+        client_check("character_select_within_2s", back is not None and back <= RETURN_S, True)
+        # Every client, whatever its role: both swung, so both are on the NPC's hate list and get the same death set
+        # apart from the experience packets (native runs 2-4).
+        for key, value in (("target", None), ("target_answered", None), ("attack_on", None), ("death", None),
+                           ("death_set_without_exp", death_set_without_exp), ("after_death", None),
+                           ("logout_set", None), ("peer_damage_sent", peer_damage_sent),
+                           ("death_set_payloads_without_exp", payloads_without_exp),
+                           # what the other player's swings looked like: its animation actions (native: 05)
+                           ("peer_animation_actions", lambda v: v.get("animation_actions", {}).get("peer", []))):
+            get = value or (lambda v, key=key: v.get(key))
+            check_agreed(client_check, key, get(shared), [get(v) for v in every])
+        # The other player where it is: its last relayed position within a unit of its own (native: 0.0-0.1).
+        check_agreed(client_check, "peer_position_current",
+                     shared.get("peer_position_offset") is not None and shared["peer_position_offset"] <= 1.0,
+                     [v.get("peer_position_offset") is not None and v["peer_position_offset"] <= 1.0 for v in every])
+        if all(v.get("target_clear_s") is not None for v in every):
+            clear = shared.get("target_clear_s")
+            client_check("target_clear_within_1s", clear is not None and clear <= ATTACK_OFF_S, True)
+        if all(v["attack_off_s"] is not None for v in every):
+            off = shared["attack_off_s"]
+            client_check("attack_off_within_1s", off is not None and off <= ATTACK_OFF_S, True)
+        # The final blow: the death's fields and the sequence name the killer as self or peer.
+        role = shared["final_blow"]
+        blow = [v for v in every if v["final_blow"] == role]
+        if not blow:
+            client_check("final_blow_pool", role, "no reference with this role")
+        for key in ("death_fields", "sequence") if blow else ():
+            check_agreed(client_check, key, shared.get(key), [v.get(key) for v in blow])
+        # The experience: its packets in the death set against references with the same role. The ExpUpdate body
+        # carries the character's total, so Clientab's includes its solo kill (native: 0x75 after two kills, 0x3a
+        # after one): it is compared with the same character's references that got the experience, when there are any.
+        exp = [v for v in every if gets_exp(v) == gets_exp(shared)]
+        if not exp:
+            client_check("experience_pool", gets_exp(shared), "no reference with this role")
+        else:
+            for key, get in (("exp_packets", exp_packets), ("exp_payloads", exp_payloads)):
+                check_agreed(client_check, key, get(shared), [get(v) for v in exp])
+        same = [v["shared"]["exp_update"] for v in theirs if gets_exp(v["shared"]) == gets_exp(shared)]
+        if same:
+            check_agreed(client_check, "exp_update", shared["exp_update"], same)
+    return differences
