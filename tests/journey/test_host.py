@@ -471,8 +471,6 @@ class NativeVariants(unittest.TestCase):
         "(SELECT e.npcID FROM spawnentry e JOIN spawn2 s ON s.spawngroupID=e.spawngroupID WHERE s.zone IN ('qeynos2','qeytoqrg'));\n"
         "UPDATE npc_types SET maxlevel=0 WHERE id IN "
         "(SELECT e.npcID FROM spawnentry e JOIN spawn2 s ON s.spawngroupID=e.spawngroupID WHERE s.zone IN ('qeynos2','qeytoqrg'));\n"
-        "UPDATE npc_types SET loottable_id=0, skip_global_loot=1 WHERE id IN "
-        "(SELECT e.npcID FROM spawnentry e JOIN spawn2 s ON s.spawngroupID=e.spawngroupID WHERE s.zone IN ('qeynos2','qeytoqrg'));\n"
         "UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber IN (2,4) AND version=0;\n"
         "UPDATE rule_values SET rule_value='false' WHERE rule_name IN ('Zone:UseZoneController','Bots:Enabled',"
         "'Analytics:CrashReporting','Zone:StateSavingOnShutdown');\n"

@@ -143,6 +143,72 @@ def spawn_roster(result: str) -> dict:
     return roster
 
 
+_ZONE_NPC_IDS = (f"SELECT DISTINCT e.npcID FROM spawnentry e JOIN spawn2 s ON s.spawngroupID=e.spawngroupID "
+                 f"WHERE s.zone IN ({_ZONES}) AND s.version=0 AND e.chance>0")
+# Global loot (zone/loot.cpp LoadGlobalLoot, zone/global_loot_manager.cpp) rolls its own loot tables.
+_LOOT_TABLE_IDS = (f"SELECT loottable_id FROM npc_types WHERE id IN ({_ZONE_NPC_IDS}) "
+                   "UNION SELECT loottable_id FROM global_loot")
+_TINT_COLUMNS = "red1h,grn1h,blu1h,red2c,grn2c,blu2c,red3a,grn3a,blu3a,red4b,grn4b,blu4b,red5g,grn5g,blu5g,red6l,grn6l,blu6l,red7f,grn7f,blu7f,red8x,grn8x,blu8x,red9x,grn9x,blu9x"
+# What native's loot roll can show for each zone NPC type (central-trsp): the type's own appearance, its loot table
+# (zone/loot.cpp AddLootTable), the table's lootdrops and their items' appearance fields (AddLootDrop). Content
+# gates stay raw; the comparison applies them (Expansion:CurrentExpansion).
+LOOT_SQL = {
+    "npcs": ("SELECT id,name,level,race,class,loottable_id,IFNULL(skip_global_loot,0),light,texture,helmtexture,"
+             "armtexture,bracertexture,handtexture,legtexture,feettexture,d_melee_texture1,d_melee_texture2,"
+             "armortint_id,armortint_red,armortint_green,armortint_blue,IFNULL(npc_tint_id,0),bodytype "
+             f"FROM npc_types WHERE id IN ({_ZONE_NPC_IDS}) ORDER BY id"),
+    "tables": ("SELECT id,mincash,maxcash,avgcoin,min_expansion,max_expansion,IFNULL(content_flags,''),"
+               "IFNULL(content_flags_disabled,'') FROM loottable WHERE id IN "
+               f"({_LOOT_TABLE_IDS}) ORDER BY id"),
+    "drops": ("SELECT t.loottable_id,t.lootdrop_id,t.multiplier,t.droplimit,t.mindrop,t.probability,"
+              "d.min_expansion,d.max_expansion,IFNULL(d.content_flags,''),IFNULL(d.content_flags_disabled,''),"
+              "e.item_id,e.item_charges,e.equip_item,e.chance,e.multiplier,e.npc_min_level,e.npc_max_level,"
+              "e.trivial_min_level,e.trivial_max_level,e.min_expansion,e.max_expansion,IFNULL(e.content_flags,''),"
+              "IFNULL(e.content_flags_disabled,''),i.Name,i.slots,i.material,i.idfile,i.color,i.light,i.itemtype,"
+              "i.damage,i.nopet,i.ac,i.hp,i.elitematerial,i.herosforgemodel "
+              "FROM loottable_entries t JOIN lootdrop d ON d.id=t.lootdrop_id "
+              "JOIN lootdrop_entries e ON e.lootdrop_id=t.lootdrop_id LEFT JOIN items i ON i.id=e.item_id "
+              f"WHERE t.loottable_id IN ({_LOOT_TABLE_IDS}) "
+              "ORDER BY t.loottable_id,t.lootdrop_id,e.item_id"),
+    # Armour tint sets (zone/zonedb.cpp:1824-1866): a set tints every slot; otherwise armortint_red/green/blue tints
+    # them all.
+    "tints": (f"SELECT id,{_TINT_COLUMNS} FROM npc_types_tint WHERE id IN "
+              f"(SELECT armortint_id FROM npc_types WHERE id IN ({_ZONE_NPC_IDS})) ORDER BY id"),
+    "global": ("SELECT id,loottable_id,enabled,min_level,max_level,IFNULL(rare,0),IFNULL(raid,0),IFNULL(race,''),"
+               "IFNULL(class,''),IFNULL(bodytype,''),IFNULL(zone,''),IFNULL(hot_zone,0),min_expansion,max_expansion,"
+               "IFNULL(content_flags,''),IFNULL(content_flags_disabled,'') FROM global_loot ORDER BY id"),
+}
+LOOT_FIELDS = {
+    "npcs": "id name level race class loottable_id skip_global_loot light texture helmtexture armtexture "
+            "bracertexture handtexture legtexture feettexture d_melee_texture1 d_melee_texture2 armortint_id "
+            "armortint_red armortint_green armortint_blue npc_tint_id bodytype",
+    "tables": "id mincash maxcash avgcoin min_expansion max_expansion content_flags content_flags_disabled",
+    "drops": "loottable_id lootdrop_id multiplier droplimit mindrop probability drop_min_expansion "
+             "drop_max_expansion drop_content_flags drop_content_flags_disabled item_id item_charges equip_item "
+             "chance item_multiplier npc_min_level npc_max_level trivial_min_level trivial_max_level min_expansion "
+             "max_expansion content_flags content_flags_disabled item_name slots material idfile color light "
+             "itemtype damage nopet ac hp elitematerial herosforgemodel",
+    "tints": "id " + _TINT_COLUMNS.replace(",", " "),
+    "global": "id loottable_id enabled min_level max_level rare raid race class bodytype zone hot_zone min_expansion "
+              "max_expansion content_flags content_flags_disabled",
+}
+
+
+def _value(text: str):
+    for kind in (int, float):
+        try:
+            return kind(text)
+        except ValueError:
+            pass
+    return None if text == "NULL" else text
+
+
+def loot_roster(results: dict[str, str]) -> dict:
+    """Each LOOT_SQL result as a list of dicts, numbers parsed (MariaDB batch output)."""
+    return {key: [dict(zip(LOOT_FIELDS[key].split(), map(_value, line.split("\t"))))
+                  for line in text.splitlines()] for key, text in results.items()}
+
+
 def tcp_link(pid_a: int, pid_b: int, port: int) -> bool:
     """An established loopback TCP connection to ``port`` between processes a and b (either way round)."""
     def inodes(pid):
@@ -220,6 +286,8 @@ class NativeJourney(guest.Journey):
         ev["content_sql"] = content
         self.sql(content)
         ev["spawn_roster"] = self.save_evidence("spawn-roster", spawn_roster(self.sql(ROSTER_SQL, capture=True)))
+        ev["loot_roster"] = self.save_evidence("loot-roster", loot_roster(
+            {key: self.sql(query + ";", capture=True) for key, query in LOOT_SQL.items()}))
         ev["rules"] = {}
         for rule in self.rules:  # test-only overrides (`run --native-rule`), validated by F.NATIVE_RULE
             require(re.fullmatch(F.NATIVE_RULE, rule), f"rule {rule!r}")

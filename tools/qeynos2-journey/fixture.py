@@ -217,7 +217,7 @@ RAT_XYZ = (-935.0, 1194.0, 9.125)  # spawn 10863's position
 # in this order (no_npc_quests deletes the zones' NPC scripts instead); bump-eqemu-rust's content export keys off the
 # same names. Every switch is on; dropping one from this tuple turns native's behaviour back on to check its port.
 PARITY_SWITCHES = ("no_day_night_spawns", "no_npc_movement", "no_aggro", "no_npc_spells", "fixed_npc_level",
-                   "no_loot", "no_npc_quests")
+                   "no_npc_quests")
 
 # What a stock-client hold's NPCs do, the same on both servers (Brian, 2026-12-02, for the scripted client);
 # hold manifests copy it. Both zones carry their full spawn content (central-w70t). The parity switches give every
