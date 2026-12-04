@@ -258,9 +258,10 @@ fight(){
   if [ $kill != seen ] && [ $kill != peer_slain ]; then T attack_off_$r; cmd "/attack off"; sleep 2; fi
   sleep 3
 }
-# approach MIN_Y PASS_Y TAP_S: tap forward until /loc reads y >= MIN_Y, at most 6 taps; fail unless y >= PASS_Y.
-# Players do not walk through each other: the second client stops 3.1-6.3 units behind the first (native runs 2-5;
-# Rust run 20261204T093000Z: 6.25). With BLOCKED_STOP=1 a tap after the first that moves under 0.5 units means the
+# approach MIN_Y PASS_Y TAP_S: tap forward until /loc reads y >= MIN_Y, at most 8 taps; fail unless y >= PASS_Y.
+# Players do not walk through each other: the second client stops 3.1-3.5 units behind where it was last told the
+# first is (native runs 2-6; Rust 7d72cf2 did not relay the first's moves, so it was held behind a stale position).
+# With BLOCKED_STOP=1 a tap after the first that moves under 0.5 units means the
 # client is held behind the other, and it stops there. With WALK_CHECK=1 a first tap of 0.5-4 units means the client
 # is still walking (the run toggle after the walk went unregistered in Rust run 20261204T091227Z: 0.3 s taps moved
 # 1.3-4.7 units), so it toggles run once, held for more than a frame. Only the first tap: later ones can be partly
@@ -270,7 +271,7 @@ approach(){
   while :; do
     cmd "/loc"; sleep 1.5
     y=$(chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is \([-0-9.]*\),.*/\1/')
-    [ "$(awk "BEGIN{print ($y >= $1)}")" = 1 ] || [ $taps = 6 ] && break
+    [ "$(awk "BEGIN{print ($y >= $1)}")" = 1 ] || [ $taps = 8 ] && break
     if [ -n "$last" ] && [ $taps -gt 1 ] && [ "${BLOCKED_STOP:-0}" = 1 ] \
        && [ "$(awk "BEGIN{print ($y - $last < 0.5)}")" = 1 ]; then break; fi
     if [ "${WALK_CHECK:-0}" = 1 ] && [ $taps = 1 ] \
@@ -284,22 +285,23 @@ approach(){
   [ "$(awk "BEGIN{print ($y >= $2)}")" = 1 ] || fail approach
 }
 # Both close in before the shared attack, so both swing from the start (in native run 1, 20261204T083151Z, Clientcd
-# was still approaching when Clientab killed). The rat is at (-928, 1279), the players on x -925; melee reach is
-# 14.0 units (bf50825 zone/aggro.cpp:1113 CombatRange: the larger size, the rat's 7, squared times 4), so y 1265.4.
-# Clientab, running and 7-11.5 units away after its solo kill, takes 0.1 s taps (one frame moved 3.2 units; one tap
-# in Rust run 20261204T093000Z moved nothing) to y >= 1274, 5.8 units away. Clientcd, about 30 away after its walk,
-# takes 0.2 s taps (about 6 units running) to y >= 1268 (11.4), or until Clientab holds it, at least 1267.7; it fails
-# below 1266 (13.3).
+# was still approaching when Clientab killed). The rat is at (-928, 1279), the players on x -925. Melee reach is 14.0
+# units (bf50825 zone/aggro.cpp:1113 CombatRange: the larger size, the rat's 7, squared times 4), y 1265.4; but from
+# y 1276 the rat is too far to the side ("You cannot see your target", native run 6, 20261204T093637Z), while 1272.8
+# hit (native run 1). Clientab's solo kill leaves it at y 1266.6-1272.8; it takes 0.05 s taps (one frame at most,
+# 3.2 units; some move nothing) while below 1269.5, so it ends in 1269.5-1272.7. Clientcd, about 30 away after its
+# walk, takes 0.2 s taps to y >= 1268 or until Clientab holds it 3.1-3.5 units behind (native runs 2-6), so at
+# 1266.0 or more, and fails below 1265.8 (13.6 units).
 if [ "$shared" = 1 ]; then
   if [ "$AFTER_PEER" = 0 ]; then
     peerwait charselect 600 || fail peer_charselect
     fight solo
     wait_after_slain "$(cat /barrier/$CHAR.slain)" 12 respawn
     target_rat target_respawn
-    approach 1274 1274 0.1
+    approach 1269.5 1269.5 0.05
   else
     peerwait target 300 || fail peer_target  # Clientab has closed in: its .target follows its approach
-    WALK_CHECK=1 BLOCKED_STOP=1 approach 1268 1266 0.2
+    WALK_CHECK=1 BLOCKED_STOP=1 approach 1268 1265.8 0.2
   fi
   touch /barrier/$CHAR.target
   peerwait target 300 || fail peer_target

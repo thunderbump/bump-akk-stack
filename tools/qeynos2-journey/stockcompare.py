@@ -874,6 +874,29 @@ def mid_entry(first, second, world, clients, nm):
                 enter_world_offset_s=round(enter - solo_t, 2) if None not in (enter, solo_t) else None)
 
 
+def server_update_xy(body: bytes) -> tuple[int, float, float]:
+    """A server OP_ClientUpdate (RoF2 PlayerPositionUpdateServer_Struct, bf50825 common/patches/rof2_structs.h:1625):
+    the spawn ID and the 19-bit signed x and y, in eighths."""
+    signed19 = lambda v: (v & 0x7ffff) - (0x80000 if v & 0x40000 else 0)
+    u32 = lambda at: int.from_bytes(body[at:at + 4], "little")
+    return int.from_bytes(body[:2], "little"), signed19(u32(12)) / 8, signed19(u32(4) >> 12) / 8
+
+
+def peer_position_offset(zone, peer_zone, nm, peer, until):
+    """How far the other player's last position this client was sent (before ``until``) is from where the other player
+    last said it was: native relays each move (native run 6, 20261204T093637Z: 24 updates), so a client stopping behind
+    the other is held where the other really is. Also the number of such updates after this client's ClientReady."""
+    ready = next((r["t"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientReady"), None)
+    seen = [(r["t"], server_update_xy(bytes.fromhex(r["body"]))) for r in zone if r["dir"] == "s2c"
+            and nm(r) == "OP_ClientUpdate" and len(r.get("body") or "") >= 48 and r["t"] <= until]
+    seen = [(t, xy) for t, (who, *xy) in seen if who == peer]
+    own = [O.decode_client_update(bytes.fromhex(r["body"]))["position"] for r in peer_zone
+           if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate" and r["t"] <= until]
+    offset = round(math.dist(seen[-1][1], own[-1][:2]), 2) if seen and own else None
+    return dict(peer_position_offset=offset,
+                peer_updates_after_ready=sum(1 for t, _ in seen if ready is not None and t > ready))
+
+
 def shared_facts(transcript, names, characters, fight_cap, roster):
     rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
     nm = lambda r: names.get(r["opcode"], r["opcode"])
@@ -896,6 +919,10 @@ def shared_facts(transcript, names, characters, fight_cap, roster):
         entity = r_entity(death)
         clients[first]["solo"] = dict(target=labels[first].get(entity, f"entity {entity}"), death_t=death["t"],
                                       death_set=[nm(r) for r in death_burst(zones[first], nm, death["t"])])
+    for c, peer in (characters, characters[::-1]):
+        mine = clients[c]["shared"]
+        until = mine["attack_on_t"] or max((r["t"] for r in zones[c] if r["dir"] == "c2s"), default=0)
+        mine.update(peer_position_offset(zones[c], zones[peer], nm, clients[peer]["player"], until))
     a, b = (clients[c]["shared"] for c in characters)
     same = a["target_id"] is not None and a["target_id"] == b["target_id"]
     attacks = [a["attack_on_t"], b["attack_on_t"]]
@@ -981,6 +1008,10 @@ def compare_shared(run, references):
                            ("logout_set", None), ("peer_damage_sent", peer_damage_sent)):
             get = value or (lambda v, key=key: v.get(key))
             check_agreed(client_check, key, get(shared), [get(v) for v in every])
+        # The other player where it is: its last relayed position within a unit of its own (native: 0.0-0.1).
+        check_agreed(client_check, "peer_position_current",
+                     shared.get("peer_position_offset") is not None and shared["peer_position_offset"] <= 1.0,
+                     [v.get("peer_position_offset") is not None and v["peer_position_offset"] <= 1.0 for v in every])
         if all(v["attack_off_s"] is not None for v in every):
             off = shared["attack_off_s"]
             client_check("attack_off_within_1s", off is not None and off <= ATTACK_OFF_S, True)
