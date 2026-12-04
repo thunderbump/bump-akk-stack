@@ -719,11 +719,17 @@ Each mode's flow, re-decided against the populated zones from the first native r
   25-30 of Qeynos2's 184 (8 of the Hills' 166) have arrived at the client's `OP_ClientReady`; the order is
   hash-table order and is not checked.
   - `spawn_ids`: the set of spawn IDs, exact where every reference agrees;
-  - `spawn_names`: each spawn's name without its suffix is one its spawn2 row allows (`spawn-roster.json`, the
-    native guest's query after the fixture SQL: spawn2 rows and their entries with chance > 0). A spawn maps to the
-    rows within 1 unit of its decoded x, y (10722 and 10796 share a point: either's NPCs);
+  - only spawns that existed at zone boot: an entity ID below the stream's first player ID (the lowest own player
+    ID across the client's sessions in that zone). A respawn, such as round 2's rat (entity 260 on native, whose
+    seed client takes 258; 259 on Rust), is checked through its target label instead;
+  - `spawn_names`: each spawn's name without its suffix, with its level byte, is a pair its spawn2 row allows
+    (`spawn-roster.json`, the native guest's query after the fixture SQL: spawn2 rows and their entries with
+    chance > 0, with each NPC type's name and level). A spawn maps to the rows within 1 unit of its decoded x, y
+    (10722 and 10796 share a point: either's NPCs);
   - `spawn_bodies`: the body with the suffix masked matches, on every byte they agree on, the references that sent
-    the same ID with the same NPC. A rolled spawn no reference rolled the same way is checked by name only.
+    the same ID with the same name and level. A rolled spawn no reference rolled the same way is checked by name
+    and level only. A group's same-name entries differ only in level (12 groups, such as the Hills a_gnoll at 3
+    or 5).
 - **Targets** are named by NPC and spawn point, `a_large_rat (spawn2 10865)`, not by suffix or entity, so a
   respawned rat or a re-rolled suffix compares equal.
 - The server types per stream are compared as before; the populated zones add `OP_ChangeSize`,
