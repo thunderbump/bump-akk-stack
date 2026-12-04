@@ -71,12 +71,14 @@ def content_sql(variant: str, zoning: bool = False, second_account: bool = False
         f"DELETE FROM spawn2 WHERE zone IN ({zones}) AND _condition<>0",
         # - no NPC paths (no spawn has a roam box);
         f"UPDATE spawn2 SET pathgrid=0 WHERE zone IN ({zones})",
-        # - no aggro (zone/aggro.cpp CheckWillAggro's range check; assist range is assistradius), no idle
-        #   casting, a fixed level (maxlevel above level is a per-spawn roll), and no loot, global loot included:
-        #   loot is rolled per spawn, and a worn drop or a light source in the loot (zone/npc.cpp:836-850) changes
-        #   the spawn's bytes (a klicnik worker's Fire Beetle Eye, 61%). The Rust server ports no loot.
-        "UPDATE npc_types SET aggroradius=0, assistradius=0, npc_spells_id=0, maxlevel=0, loottable_id=0, "
-        "skip_global_loot=1 WHERE id IN "
+        # - no aggro: an aggro and assist radius of 1 (zone/aggro.cpp CheckWillAggro's range check, AIYellForHelp's
+        #   assist range; 0 would load as 70, zone/zonedb.cpp:1782-1789) and no NPC-to-NPC scan (npc_aggro: a Hills
+        #   gnoll walked to a grizzly and fought it, run 20261204T043118Z);
+        # - no idle casting, a fixed level (maxlevel above level is a per-spawn roll), and no loot, global loot
+        #   included: loot is rolled per spawn, and a worn drop or a light source in the loot (zone/npc.cpp:836-850)
+        #   changes the spawn's bytes (a klicnik worker's Fire Beetle Eye, 61%). The Rust server ports no loot.
+        "UPDATE npc_types SET aggroradius=1, assistradius=1, npc_aggro=0, npc_spells_id=0, maxlevel=0, "
+        "loottable_id=0, skip_global_loot=1 WHERE id IN "
         f"(SELECT e.npcID FROM spawnentry e JOIN spawn2 s ON s.spawngroupID=e.spawngroupID WHERE s.zone IN ({zones}))",
         f"UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber IN ({F.ZONE_ID},{F.HILLS_ZONE_ID}) AND version=0",
         "UPDATE rule_values SET rule_value='false' WHERE rule_name IN ('Zone:UseZoneController','Bots:Enabled',"

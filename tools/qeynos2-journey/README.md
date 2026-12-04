@@ -677,7 +677,7 @@ the client's ready, a few `OP_ChangeSize` and `OP_SendFindableNPCs`, and `OP_Unt
 | --- | --- |
 | Full spawn2/spawngroup/spawnentry/npc_types content, under native's own expansion and content-flag gates (`Expansion:CurrentExpansion` 9; about 40 Qeynos2 rows stay out). | Brian's scope. |
 | Every spawn `pathgrid=0`; no spawn has a roam box. | Stationary. |
-| Every NPC type in the zones: `aggroradius=0`, `assistradius=0` (bf50825 `CheckWillAggro`'s range check, `AIYellForHelp`'s assist range). | No aggro. |
+| Every NPC type in the zones: `aggroradius=1`, `assistradius=1`, `npc_aggro=0`. | No aggro: bf50825 `CheckWillAggro` checks the aggro radius per axis and `AIYellForHelp` the assist radius; 0 loads as 70 (`zone/zonedb.cpp:1782-1789`), so 1 is the smallest. `npc_aggro=0` turns off the NPC-to-NPC scan: with it, a Hills gnoll walked to a grizzly and fought it (run `20261204T043118Z`). |
 | `npc_spells_id=0`. | Idle NPCs cast self-buffs at random times. |
 | `maxlevel=0`. | Gnasher_Furgutt's level was a per-spawn roll (10-11). |
 | `loottable_id=0`, `skip_global_loot=1`, the rats included, so corpses are empty. | Loot is rolled per spawn, and a worn drop or a light source in the loot changes the spawn's bytes: in native runs a klicnik worker wore its Fire Beetle Eye (61%) or glowed (light 12). The Rust server ports no loot. |
