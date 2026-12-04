@@ -23,6 +23,8 @@ Optional checks, only for changes that touch them (Brian, 2026-12-03):
 - `--relog`: logging back in (camp, character select, the saved state on re-entry).
 - `--clients 2`: two players on two accounts in the zone at once (central-enys, for central-obxs); see
   [Two clients](#two-clients-central-enys).
+- `--clients 2 --shared-fight`: both players fight the same NPC, and an NPC respawn reaches one of them mid-entry
+  (central-0kxp, for central-166k); see [Two clients, one fight](#two-clients-one-fight-central-0kxp).
 - `run --variant routine`: saving across a server restart (`restart`, then `relog` at the saved pose), on the
   headless client.
 - `compare`: the byte-level, per-opcode comparison with native, against bump-eqemu-rust's
@@ -669,6 +671,65 @@ The hold is `run --variant hold --sealed --second-account --zoning`: both accoun
   - bounded, as in the one-client run: kills 12-42 s, attack off 0.19-0.35 s, camp to logout 29.97-30.05 s,
     character select 0.78-1.14 s after `OP_Logout`.
 
+#### Two clients, one fight (central-0kxp)
+
+`stock-run --clients 2 --shared-fight` has both players fight the same NPC, and reaches a mid-entry case: an NPC
+respawn that happens while one player is between its `OP_ZoneEntry` and its `OP_ClientReady` (Brian, 2026-12-04,
+for central-166k):
+
+```sh
+scripts/qeynos2-journey stock-run --native BUNDLE --clients 2 --shared-fight
+scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clients 2 --shared-fight
+```
+
+The hold is the `--clients 2` hold (`--sealed --second-account`). Not with `--zoning` or `--relog`. The flow, from
+the native runs (the measurements are from the populated-zone native runs on disk and the four shared-fight native
+runs, `20261204T083151Z`, `083908Z`, `084505Z`, `085308Z`):
+
+| Decision | Value | Why |
+| --- | --- | --- |
+| NPC | Spawn 10865 (a_large_rat003), the one-client routine's rat. | It is straight ahead of the seed. Spawn 10863 is nearer the seed (10 units), but 90° to the left (west, the player faces north), and the stock script has no reliable turn. |
+| Targeting | Both clients: run 1.2 s, walk 1.5 s (the routine without sit and stand), then F8, checking the red target bar, up to 3 tries. | After the walk the player is 29-32 units from 10865 and 54-57 from 10863 (native transcripts), so F8 picks 10865. No click: with both players on one path, the other's body could block the measured click at (602, 500). |
+| Solo kill | Clientab targets, waits until Clientcd is at character select, then kills 10865 alone; it writes the chat log's "You have slain" second to `barrier/Clientab.slain`. | The respawn of a kill is the only server event with a known time (10.1-10.9 s after `OP_Death` on native), and only Clientab can kill before Clientcd enters. |
+| Mid-entry | Clientcd sends Enter World 7.0 s after that second (`ENTER_DELAY`). The respawn then reaches it between `OP_ZoneEntry` and `OP_ReqClientSpawn`; the status requires it. | Native, 29 two-client runs: `OP_EnterWorld` to `OP_ZoneEntry` 0.32-0.45 s; the second client's `OP_ZoneEntry` to `OP_ReqClientSpawn` 5.58-6.03 s, then `OP_ClientReady` 30-70 ms later. Enter World at kill + about 7.3 s leaves about 2 s each side; the four runs had the respawn 1.85-3.0 s after the zone entry. Native holds every packet for a client before its ClientReady (bf50825 `zone/client.cpp:1169`, flushed by `CompleteConnect`, `client_packet.cpp:521`), so what the client gets, and when, is checked. |
+| Positions | Clientab stays where its solo kill left it, about 6 units from the rat, and F8s the respawn 12 s after the kill second. Clientcd, after its walk and F8, taps forward (0.3 s) until `/loc` reads y >= 1265 (`SHARED_Y`; the rat is at y 1279), at most 4 taps. | Both must swing from the start. In native run 1 Clientcd was still approaching when Clientab killed, so it never swung and only Clientab could land the kill. A tap moves 9-12 units; the runs ended at y 1265.6-1268.6 after 2 taps. |
+| Who attacks when | Each touches `barrier/CHARACTER.target`, waits for the other's, then `/attack on`: both start together. | Either can land the final blow, and each sees the other swing. |
+| Fight end | "You have slain", or "has been slain by" (the other player's kill: "a large rat has been slain by Clientab!"), or the target-gone check. Neither client sends `/attack off` after a kill: the client stops its own auto attack. | |
+| End | Each camps, then Quits to server select. | The one-client routine's end. |
+
+How native shares out the kill (bf50825 `zone/attack.cpp`, `NPC::Death`): `OP_Death` goes to every client and names
+the final blow as `killer_id`; the experience goes to the top damager on the hate list (`GetDamageTopOnHateList`,
+the final blow's damage included), so the two can differ (native run 3: Clientcd landed it, Clientab got the
+experience); every client on the hate list gets its own rest state and extended-target clear (`RemoveFromTargets`).
+Native sends no client an `OP_Damage` of the other player's: each sees the other's swings as `OP_Animation`.
+
+- **Status:** `PASS` when both sessions passed, the hold passed, each saw the other (`peer_seen`) in one zone session,
+  both were sent the shared target's `OP_Death` within the fight cap of the later attack on, the mid-entry case was
+  reached, and both camped and logged out.
+- **Comparison** (`stockcompare.compare_shared`), against `stock-client/references-two-shared/` (promoted by hand; a
+  Rust run refuses to start without one that reached the shared kill and the mid-entry case). References are pooled
+  by role, not by character, so either client may land the kill:
+  - every reference client, exact where they all agree: the target and native's health reply, one attack on, the
+    death, the death set from `OP_Death` without the experience packets (`OP_Death`, `OP_MobRename`, `OP_RestState`,
+    `OP_XTargetResponse`, `OP_DeleteSpawn`), the packets in the 2 s after the set (`OP_TargetHoTT`, the corpse's
+    `OP_DeleteSpawn`), the logout set, no `OP_Damage` naming the other player, the other's swings seen as
+    `OP_Animation`, attack off within 1 s, and the server types per stream (missing: every reference client got it;
+    extra: none did);
+  - the final blow's role (self or the other player): `OP_Death`'s fields and the sequence from the target to the
+    logout;
+  - the experience's role: its packets (`OP_SimpleMessage`, `OP_ExpUpdate`); and its `OP_ExpUpdate` body against the
+    same character's references that got the experience, when any did (the body is the character's total: Clientab's
+    includes its solo kill, 0x75 against Clientcd's 0x3a);
+  - exactly one client gets the experience;
+  - mid-entry: reached; the respawn before `OP_ReqClientSpawn`; what Clientcd was sent about the respawned rat from
+    its `OP_ZoneEntry` to 1 s after its `OP_ClientReady`, by opcode and before or after the ready: two
+    `OP_ClientUpdate`s about 3.2 s before it, then `OP_ClientUpdate` and the held `OP_ZoneEntry` 20-30 ms after it;
+  - per character: the zone-entry spawn list, `peer_seen`, the login and world disconnects answered;
+  - bounded: the kill within the cap, camp to logout 29.5-30.5 s, character select within 2 s.
+- **Reported, not checked:** the hit and swing counts; the same-tick packets before `OP_Death` (`death_tick`: with two
+  attackers native sends the last swing round in the death's tick, such as `OP_Animation`, `OP_PlayerStateAdd`,
+  `OP_TargetHoTT`, `OP_HPUpdate` and the rat's `OP_Damage`; native run 3); the solo kill's death set.
+
 #### Populated zones (central-w70t)
 
 Qeynos2 and Qeynos Hills carry their full spawn content in every hold (Brian, 2026-12-04): 184 NPCs in Qeynos2,
@@ -746,6 +807,7 @@ tick in one death set, now left out:
 | `references-zoning/` | `20261204T043851Z-9cb724`, `045746Z-c05a1d`, `051642Z-0958e7` |
 | `references-two/` | `20261204T044725Z-bc7436`, `050632Z-ea1180`, `052521Z-d563f3` |
 | `references-two-zoning/` | `20261204T045133Z-ad56ad`, `051039Z-075043`, `052929Z-04c566` |
+| `references-two-shared/` (central-0kxp) | `20261204T083908Z-7dcf99`, `084505Z-365e41`, `085308Z-5c422f` |
 
 Earlier fixture versions, each found by a native run: v1 left loot worn (spawn bytes varied with the roll); v2 left
 loot carried (a light source changed the light byte); v3 left aggro on (an aggro radius of 0 loads as 70: a Hills
