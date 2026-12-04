@@ -701,6 +701,11 @@ The hold is `run --variant hold --sealed --second-account --zoning`: both accoun
   - bounded, as in the one-client run: kills 12-42 s, attack off 0.19-0.35 s, camp to logout 29.97-30.05 s,
     character select 0.78-1.14 s after `OP_Logout`.
 
+  With the return after the level-up (central-4ahh), the references are the native runs `20261204T195940Z-84552b`,
+  `201218Z-fa03a7` and `202448Z-029f17`; each compared with the other two lists no differences, and so does a fourth
+  native run (`20261204T190405Z`). In all four, Clientab's third session entered at level 2, with the HP and endurance
+  the Hills had last sent (35/43, 33/42, 31/42, 33/42) and max HP 58 at its ready.
+
 #### Two clients, one fight (central-0kxp)
 
 `stock-run --clients 2 --shared-fight` has both players fight the same NPC, and reaches a mid-entry case: an NPC
@@ -734,9 +739,13 @@ the final blow's damage included), so the two can differ (native run 3: Clientcd
 experience); every client on the hate list gets its own rest state and extended-target clear (`RemoveFromTargets`).
 Native sends no client an `OP_Damage` of the other player's: each sees the other's swings as `OP_Animation`.
 
-The references (below) have each client land the final blow, and the experience go to the other player in two of
-the three. Each compared with the other two lists no differences; so do native runs 2-5 of the earlier flows
-(`references-retired/0kxp-early-flow/` holds runs 2-4). Run 6 lists Clientab's missing swing: its approach overshot.
+The central-0kxp references had each client land the final blow, and the experience go to the other player in two
+of the three. Each compared with the other two listed no differences; so did native runs 2-5 of the earlier flows
+(`references-retired/0kxp-early-flow/` holds runs 2-4). Run 6 listed Clientab's missing swing: its approach overshot.
+Since central-4ahh the references play the staggered camps (`20261204T195401Z-9e831f`, `201912Z-1a3699`,
+`203201Z-3ba4ee`); each compared with the other two lists no differences. Of the four native runs of that flow, one
+(`20261204T200628Z`) missed the mid-entry window, and so cannot be a reference. Its camps matched the
+references. The central-0kxp references are in `references-retired/pre-4ahh-shared/`.
 
 - **Status:** `PASS` when both sessions passed, the hold passed, each saw the other (`peer_seen`) in one zone session,
   both were sent the shared target's `OP_Death` within the fight cap of the later attack on, the mid-entry case was
@@ -938,8 +947,12 @@ tick in one death set, now left out:
 | `references/` (one client and `--relog`) | `20261204T044234Z-e926fa`, `050127Z-0482ba`, `052024Z-2ffe12` |
 | `references-zoning/` | `20261204T043851Z-9cb724`, `045746Z-c05a1d`, `051642Z-0958e7` |
 | `references-two/` | `20261204T044725Z-bc7436`, `050632Z-ea1180`, `052521Z-d563f3` |
-| `references-two-zoning/` | `20261204T045133Z-ad56ad`, `051039Z-075043`, `052929Z-04c566` |
-| `references-two-shared/` (central-0kxp) | `20261204T094934Z-f16eac`, `095502Z-182f7e`, `100057Z-40d255` |
+| `references-two-zoning/` (central-4ahh: the return after the level-up) | `20261204T195940Z-84552b`, `201218Z-fa03a7`, `202448Z-029f17` |
+| `references-two-shared/` (central-4ahh: the staggered camps) | `20261204T195401Z-9e831f`, `201912Z-1a3699`, `203201Z-3ba4ee` |
+
+The two-zone and shared-fight flows changed in central-4ahh, so those references were re-recorded with the flows
+of Stack `8d2ea32`. Their earlier references are in `references-retired/pre-4ahh-two-zoning/` (central-w70t's) and
+`references-retired/pre-4ahh-shared/` (central-0kxp's).
 
 Earlier fixture versions, each found by a native run: v1 left loot worn (spawn bytes varied with the roll); v2 left
 loot carried (a light source changed the light byte); v3 left aggro on (an aggro radius of 0 loads as 70: a Hills
