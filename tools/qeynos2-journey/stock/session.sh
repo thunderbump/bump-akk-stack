@@ -268,7 +268,8 @@ if [ "$shared" = 1 ]; then
     # Close in before the shared attack, so both clients swing from the start: Clientab stands about 6 units from
     # the rat after its solo kill, while the walk leaves Clientcd about 30 away (native run 1, 20261204T083151Z, it
     # was still approaching when Clientab killed). Tap forward until /loc reads y >= SHARED_Y: the rat is at y 1279,
-    # 11.4 units from y 1268 (native swung from 13.7, but the first Rust run, 20261204T091227Z, was too far at 14.2).
+    # 11.4 units from y 1268, inside melee reach 14.0 (bf50825 zone/aggro.cpp:1113 CombatRange; the first Rust run,
+    # 20261204T091227Z, stopped at 14.3).
     # A 0.2 s running tap moves about 7 units, so the last one stops short of the rat. A tap of under 4 units means the
     # client is still walking (the run toggle after the walk went unregistered in that Rust run, so each 0.3 s tap
     # moved 1.3-4.7 units): toggle run once, held for more than a frame. At most 6 taps.
