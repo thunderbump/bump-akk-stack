@@ -75,6 +75,9 @@ def content_sql(variant: str, zoning: bool = False, second_account: bool = False
         #   casting, and a fixed level (maxlevel above level is a per-spawn roll).
         "UPDATE npc_types SET aggroradius=0, assistradius=0, npc_spells_id=0, maxlevel=0 WHERE id IN "
         f"(SELECT e.npcID FROM spawnentry e JOIN spawn2 s ON s.spawngroupID=e.spawngroupID WHERE s.zone IN ({zones}))",
+        # - no NPC wears its loot: equipped drops are rolled per spawn and change the spawn's appearance bytes
+        #   (a klicnik worker's Fire Beetle Eye, 61%). The loot itself stays.
+        "UPDATE lootdrop_entries SET equip_item=0",
         f"UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber IN ({F.ZONE_ID},{F.HILLS_ZONE_ID}) AND version=0",
         "UPDATE rule_values SET rule_value='false' WHERE rule_name IN ('Zone:UseZoneController','Bots:Enabled',"
         "'Analytics:CrashReporting','Zone:StateSavingOnShutdown')",
