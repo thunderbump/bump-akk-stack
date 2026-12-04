@@ -802,7 +802,10 @@ applies to both, as to every one-client round.
     `OP_MobHealth` for the target within 5 ms of every hit and of no miss;
   - the one-client rules and the facing check, the fight starting at the first Kick: it engages the rat.
   - Two kicks can rarely kill the 11 HP rat (6 + 5). Native sends that final blow as `OP_Death` naming the player,
-    with no `OP_Damage`; it counts as the Kick's reply (outcome `kill`, its damage within the same bound). The fight
+    with no `OP_Damage`; it counts as the Kick's reply (outcome `kill`). Its attack skill (`Death_Struct` offset 20,
+    `SkillDamageTypes[Kick]`) must be 30 (`kick.kill_skill_30`) and its damage 1-6, never 0 (central-7q0u; bf50825
+    `zone/attack.cpp:2595`, `common/eq_constants.h`; native's melee kills carry 0). No native reference has a Kick
+    kill yet. The fight
     then starts at the first Kick, and the round has no `/attack on`, so it lists the attack's differences: run it
     again.
   - Reported, not checked: the damage roll within that bound, the interval between kicks (native 8.69-8.74 s, the client's own reuse time), and the force. Native sets the force only on a hit that
