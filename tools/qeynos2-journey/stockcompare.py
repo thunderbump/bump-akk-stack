@@ -126,7 +126,10 @@ def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: f
         out["kill_within_cap"] = end is not None and end - start <= fight_cap
         if deaths:
             d = deaths[0]["t"]
-            burst = [r for r in zone if r["dir"] == "s2c" and abs(r["t"] - d) < 0.005 and nm(r) != "OP_ClientUpdate"]
+            # The aggro meter is the client's timer: its update joined the set in 1 of 6 native deaths
+            # (central-w70t relog reference 20261204T052024Z, round 2).
+            burst = [r for r in zone if r["dir"] == "s2c" and abs(r["t"] - d) < 0.005
+                     and nm(r) not in ("OP_ClientUpdate", "OP_AggroMeterTargetInfo", "OP_AggroMeterUpdate")]
             # The set ends with OP_DeleteSpawn for id 0, which native sometimes sends in a packet of its own
             # (32 ms later in a 2026-12-02 native relog run).
             if not any(nm(r) == "OP_DeleteSpawn" and body(r)[:4] == bytes(4) for r in burst):
