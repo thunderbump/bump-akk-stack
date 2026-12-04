@@ -216,14 +216,12 @@ target_rat target
 fight(){
   r=$1; slain_before=$(chat | grep -c "You have slain")
   if [ "$r" = shared ]; then peer_before=$(chat | grep -c "has been slain by"); fi
-  until_before=$([ -n "$FIGHT_UNTIL" ] && chat | grep -cE "$FIGHT_UNTIL")
   if [ "$2" != noattack ]; then T attack_on_$r; cmd "/attack on"; fi
   if [ "${TWO_ZONES:-0}" = 1 ] && [ "${ZONING:-0}" != 1 ]; then touch /barrier/$CHAR.attack; fi
   taps=0; seen=$(chat | grep -c "too far away"); behind=$(chat | grep -c "cannot see your target")
   start=$(date +%s); kill=missing
   while [ $(( $(date +%s) - start )) -lt $CAP ]; do
     [ "$(chat | grep -c "You have slain")" -gt $slain_before ] && { kill=seen; break; }
-    if [ -n "$FIGHT_UNTIL" ] && [ "$(chat | grep -cE "$FIGHT_UNTIL")" -gt "$until_before" ]; then kill=until; break; fi
     if [ "$r" = shared ] && [ "$(chat | grep -c "has been slain by")" -gt "$peer_before" ]; then kill=peer_slain; break; fi
     # A server that sends no death message: the rat just leaves the target window. Give the message 2 s, then move on.
     if [ $(( $(date +%s) - start )) -gt 4 ]; then
@@ -257,7 +255,6 @@ fight(){
   fi
   T fight_end_${r}_kill_$kill; shot fight-end-$r
   if [ "$r" = shared ]; then S "kill_shared=$kill taps_shared=$taps"; else S "kill$r=$kill taps$r=$taps"; fi
-  [ $kill = until ] && return
   if [ $kill != seen ] && [ $kill != peer_slain ]; then T attack_off_$r; cmd "/attack off"; sleep 2; fi
   sleep 3
 }
@@ -309,12 +306,30 @@ kick_round(){
   sleep 2; shot kicks
   [ "$(chat | grep -c "You have slain")" -ge 1 ] || fight 1
 }
-# Target change (stock-run --target-change, central-k2i1): after the first swing at spawn 10865, target spawn 10863
-# without a new /attack on, clear the target, then target 10865 again (F8: it is the nearest NPC, in melee reach).
-SWING='You (try to )?(punch|hit|crush|strike|kick|bash|slash|pierce) a large rat'
+# Target change (stock-run --target-change, central-k2i1): after the first hit on spawn 10865, target spawn 10863
+# (a_large_rat001) without a new /attack on, clear the target, then target 10865 again with F8 (the nearest NPC).
+# The chat log lags by seconds (1.7 s in native exploration run 20261204T124934Z) and the next swing comes 3 s after
+# the first, so the first hit is read from the target bar: its right end turns dark once the rat is below full health.
+first_hit(){
+  T attack_on_swing; cmd "/attack on"
+  taps=0; seen=$(chat | grep -c "too far away"); next=0; start=$(date +%s)
+  while [ $(( $(date +%s) - start )) -lt $CAP ]; do
+    xwd -root -silent | convert xwd:- /tmp/h.png
+    [ "$(convert /tmp/h.png -crop 6x4+556+510 -format "%[fx:(mean.r-mean.b)<0.05?1:0]" info:)" = 1 ] && break
+    far=$(chat | grep -c "too far away")
+    if [ $far -gt $seen ] && [ $taps -lt 12 ] && [ "$(date +%s)" -ge $next ]; then
+      taps=$((taps + 1)); T tap_swing_${taps}_down; xdotool keydown Up; sleep 0.3; xdotool keyup Up
+      seen=$far; next=$(( $(date +%s) + 3 ))
+    fi
+    sleep 0.3
+  done
+  T first_hit_seen; shot first-hit
+  S "first_hit_taps=$taps"
+  [ $(( $(date +%s) - start )) -lt $CAP ] || fail first_hit
+}
 fastcmd(){ xdotool key --delay 40 Return; sleep 0.2; xdotool type --delay 25 "$1"; sleep 0.1; xdotool key --delay 40 Return; }
 change_round(){
-  FIGHT_UNTIL="$SWING" fight swing
+  first_hit
   T target_other; fastcmd "/tar a_large_rat001"; sleep 1; xdotool mousemove 700 250; sleep 0.3; shot 10-other
   sleep 7
   T target_clear; xdotool key --delay 80 Escape; sleep 1; shot 11-cleared; sleep 5
