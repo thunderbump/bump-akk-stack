@@ -791,25 +791,35 @@ applies to both, as to every one-client round.
 
 **Comparison**, against `stock-client/references-kick/` and `references-target-change/` (promoted by hand; a Rust run refuses to start without one), with the one-client rules and these:
 
-- **Kick (`--kick`, central-k2i1, for central-kjew).** Each `OP_CombatAbility` names the target, attack 100 and
-  skill 30. The check compares the request count, request bytes (target ID by role) and player animations where
-  the references agree. Each kick needs a type-30 `OP_Damage` reply within 1 s. For the same kick number and
-  outcome, the reply bytes after damage and the presence of a health update must match where references agree.
-  Native exploration run `20261204T115418Z-e858af-native-14b2d696` sent three kicks. Native answered in 18-24 ms
-  with player animation 01 at speed 0a and spell 0x0000ffff. The hit did 3 damage with zero force and heading,
-  followed by the rat's health. Both misses did zero damage with force 0.1 and no health update. The first kick
-  engaged the rat (`OP_RestState` and `OP_XTargetResponse`). The report includes damage and time between kicks.
-  The stock client refuses early and out-of-range kicks itself. It sends nothing, so neither native's silent range
-  return nor its "Ability recovery time not yet met." reply is reachable.
-- **Target change (`--target-change`, central-k2i1, for central-dhsr).** In native run
-  `20261204T124934Z-72fc6d-native-14b2d696`, the server echoed the target command for spawn 10863 and sent
-  its health after the client's mouse target. The first "too far away" message (string 303) came 1.23 s after
-  the switch. Two more followed at 3 s intervals. After Esc the player's swings stopped while the rat kept biting.
-  On retargeting 10865 the client received its health and the player's killing blow followed within 45 ms.
-  The comparison checks the switched spawn, health reply, command echo, target clear, swings while cleared and
-  any new attack-on through death wherever all references agree. It requires at least two swings at the switched
-  target (a range message or player damage). The first swing after switching and the first after retargeting must
-  each arrive within 3.5 s, one swing round plus slack. A death naming the player as killer counts on retarget.
+- **Kick (`--kick`, for central-kjew):**
+  - exact where every reference agrees: the number of `OP_CombatAbility` requests (2) and their bytes, with the
+    target by role (`640000001e000000`: attack 100, skill 30); the player's `OP_Animation` within 5 ms of each reply
+    (`010a`, Kick at speed 10);
+  - each Kick answered with an `OP_Damage` of type 30 from the player on the target within 1 s (native 5-24 ms);
+  - per Kick number and outcome (hit or miss): the reply's bytes after the force (heading, pitch and the rest), and
+    whether `OP_MobHealth` for the target follows within 5 ms (after every hit, never after a miss);
+  - the one-client rules and the facing check, the fight starting at the first Kick: it engages the rat.
+  - Reported, not checked: the damage (base 3 times the mitigation roll; native 1-6, so two kicks can rarely kill the
+    11 HP rat, and that round then has no `/attack on` and lists differences: run it again), the interval between
+    kicks (native 8.69-8.74 s, the client's own reuse time), and the force. Native sets the force only on a hit that
+    wins `Combat:MeleePushChance`, at 0.02; otherwise its static damage packet keeps the last force, 0.0 before any
+    push and 0.1 after the rat's (bf50825 `zone/attack.cpp:4511-4553`; found by the bump-eqemu-rust kjew review).
+- **Target change (`--target-change`, for central-dhsr):**
+  - exact where every reference agrees: the switched spawn (`a_large_rat (spawn2 10863)`), its `OP_MobHealth`, the
+    echo of the client's `OP_TargetCommand`, the target clear (`OP_TargetMouse` 0), no swing while cleared, and no
+    new `OP_AutoAttack` on from the switch to the death;
+  - native swings at the switched rat, out of reach, as "too far away" (`OP_SimpleMessage` string 303): the first
+    within 3.5 s of the switch (native 1.47-1.76 s), at least 2 in all (native 3);
+  - after the re-target, the player's first swing at 10865 (`OP_Damage`, or `OP_Death` naming the player) within
+    3.5 s (native 42-52 ms: the swing timer had long run out).
+
+References (Stack 5a2f409's flows), each PASS with nothing dropped; each compared with the other two lists no
+differences:
+
+| Folder | Runs |
+| --- | --- |
+| `references-kick/` | `20261204T132016Z-845a9b`, `132928Z-3a4ff2`, `133723Z-b2cac8` |
+| `references-target-change/` | `20261204T132420Z-54cfee`, `133324Z-054d8d`, `134131Z-6671ae` |
 
 #### Populated zones (central-w70t)
 
