@@ -329,10 +329,22 @@ first_hit(){
   S "first_hit_taps=$taps"
   [ $(( $(date +%s) - start )) -lt $CAP ] || fail first_hit
 }
-fastcmd(){ xdotool key --delay 40 Return; sleep 0.2; xdotool type --delay 25 "$1"; sleep 0.1; xdotool key --delay 40 Return; }
+fastcmd(){ xdotool key --delay 40 Return; sleep 0.2; xdotool type --delay 40 "$1"; sleep 0.1; xdotool key --delay 40 Return; }
+# full_bar: the target bar's right end is red, so the target is at full health (spawn 10863, not the hit 10865).
+full_bar(){ xwd -root -silent | convert xwd:- /tmp/f.png
+  [ "$(convert /tmp/f.png -crop 6x4+556+510 -format "%[fx:(mean.r-mean.b)>0.25?1:0]" info:)" = 1 ]; }
 change_round(){
   first_hit
-  T target_other; fastcmd "/tar a_large_rat001"; sleep 1; xdotool mousemove 700 250; sleep 0.3; shot 10-other
+  # Typed at 25 ms a key, the name lost a character once ("I don't see anyone by that name", native run
+  # 20261204T141156Z): retry once while the bar still shows the hit rat.
+  for try in 1 2; do
+    T target_other_$try; fastcmd "/tar a_large_rat001"; sleep 1; xdotool mousemove 700 250; sleep 0.3
+    full_bar && break
+  done
+  # A server that ignores /tar (no OP_TargetCommand echo) leaves the client on 10865: carry on, so the comparison
+  # lists the switch's differences.
+  full_bar && switched=1 || switched=0
+  shot 10-other; S "target_other_tries=$try target_other_switched=$switched"
   sleep 7
   T target_clear; xdotool key --delay 80 Escape; sleep 1; shot 11-cleared; sleep 5
   T target_again; xdotool key --delay 80 F8; sleep 1; xdotool mousemove 700 250; sleep 0.3; shot 12-again
