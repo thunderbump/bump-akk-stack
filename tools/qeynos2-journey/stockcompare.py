@@ -805,11 +805,14 @@ def shared_round(zone, world, nm, labels, player, peer):
         killer = int.from_bytes(body[4:8], "little")
         roles = {player: "self", peer: "peer", entity: "target"}
         who = "self" if killer == player else "peer" if killer == peer else f"entity {killer}"
-        # The death set starts at OP_Death: with two attackers native sends the last swing round in the same tick,
-        # before it (Animation, PlayerStateAdd, TargetHoTT, HPUpdate, Damage; native run 3, 20261204T084505Z).
-        # Those are reported as death_tick, not compared.
+        # The death set is what follows OP_Death within DEATH_SET_S. With two attackers native sends the last swing
+        # round in the same tick, before OP_Death (Animation, PlayerStateAdd, TargetHoTT, HPUpdate, Damage; native run
+        # 3, 20261204T084505Z): reported as death_tick, not compared. Its order is not stable: native run 5
+        # (20261204T092432Z) sent one client's OP_XTargetResponse 32 ms later, after the id-0 OP_DeleteSpawn, so the
+        # set is compared as a multiset (compare_shared).
         tick = death_burst(zone, nm, d)
-        burst = tick[tick.index(death):]
+        at = fight.index(death)
+        burst = [r for r in fight[at:] if r["dir"] == "s2c" and r["t"] <= d + DEATH_SET_S and nm(r) not in DEATH_TIMERS]
         out.update(death_t=d, kill_s=round(d - on[-1], 2), final_blow=who, death_fields=format_death(body, entity, who),
                    death_tick=[nm(r) for r in tick[:tick.index(death)]],
                    death_set=[nm(r) for r in burst], death_set_end_t=max(r["t"] for r in burst),
@@ -817,10 +820,12 @@ def shared_round(zone, world, nm, labels, player, peer):
         off = next((r for r in fight if r["dir"] == "c2s" and nm(r) == "OP_AutoAttack" and r["t"] >= d
                     and r["body"].startswith("00")), None)
         out["attack_off_s"] = round(off["t"] - d, 3) if off else None
-        out["after_death"] = [nm(r) for r in fight if r["dir"] == "s2c" and d <= r["t"] <= d + 2
-                              and nm(r) not in DEATH_TIMERS and r not in tick]
+        out["after_death"] = [nm(r) for r in fight if r["dir"] == "s2c" and d + DEATH_SET_S < r["t"] <= d + 2
+                              and nm(r) not in DEATH_TIMERS]
+        # Swings from the target on, not this client's own attack on: the other's first swing can come first (native
+        # run 5: Clientcd attacked 95 ms before Clientab, whose first hit killed).
         for r in fight:
-            if r["dir"] != "s2c" or not on[-1] <= r["t"] <= d:
+            if r["dir"] != "s2c" or r["t"] > d:
                 continue
             payload = bytes.fromhex(r.get("body") or "")
             first = roles.get(int.from_bytes(payload[:2], "little"), "other")
@@ -903,14 +908,16 @@ def shared_facts(transcript, names, characters, fight_cap, roster):
 # The death set's experience packets: native sends them to the top damager only (OP_SimpleMessage is its
 # "You gain experience" line).
 EXP_PACKETS = ("OP_SimpleMessage", "OP_ExpUpdate")
+CHANCE_TYPES = {"OP_Damage", "OP_SimpleMessage", "OP_AggroMeterUpdate"}
 
 
 def death_set_without_exp(shared):
-    return [op for op in shared["death_set"] if op not in EXP_PACKETS]
+    """The death set's packets other than the experience, as a multiset (sorted): their order is not stable."""
+    return sorted(op for op in shared["death_set"] if op not in EXP_PACKETS)
 
 
 def exp_packets(shared):
-    return [op for op in shared["death_set"] if op in EXP_PACKETS]
+    return sorted(op for op in shared["death_set"] if op in EXP_PACKETS)
 
 
 def peer_damage_sent(shared):
@@ -951,9 +958,15 @@ def compare_shared(run, references):
             spawn_checks(mine, theirs, client_check)
             # Server types against every reference client: which combat packets a client gets follows the rolls
             # (native run 3: Clientcd's only hit was the killing blow, so it got no OP_Damage, and no experience).
+            # Whether a client gets OP_Damage, OP_SimpleMessage or OP_AggroMeterUpdate at all follows the rolls and its
+            # role (native run 3's Clientcd got none), and the role checks below cover them: not required as missing.
             pooled = [v for r in references for v in r["clients"].values()]
             for diff in server_type_differences(mine, pooled, STOCK_STREAMS):
-                client_check(diff["check"], diff["run"], diff["native"])
+                run_types = diff["run"]
+                if diff["check"].endswith("_missing"):
+                    run_types = [t for t in run_types if t not in CHANCE_TYPES]
+                if run_types:
+                    client_check(diff["check"], run_types, diff["native"])
             for key in ("login_disconnects_answered", "world_disconnects_answered"):
                 check_agreed(client_check, key, mine[key], [v[key] for v in theirs])
         client_check("peer_seen", mine["peer_seen"], True)
