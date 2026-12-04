@@ -212,6 +212,13 @@ LOG_LIMIT_BYTES = 64 * 1024 * 1024
 
 
 RAT_XYZ = (-935.0, 1194.0, 9.125)  # spawn 10863's position
+# Parity switches (central-w70t; Brian, 2026-12-04): each hides a native behaviour the Rust server does not port yet,
+# identically on both servers, so the populated zones stay deterministic. Native applies native.PARITY_SQL[name]
+# in this order (no_npc_quests deletes the zones' NPC scripts instead); bump-eqemu-rust's content export keys off the
+# same names. Every switch is on; dropping one from this tuple turns native's behaviour back on to check its port.
+PARITY_SWITCHES = ("no_day_night_spawns", "no_npc_movement", "no_aggro", "no_npc_spells", "fixed_npc_level",
+                   "no_loot", "no_npc_quests")
+
 # What a stock-client hold's NPCs do, the same on both servers (Brian, 2026-12-02, for the scripted client);
 # hold manifests copy it. Both zones carry their full spawn content (central-w70t). native.content_sql gives every
 # spawn pathgrid 0 (no spawn has a roam box) and every NPC type aggro radius 0, and npc_type 2011 FleeingImmunity
@@ -226,6 +233,7 @@ HOLD_FIXTURE = {
     "rats_path_when_idle": False,
     "npcs_flee": False,
     "npcs_aggro": False,
+    "parity_switches": list(PARITY_SWITCHES),
     "respawn_seconds": 10,  # both rats, both servers: the log-back-in round fights the respawned rat (central-expg)
 }
 

@@ -673,18 +673,27 @@ still and quiet, identically on native (`native.content_sql`) and Rust (bump-eqe
 SQL). After zone-in, native sends nothing from its NPCs: per spawn one `OP_ZoneEntry`, one `OP_ClientUpdate` at
 the client's ready, a few `OP_ChangeSize` and `OP_SendFindableNPCs`, and `OP_Untargetable` in the Hills.
 
-| Fixture rule | Why |
-| --- | --- |
-| Full spawn2/spawngroup/spawnentry/npc_types content, under native's own expansion and content-flag gates (`Expansion:CurrentExpansion` 9; about 40 Qeynos2 rows stay out). | Brian's scope. |
-| Every spawn `pathgrid=0`; no spawn has a roam box. | Stationary. |
-| Every NPC type in the zones: `aggroradius=1`, `assistradius=1`, `npc_aggro=0`. | No aggro: bf50825 `CheckWillAggro` checks the aggro radius per axis and `AIYellForHelp` the assist radius; 0 loads as 70 (`zone/zonedb.cpp:1782-1789`), so 1 is the smallest. `npc_aggro=0` turns off the NPC-to-NPC scan: with it, a Hills gnoll walked to a grizzly and fought it (run `20261204T043118Z`). |
-| `npc_spells_id=0`. | Idle NPCs cast self-buffs at random times. |
-| `maxlevel=0`. | Gnasher_Furgutt's level was a per-spawn roll (10-11). |
-| `loottable_id=0`, `skip_global_loot=1`, the rats included, so corpses are empty. | Loot is rolled per spawn, and a worn drop or a light source in the loot changes the spawn's bytes: in native runs a klicnik worker wore its Fire Beetle Eye (61%) or glowed (light 12). The Rust server ports no loot. |
-| The 7 Hills spawns with a spawn condition (day/night) are deleted. | Native toggles them on the EQ clock, which follows the wall clock. |
-| Native's hold deletes the NPC scripts in `quests/qeynos2/` and `quests/qeytoqrg/` (each zone's `player.lua` and `quests/global/` stay). | Timers, shouts, proximity and waypoint events; the Rust server runs no quests. |
-| Kept: the spawn-entry chance rolls. | Brian's scope: a rolled spawn may be a different NPC each run (21 Qeynos2 rows, 83 Hills). |
-| Kept: the rat rules (held still, no flee, damage 1/1, the Hills rat 11 HP, spawns 10863 and 10865 respawn in 10 s in a hold). | Unchanged. |
+The fixture's parity-limiting rules are named switches (Brian, 2026-12-04: parity is the objective; a switch comes
+off when its behaviour is ported, and turning it off is how that port is checked). `fixture.PARITY_SWITCHES` lists
+them, all on, and every hold manifest records them (`fixture.parity_switches`); `native.PARITY_SQL` holds each one's
+SQL, applied in that order; bump-eqemu-rust's content export mirrors them by name.
+
+| Switch | What native does with it on | The native behaviour it hides | Why it is on |
+| --- | --- | --- | --- |
+| `no_day_night_spawns` | Deletes the zones' spawn2 rows with a spawn condition (7 Hills rows). | Day/night spawns, toggled by spawn events on the EQ clock. | The EQ clock follows the wall clock, so which spawns exist would vary per run. |
+| `no_npc_movement` | `spawn2.pathgrid=0` (no spawn has a roam box). | NPCs walking their path grids. | NPC movement is not ported. |
+| `no_aggro` | Every zone NPC type: `aggroradius=1`, `assistradius=1`, `npc_aggro=0`. | Proximity aggro on players and NPCs, and assist calls. | Not ported. bf50825 checks the aggro radius per axis (`CheckWillAggro`) and the assist radius (`AIYellForHelp`); 0 loads as 70 (`zone/zonedb.cpp:1782-1789`), so 1 is the smallest. With `npc_aggro` on, a Hills gnoll walked to a grizzly and fought it (run `20261204T043118Z`). |
+| `no_npc_spells` | `npc_spells_id=0`. | NPC spell casting, such as idle self-buffs. | Not ported; idle casts come at random times. |
+| `fixed_npc_level` | `maxlevel=0`. | A per-spawn level roll (Gnasher_Furgutt, 10-11). | Not ported. |
+| `no_loot` | `loottable_id=0`, `skip_global_loot=1`, the rats included, so corpses are empty. | Loot, and its effect on a spawn: worn drops and light sources show in the spawn's bytes (a klicnik worker's Fire Beetle Eye, 61%; light 12). | Not ported. |
+| `no_npc_quests` | Native's hold deletes the NPC scripts in `quests/qeynos2/` and `quests/qeytoqrg/`; each zone's `player.lua` and `quests/global/` stay. No SQL. | Quest-driven NPC timers, shouts, emotes, proximity and waypoint events. | The Rust server runs no quests. |
+
+Not switches:
+- Full spawn2/spawngroup/spawnentry/npc_types content, under native's own expansion and content-flag gates
+  (`Expansion:CurrentExpansion` 9; about 40 Qeynos2 rows stay out): Brian's scope.
+- The spawn-entry chance rolls stay: a rolled spawn may be a different NPC each run (21 Qeynos2 rows, 83 Hills).
+- The rat rules: held still, no flee, damage 1/1, the Hills rat 11 HP, spawns 10863 and 10865 respawn in 10 s in a
+  hold.
 
 Names carry native's MakeNameUnique suffix, which follows spawn order and earlier rolls. Spawngroup 7678 also
 spawns 10862 and 10864 first, so 10863 is a_large_rat001 and 10865 a_large_rat003; the Hills rat's suffix varies

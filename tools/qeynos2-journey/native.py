@@ -59,27 +59,36 @@ SECOND_RAT_SPAWN_ID = 10865  # the Rust hunting modes' second rat (bump-eqemu-ru
 POLL = 0.5  # each transcript read decodes the whole capture so far: keep it off the one CPU
 
 
+_ZONES = f"'{F.ZONE_NAME}','{F.HILLS_ZONE_NAME}'"
+_ZONE_NPCS = f"(SELECT e.npcID FROM spawnentry e JOIN spawn2 s ON s.spawngroupID=e.spawngroupID WHERE s.zone IN ({_ZONES}))"
+# The SQL of each parity switch (fixture.PARITY_SWITCHES; README "Populated zones"). Both zones keep native's full
+# spawn content; each switch hides one native behaviour the Rust server does not port yet.
+PARITY_SQL = {
+    # Native toggles day/night spawns (7 Hills rows) on the EQ clock, which follows the wall clock.
+    "no_day_night_spawns": [f"DELETE FROM spawn2 WHERE zone IN ({_ZONES}) AND _condition<>0"],
+    # Path grids (no spawn has a roam box).
+    "no_npc_movement": [f"UPDATE spawn2 SET pathgrid=0 WHERE zone IN ({_ZONES})"],
+    # An aggro and assist radius of 1 (zone/aggro.cpp CheckWillAggro's range check, AIYellForHelp's assist range;
+    # 0 loads as 70, zone/zonedb.cpp:1782-1789) and no NPC-to-NPC scan (npc_aggro: a Hills gnoll walked to a grizzly
+    # and fought it, run 20261204T043118Z).
+    "no_aggro": [f"UPDATE npc_types SET aggroradius=1, assistradius=1, npc_aggro=0 WHERE id IN {_ZONE_NPCS}"],
+    # Idle NPCs cast self-buffs at random times.
+    "no_npc_spells": [f"UPDATE npc_types SET npc_spells_id=0 WHERE id IN {_ZONE_NPCS}"],
+    # maxlevel above level is a per-spawn level roll.
+    "fixed_npc_level": [f"UPDATE npc_types SET maxlevel=0 WHERE id IN {_ZONE_NPCS}"],
+    # Loot, global loot included, is rolled per spawn, and a worn drop or a light source in the loot
+    # (zone/npc.cpp:836-850) changes the spawn's bytes (a klicnik worker's Fire Beetle Eye, 61%).
+    "no_loot": [f"UPDATE npc_types SET loottable_id=0, skip_global_loot=1 WHERE id IN {_ZONE_NPCS}"],
+    # No SQL: NativeJourney.configure deletes the zones' NPC scripts (timers, shouts, proximity, waypoints).
+    "no_npc_quests": [],
+}
+
+
 def content_sql(variant: str, zoning: bool = False, second_account: bool = False) -> str:
     zoning_seed = zoning and not second_account
     start = F.ZONING_START_XYZ if zoning_seed else F.SEED_XYZ
     heading = F.ZONING_START_HEADING if zoning_seed else F.SEED_HEADING
-    zones = f"'{F.ZONE_NAME}','{F.HILLS_ZONE_NAME}'"
-    sql = [
-        # Both zones keep native's full spawn content (central-w70t), with a shared fixture that keeps every NPC
-        # still, peaceful and silent, identically on native and Rust (bump-eqemu-rust central-oftr):
-        # - day/night spawns (7 Hills rows) go: native toggles them on the wall-clock EQ time;
-        f"DELETE FROM spawn2 WHERE zone IN ({zones}) AND _condition<>0",
-        # - no NPC paths (no spawn has a roam box);
-        f"UPDATE spawn2 SET pathgrid=0 WHERE zone IN ({zones})",
-        # - no aggro: an aggro and assist radius of 1 (zone/aggro.cpp CheckWillAggro's range check, AIYellForHelp's
-        #   assist range; 0 would load as 70, zone/zonedb.cpp:1782-1789) and no NPC-to-NPC scan (npc_aggro: a Hills
-        #   gnoll walked to a grizzly and fought it, run 20261204T043118Z);
-        # - no idle casting, a fixed level (maxlevel above level is a per-spawn roll), and no loot, global loot
-        #   included: loot is rolled per spawn, and a worn drop or a light source in the loot (zone/npc.cpp:836-850)
-        #   changes the spawn's bytes (a klicnik worker's Fire Beetle Eye, 61%). The Rust server ports no loot.
-        "UPDATE npc_types SET aggroradius=1, assistradius=1, npc_aggro=0, npc_spells_id=0, maxlevel=0, "
-        "loottable_id=0, skip_global_loot=1 WHERE id IN "
-        f"(SELECT e.npcID FROM spawnentry e JOIN spawn2 s ON s.spawngroupID=e.spawngroupID WHERE s.zone IN ({zones}))",
+    sql = [statement for switch in F.PARITY_SWITCHES for statement in PARITY_SQL[switch]] + [
         f"UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber IN ({F.ZONE_ID},{F.HILLS_ZONE_ID}) AND version=0",
         "UPDATE rule_values SET rule_value='false' WHERE rule_name IN ('Zone:UseZoneController','Bots:Enabled',"
         "'Analytics:CrashReporting','Zone:StateSavingOnShutdown')",
@@ -225,9 +234,9 @@ class NativeJourney(guest.Journey):
             (ROOT / name).mkdir(parents=True)
         shutil.copytree(self.native / "opcodes", ROOT / "opcodes")
         shutil.copytree(self.native / "quests", ROOT / "quests")
-        # Fixture (central-w70t): no NPC scripts in the two zones. They move NPCs, shout and emote on timers and
-        # proximity, which the Rust server does not port. Each zone's player script and quests/global stay.
-        for zone in (F.ZONE_NAME, F.HILLS_ZONE_NAME):
+        # Parity switch no_npc_quests: no NPC scripts in the two zones. They move NPCs, shout and emote on timers
+        # and proximity, which the Rust server does not port. Each zone's player script and quests/global stay.
+        for zone in (F.ZONE_NAME, F.HILLS_ZONE_NAME) if "no_npc_quests" in F.PARITY_SWITCHES else ():
             for script in (ROOT / "quests" / zone).iterdir():
                 if not script.name.startswith("player."):
                     script.unlink()
