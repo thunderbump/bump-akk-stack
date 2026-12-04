@@ -10,7 +10,8 @@ namespace, runs ``stock/session.sh``, stops the hold, and compares the transcrip
 ``stock-run --clients 2`` (central-enys) plays two clients on two accounts in one hold: the second client has its
 own instance under ``STATE_ROOT/stock-client/client2/`` (``instance``), which stock-prepare makes from the first.
 With ``--zoning`` (central-iezo), Clientab crosses into Qeynos Hills during Clientcd's fight in Qeynos2. Each
-client plays one fight and camps in its own zone. Both refuse to start outside a loopback-only namespace, run
+client plays one fight; Clientcd camps in Qeynos2, and Clientab returns to Qeynos2 after its level-up and camps there
+(central-4ahh). Both refuse to start outside a loopback-only namespace, run
 eqgame.exe directly without LaunchPad.exe, and use software rendering in user space with their prepared binaries.
 """
 from __future__ import annotations

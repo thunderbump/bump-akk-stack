@@ -1103,7 +1103,8 @@ def parser() -> argparse.ArgumentParser:
                       "under Wine/DXVK (central-igif)")
     srun.add_argument("--zoning", action="store_true",
                       help="cross into Qeynos Hills, target the fixture mob and cross back to camp. With --clients 2, "
-                           "Clientab fights and camps in the Hills while Clientcd does so in Qeynos2. "
+                           "Clientab fights in the Hills while Clientcd fights and camps in Qeynos2, then returns to Qeynos2 "
+                           "at its earned level and camps there. "
                            "Incompatible with --relog.")
     srun.add_argument("--kick", action="store_true",
                       help="one client: close in on the rat, Kick it twice (the client's own reuse apart), then kill it (central-k2i1)")

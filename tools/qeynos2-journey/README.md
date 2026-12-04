@@ -797,7 +797,7 @@ references. The central-0kxp references are in `references-retired/pre-4ahh-shar
     zone (from its `OP_ClientReady` to its last packet), at least 20 s long. Checks: at least one window; the
     longest silence in each (from its start, between the updates about the other player, to its end) at most
     10.3 s; the gaps between updates more than 2.5 s after the stop, apart from the first (it may start at this
-    client's own entry update), 9.9-10.2 s; those updates motionless and within 1 unit of the other's own position.
+    client's own entry update), 9.9-10.2 s; those updates motionless and within 1 unit (x, y, z) of the other's own position.
     Calibrated on the 31 native two-client runs on disk on 2026-12-04 (`--clients 2` and shared fight, 62 windows):
     longest silence 8.75-10.04 s, gaps 9.99-10.04 s, and 0-4 relays in the first 2.5 s after a stop. The zone's
     `client_update_range` limit is not reached: the players stand within 50 units of each other.

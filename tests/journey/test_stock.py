@@ -642,6 +642,11 @@ class SharedFight(unittest.TestCase):
         for check in ("standing_resend.motion_zero", "standing_resend.position_within_1",
                       "standing_resend.resend_gaps_s", "peer_camp.sit_relay_s", "peer_camp.delete_after_logout_s"):
             self.assertIn("Clientab." + check, checks)
+        # A re-send at the right x and y but 5 units too high (z, bits 10-28 of the word at 16) is out of place too.
+        high = bytearray.fromhex(server_update(78, 0, 0))
+        struct.pack_into("<I", high, 16, (5 * 8) << 10)
+        checks = [d["check"] for d in SC.compare_shared(self.facts(extra=[(100, "s2c", "OP_ClientUpdate", high.hex(), 13)]), [ref])]
+        self.assertIn("Clientab.standing_resend.position_within_1", checks)
 
     def test_compare_across_roles(self):
         ref, run = self.facts(), self.facts(killer=78)

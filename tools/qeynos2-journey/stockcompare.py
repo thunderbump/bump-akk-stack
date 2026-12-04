@@ -16,7 +16,8 @@ It also lists the server packet types every reference sent and the run did not, 
 except timer-driven types (``TIMER_TYPES``). ``zoning_facts``/``compare_zoning`` do the same for the zoning run
 (central-5xob), ``two_facts``/``compare_two`` for two clients (central-enys), and ``two_zoning_facts``/
 ``compare_two_zoning`` for two clients in two zones (central-iezo): each client's rows split out (``split``), its
-path and zone transfers, and the routine on the session it camped from.
+path, zone transfers and entry profiles, and its routine: the fight with the camp, which for Clientab is in a later
+session (central-4ahh).
 """
 import json
 import math
@@ -1143,10 +1144,16 @@ def server_update_xy(body: bytes):
 
 
 def peer_relays(zone, nm, peer):
-    """Collect the position and motion updates sent about this peer."""
-    seen = [(r["t"], server_update_xy(bytes.fromhex(r["body"]))) for r in zone if r["dir"] == "s2c"
+    """Collect the position (x, y, z) and motion updates sent about this peer; z is the 19-bit field after the delta
+    heading (rof2_structs.h:1625)."""
+    seen = [(r["t"], bytes.fromhex(r["body"])) for r in zone if r["dir"] == "s2c"
             and nm(r) == "OP_ClientUpdate" and len(r.get("body") or "") >= 48]
-    return [(t, (x, y), motion) for t, (who, x, y, motion) in seen if who == peer]
+    out = []
+    for t, body in seen:
+        who, x, y, motion = server_update_xy(body)
+        if who == peer:
+            out.append((t, (x, y, signed_bits(int.from_bytes(body[16:20], "little") >> 10, 19) / 8), motion))
+    return out
 
 
 def standing_resend(zone, peer_zone, nm, relays):
@@ -1173,7 +1180,7 @@ def standing_resend(zone, peer_zone, nm, relays):
         windows.append(dict(max_silence_s=round(max(b - a for a, b in zip(marks, marks[1:])), 4),
                             resend_gaps_s=[round(b[0] - a[0], 4) for a, b in zip(late[1:], late[2:])],
                             motion_zero=all(not any(m) for _, _, m in late),
-                            position_within_1=all(math.dist(xy, pos[:2]) <= 1 for _, xy, _ in late)))
+                            position_within_1=all(math.dist(xyz, pos) <= 1 for _, xyz, _ in late)))
     return windows
 
 
@@ -1200,7 +1207,7 @@ def peer_position_offset(zone, peer_zone, nm, relays, until):
     last said it was: native relays each move (native run 6, 20261204T093637Z: 24 updates), so a client stopping behind
     the other is held where the other really is. Also the number of such updates after this client's ClientReady."""
     ready = next((r["t"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientReady"), None)
-    seen = [(t, xy) for t, xy, _ in relays if t <= until]
+    seen = [(t, xyz[:2]) for t, xyz, _ in relays if t <= until]
     own = [O.decode_client_update(bytes.fromhex(r["body"]))["position"] for r in peer_zone
            if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate" and r["t"] <= until]
     offset = round(math.dist(seen[-1][1], own[-1][:2]), 2) if seen and own else None
