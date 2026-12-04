@@ -510,6 +510,20 @@ compared with the references' same round: one round by default, two with `--relo
   - camp to logout 29.5-30.5 s;
   - character select within 2 s of `OP_Logout`;
   - with `--relog`, the log-back-in round's first client position within 1 unit (x, y) of the first round's last.
+- **Facing (central-k2i1, for central-yzof.16).** The first server `OP_Damage` involving the target after attack-on
+  marks engagement. Within 1 s the NPC must face the player's latest position to within 2 heading units per 512-unit
+  circle. Its last update through death must also meet that heading bound. Each hit by the NPC must carry its latest
+  announced heading, including updates from zone entry, and each hit after the turn must face the player within the
+  same bound (native's swing in the turn's own tick still carries the old heading). The pre-engagement update count and the distinct combat
+  positions (x, y) and motion values (deltas and animation) must match wherever all references agree.
+  Across more than 140 native fights in one-client, relog, two-zoning and shared runs and the references, no NPC
+  update fell between attack-on and engagement. The turn took 0.016-0.78 s (under 0.3 s in Qeynos2). The final
+  heading offset was -1.33 to -0.22 units: `MobMovementManager::FixHeading` (`zone/mob_movement_manager.cpp:1075`)
+  truncates the turn to a whole unit. Every hit heading matched, and the 91 hits after the turn in 74 rounds were
+  within 1.23 units of the player (review round 1). The Qeynos2
+  rat stayed at (-928, 1279) with zero deltas. The combat update count is report-only. Native sometimes sends a
+  mid-turn update as the rat settles in z, and sends same-heading pairs every swing round. See native `bf50825`,
+  `RotateToCommand` in `zone/mob_movement_manager.cpp` and `FloatToEQ12` in `common/misc_functions.cpp`.
 - **Server packet types** that every reference sent and the run did not, per stream, and the reverse. Timer-driven
   types (`OP_Stamina`) depend on the session's length and are left out.
 - **Reported, not checked:**
