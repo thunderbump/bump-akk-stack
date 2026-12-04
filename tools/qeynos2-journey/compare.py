@@ -216,8 +216,20 @@ def spawn_volatile(row: dict) -> set[int]:
 def spawn_position(row: dict) -> list[float]:
     """x, y, z and heading (0..4095, observer.py's decoding) of a spawn body."""
     body = bytes.fromhex(row["body"])
-    n = len(spawn_name(row))
-    words = struct.unpack_from("<5I", body, 347 if row["len"] == SELF_SPAWN_LENGTH else n + 183)
+    # bf50825 ENCODE(OP_ZoneSpawns). Titles and suffixes follow the position.
+    n = body.index(0)
+    flags = body[n + 15]
+    properties = n + 24
+    if flags & 4 or flags & 0xe1 == 0xe1:  # LDoN chest or destructible object
+        for _ in range(3):
+            properties = body.index(0, properties) + 1
+        properties += 53
+    appearance = properties + 1 + 4 * body[properties]
+    race = struct.unpack_from("<I", body, appearance + 36)[0]
+    last_name_end = body.index(0, appearance + 58)
+    full_equipment = body[n + 10] == 0 or race <= 12 or race in (128, 130, 330, 522)
+    position = last_name_end + 1 + 35 + (216 if full_equipment else 60)
+    words = struct.unpack_from("<5I", body, position)
     signed = lambda v: ((v & 0x7ffff) - (1 << 19) if v & (1 << 18) else v & 0x7ffff) / 8
     return [signed(words[2]), signed(words[0] >> 12), signed(words[3] >> 10), (words[2] >> 19) & 0xfff]
 

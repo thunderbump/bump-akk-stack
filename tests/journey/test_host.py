@@ -463,8 +463,13 @@ class InputStore(unittest.TestCase):
 
 class NativeVariants(unittest.TestCase):
     HOLD_CONTENT_SQL = (
-        "DELETE FROM spawn2 WHERE zone='qeynos2' AND id NOT IN (10863,10865);\n"
-        "UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber=2 AND version=0;\n"
+        "DELETE FROM spawn2 WHERE zone IN ('qeynos2','qeytoqrg') AND _condition<>0;\n"
+        "UPDATE spawn2 SET pathgrid=0 WHERE zone IN ('qeynos2','qeytoqrg');\n"
+        "UPDATE npc_types SET aggroradius=0, assistradius=0, npc_spells_id=0, maxlevel=0 WHERE id IN "
+        "(SELECT e.npcID FROM spawnentry e JOIN spawn2 s ON s.spawngroupID=e.spawngroupID "
+        "WHERE s.zone IN ('qeynos2','qeytoqrg'));\n"
+        "UPDATE lootdrop_entries SET equip_item=0;\n"
+        "UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber IN (2,4) AND version=0;\n"
         "UPDATE rule_values SET rule_value='false' WHERE rule_name IN ('Zone:UseZoneController','Bots:Enabled',"
         "'Analytics:CrashReporting','Zone:StateSavingOnShutdown');\n"
         "DELETE FROM start_zones WHERE zone_id=2 AND player_class=7 AND player_race=1 AND player_deity=396;\n"
@@ -473,18 +478,13 @@ class NativeVariants(unittest.TestCase):
         "UPDATE npc_types SET mindmg=1, maxdmg=1 WHERE id=2011;\n"
         "UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
         "'21,1', CONCAT(special_abilities, '^21,1')) WHERE id=2011;\n"
-        "UPDATE spawn2 SET respawntime=10, variance=0 WHERE id IN (10863,10865);\n"
-    )
-    HILLS_CONTENT_SQL = (
-        "DELETE FROM spawn2 WHERE zone='qeytoqrg' AND id NOT IN (4451);\n"
-        "UPDATE spawn2 SET pathgrid=0 WHERE id=4451;\n"
         "UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
         "'21,1', CONCAT(special_abilities, '^21,1')) WHERE id=4024;\n"
         "UPDATE npc_types SET mindmg=1, maxdmg=1, hp=11 WHERE id=4024;\n"
-        "UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber=4 AND version=0;\n"
+        "UPDATE spawn2 SET respawntime=10, variance=0 WHERE id IN (10863,10865);\n"
     )
 
-    def test_existing_content_sql_is_unchanged(self):
+    def test_full_population_content_sql(self):
         import native
         self.assertEqual(native.content_sql("hold"), self.HOLD_CONTENT_SQL)
         self.assertEqual(native.content_sql("routine"), self.HOLD_CONTENT_SQL.rsplit("\n", 2)[0] + "\n")
@@ -492,13 +492,13 @@ class NativeVariants(unittest.TestCase):
     def test_zoning_content_sql_moves_the_start_and_sets_up_the_hills_rat(self):
         import native
         zoning_seed = self.HOLD_CONTENT_SQL.replace("-925.0,1194.0,3.125", "-625.0,1300.0,3.125")
-        self.assertEqual(native.content_sql("hold", zoning=True), zoning_seed + self.HILLS_CONTENT_SQL)
+        self.assertEqual(native.content_sql("hold", zoning=True), zoning_seed)
         self.assertEqual(F.ZONING_FIXTURE["hills"]["rat"]["damage"], [1, 1])
 
     def test_two_account_zoning_content_sql_seeds_both_monks_at_the_normal_start(self):
         import native
         self.assertEqual(native.content_sql("hold", zoning=True, second_account=True),
-                         self.HOLD_CONTENT_SQL + self.HILLS_CONTENT_SQL)
+                         self.HOLD_CONTENT_SQL)
 
     def test_two_account_zoning_moves_only_clientab_after_both_seeds_and_verifies_the_row(self):
         import guest

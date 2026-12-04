@@ -6,9 +6,8 @@ reviewed, non-candidate native bundle (``prepare-native``) is mounted at
 database dump, then loginserver, world and one static Qeynos2 zone, all on
 loopback. The client creates the fixture character on first login.
 
-Content-only fixture changes, mirroring the Rust fixture: Qeynos2 keeps only
-spawns 10863 (the journey's rat) and 10865, a human monk created for zone 2 starts at the Rust
-seed pose. The rat fights back with min/max damage 1, so the monk survives the journey.
+The fixture loads the unconditional spawns in Qeynos2 and the Hills. A human
+monk created for zone 2 starts at the Rust seed pose. The rat fights back with min/max damage 1, so the monk survives the journey.
 
 Native has no typed trace, so milestones check outcomes only: the client's
 state and the application-layer transcript (``transcript.py``), which is the
@@ -110,6 +109,28 @@ def content_sql(variant: str, zoning: bool = False, second_account: bool = False
     return ";\n".join(sql) + ";\n"
 
 
+ROSTER_SQL = f"""
+SELECT s.zone,s.id,s.x,s.y,s.z,s.heading,n.name,e.chance
+FROM spawn2 s JOIN spawnentry e ON e.spawngroupID=s.spawngroupID
+JOIN npc_types n ON n.id=e.npcID
+WHERE s.zone IN ('{F.ZONE_NAME}','{F.HILLS_ZONE_NAME}') AND s.version=0 AND e.chance>0
+ORDER BY s.zone,s.id,n.id
+"""
+
+
+def spawn_roster(result: str) -> dict:
+    """Group the ordered MariaDB batch output by zone and spawn2 row."""
+    roster = {F.ZONE_NAME: [], F.HILLS_ZONE_NAME: []}
+    for line in result.splitlines():
+        zone, ident, x, y, z, heading, name, chance = line.split("\t")
+        rows = roster[zone]
+        if not rows or rows[-1]["id"] != int(ident):
+            rows.append(dict(id=int(ident), x=float(x), y=float(y), z=float(z),
+                             heading=float(heading), entries=[]))
+        rows[-1]["entries"].append(dict(name=name, chance=int(chance)))
+    return roster
+
+
 def tcp_link(pid_a: int, pid_b: int, port: int) -> bool:
     """An established loopback TCP connection to ``port`` between processes a and b (either way round)."""
     def inodes(pid):
@@ -186,6 +207,7 @@ class NativeJourney(guest.Journey):
         content = content_sql(self.variant, self.zoning, self.second_account)
         ev["content_sql"] = content
         self.sql(content)
+        ev["spawn_roster"] = self.save_evidence("spawn-roster", spawn_roster(self.sql(ROSTER_SQL, capture=True)))
         ev["rules"] = {}
         for rule in self.rules:  # test-only overrides (`run --native-rule`), validated by F.NATIVE_RULE
             require(re.fullmatch(F.NATIVE_RULE, rule), f"rule {rule!r}")
