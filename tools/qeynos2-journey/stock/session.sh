@@ -267,18 +267,24 @@ if [ "$shared" = 1 ]; then
   else
     # Close in before the shared attack, so both clients swing from the start: Clientab stands about 6 units from
     # the rat after its solo kill, while the walk leaves Clientcd about 30 away (native run 1, 20261204T083151Z, it
-    # was still approaching when Clientab killed). Tap forward until /loc reads y >= SHARED_Y (the rat is at y 1279;
-    # a 0.3 s tap moves 9-12 units), at most 4 taps.
-    taps=0
+    # was still approaching when Clientab killed). Tap forward until /loc reads y >= SHARED_Y: the rat is at y 1279,
+    # 11.4 units from y 1268 (native swung from 13.7, but the first Rust run, 20261204T091227Z, was too far at 14.2).
+    # A 0.2 s running tap moves about 7 units, so the last one stops short of the rat. A tap of under 4 units means the
+    # client is still walking (the run toggle after the walk went unregistered in that Rust run, so each 0.3 s tap
+    # moved 1.3-4.7 units): toggle run once, held for more than a frame. At most 6 taps.
+    taps=0; last=
     while :; do
       cmd "/loc"; sleep 1.5
       y=$(chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is \([-0-9.]*\),.*/\1/')
-      [ "$(awk "BEGIN{print ($y >= ${SHARED_Y:-1265})}")" = 1 ] || [ $taps = 4 ] && break
-      taps=$((taps + 1)); T approach_${taps}_down; xdotool keydown Up; sleep 0.3; xdotool keyup Up; T approach_${taps}_up
-      sleep 1
+      [ "$(awk "BEGIN{print ($y >= ${SHARED_Y:-1268})}")" = 1 ] || [ $taps = 6 ] && break
+      if [ -n "$last" ] && [ "$(awk "BEGIN{print ($y - $last < 4)}")" = 1 ] && [ -z "$toggled" ]; then
+        toggled=1; T approach_run_toggle; xdotool keydown ctrl keydown r; sleep 0.3; xdotool keyup r keyup ctrl; sleep 1
+      fi
+      last=$y; taps=$((taps + 1))
+      T approach_${taps}_down; xdotool keydown Up; sleep 0.2; xdotool keyup Up; T approach_${taps}_up; sleep 1
     done
-    S "approach_y=$y approach_taps=$taps"
-    [ "$(awk "BEGIN{print ($y >= ${SHARED_Y:-1265})}")" = 1 ] || fail approach
+    S "approach_y=$y approach_taps=$taps approach_run_toggle=${toggled:-0}"
+    [ "$(awk "BEGIN{print ($y >= ${SHARED_Y:-1268})}")" = 1 ] || fail approach
   fi
   touch /barrier/$CHAR.target
   peerwait target 300 || fail peer_target
