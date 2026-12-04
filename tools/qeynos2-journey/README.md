@@ -486,9 +486,12 @@ compared with the references' same round: one round by default, two with `--relo
   reports with nothing to compare; a Rust run refuses to start until a reference plays the rounds asked for
   (two for `--relog`), and only such references are compared and listed. Copy a passing run's `output/evidence/transcript.jsonl`, `output/evidence/spawn-roster.json` and
   `manifest.json` into `stock-client/references/RUN_ID/` (every `references*` folder alike). All references in a
-  folder must carry the same roster; stock-run refuses a missing or differing one. The references are the 2026-12-02 two-round native runs
-  `222211Z-403bc5`, `223303Z-2c942d` and `225007Z-c90a62`, so they serve one-round runs too.
-- **Exact**, where all references agree:
+  folder must carry the same roster; stock-run refuses a missing or differing one. The references are three two-round
+  native runs in the populated zones ([Populated zones](#populated-zones-central-w70t)), so they serve one-round
+  runs too. Before central-w70t they were the 2026-12-02 runs `222211Z-403bc5`, `223303Z-2c942d` and
+  `225007Z-c90a62` (now in `references-retired/pre-w70t/`).
+- **Exact**, where all references agree (the death set leaves out the aggro meter's timer packets,
+  `OP_AggroMeterTargetInfo` and `OP_AggroMeterUpdate`: in 1 of 6 populated native deaths the tick joined it):
   - the number of rounds: the one or two asked for;
   - the order of the required events from the target to the logout, with the client's payloads: the target,
     native's health reply, every `OP_AutoAttack`, the death set (with `OP_Death`'s fields: the target killed by
@@ -549,7 +552,8 @@ Spawn 4326 (a field or giant field rat, by roll) is 87 units from the arrival, 4
 - **Status:** `PASS` when the session reached every step, the hold passed, the zone sessions were Qeynos2, the
   Hills, Qeynos2 (`path`), both crossings got native's success reply to the right zone, and the last session camped.
 - **Comparison** (`stockcompare.compare_zoning`), against `stock-client/references-zoning/` (promoted by hand; a Rust
-  run refuses to start without one). Rules from native runs 1-3 (`20261203T202436Z-4a111b`, `202822Z-ebcd8d`,
+  run refuses to start without one; the current ones are listed under
+  [Populated zones](#populated-zones-central-w70t)). Rules from native runs 1-3 (`20261203T202436Z-4a111b`, `202822Z-ebcd8d`,
   `203158Z-8644a9`), which agreed on all of these:
   - exact, where every reference agrees: the path; per session, the client's `OP_ZoneChange` zone, the server's
     whole reply (destination zone, success 1, no position), the target's name and native's health reply, the camp;
@@ -652,7 +656,7 @@ The hold is `run --variant hold --sealed --second-account --zoning`: both accoun
   - the stagger, measured (`stagger`): Clientab's `OP_ZoneChange` request falls between Clientcd's last
     `OP_AutoAttack` on and its target's `OP_Death`; the status requires it too.
 
-  Rules from native runs 3, 4 and 6 (`20261203T235456Z-3c2ccc`, `20261204T000145Z-4ae591`,
+  Rules from native runs 3, 4 and 6, the references until central-w70t (`20261203T235456Z-3c2ccc`, `20261204T000145Z-4ae591`,
   `20261204T002427Z-b25d0e`), which agreed on all of these. Each compared with the other two lists no differences:
   - both clients: the whole sequence from the target to the logout set, the death set and its `OP_ExpUpdate`, the
     start pose (-625, 1300, 3.125) and (-925, 1194, 3.125), login and world disconnects answered. The start's z
@@ -725,7 +729,24 @@ Each mode's flow, re-decided against the populated zones from the first native r
 - The server types per stream are compared as before; the populated zones add `OP_ChangeSize`,
   `OP_SendFindableNPCs` and, in the Hills, `OP_Untargetable`.
 
-References: REFERENCES_TBD
+**References** (fixture v4, Stack 26eb278, the same SQL as the switches), each checked before promotion: PASS, the
+capture dropped nothing, and every zone-entry NPC within 1 unit of a spawn point. Old references are in
+`references-retired/pre-w70t/`. Each compared with the other two lists no differences, apart from the aggro meter
+tick in one death set, now left out:
+
+| Folder | Runs |
+| --- | --- |
+| `references/` (one client and `--relog`) | `20261204T044234Z-e926fa`, `050127Z-0482ba`, `052024Z-2ffe12` |
+| `references-zoning/` | `20261204T043851Z-9cb724`, `045746Z-c05a1d`, `051642Z-0958e7` |
+| `references-two/` | `20261204T044725Z-bc7436`, `050632Z-ea1180`, `052521Z-d563f3` |
+| `references-two-zoning/` | `20261204T045133Z-ad56ad`, `051039Z-075043`, `052929Z-04c566` |
+
+Earlier fixture versions, each found by a native run: v1 left loot worn (spawn bytes varied with the roll); v2 left
+loot carried (a light source changed the light byte); v3 left aggro on (an aggro radius of 0 loads as 70: a Hills
+gnoll fought a grizzly). The capture also lost the tail of a Rust zone-in burst (about 225 datagrams in 0.5 ms)
+until it took a large buffer and began failing on any kernel drop (`transcript.py`, `dropped` and `rcvbuf` in
+`guest-result.json`).
+
 
 ## Transcripts
 
