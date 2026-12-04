@@ -253,9 +253,13 @@ def spawn_checks(mine, theirs, check, prefix=""):
         base = spawn["base"]
         if base not in spawn["allowed"]:
             names.append(dict(id=i, name=base, allowed=spawn["allowed"]))
-        peers = [bytes.fromhex(r[i]["body"]) for r in refs if i in r and r[i]["base"] == base]
+        # The same NPC: the name and the level byte after the u32 ID (a group's same-name entries differ only in
+        # level, e.g. Hills group 4180's a_gnoll at 3 or 5).
+        level = lambda body: body[len(base) + 3 + 5:len(base) + 3 + 6]
+        actual = bytes.fromhex(spawn["body"])
+        peers = [b for b in (bytes.fromhex(r[i]["body"]) for r in refs if i in r and r[i]["base"] == base)
+                 if level(b) == level(actual)]
         if peers:
-            actual = bytes.fromhex(spawn["body"])
             for offset, (byte, *expected) in enumerate(zip_longest(actual, *peers)):
                 if len(set(expected)) == 1 and byte != expected[0]:
                     bodies.append(dict(id=i, name=base, offset=offset, byte=byte, expected=expected[0]))

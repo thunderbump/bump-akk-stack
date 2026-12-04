@@ -243,6 +243,10 @@ class SpawnList(unittest.TestCase):
         self.assertEqual(differences(facts("rat016", 2), rat), ["spawn_bodies"])
         self.assertEqual(differences(facts("rat016", 2), rat, facts("rat009", 3)), [])
         self.assertEqual(differences(facts("bat009", 9), rat), [])
+        other_level = bytearray.fromhex(facts("rat016", 2)["entry_spawns"][1]["body"])
+        other_level[len("rat000") + 5] = 9  # the level byte: another NPC type of the same name
+        self.assertEqual(differences({"entry_spawns": {1: dict(facts("rat016", 2)["entry_spawns"][1],
+                                                            body=other_level.hex())}}, rat), [])
         self.assertEqual(differences(facts("dog001", 0), rat), ["spawn_names"])
         unmapped = facts("rat010", 1, x=5)
         self.assertEqual(differences(unmapped, unmapped), ["spawn_names"])
