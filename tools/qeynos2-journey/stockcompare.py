@@ -633,6 +633,21 @@ def entry_profile(zone, nm):
                 endurance=struct.unpack_from("<I", body, name_length - 12)[0] if name_length >= 12 else None)
 
 
+def vitals(zone, nm):
+    """The player's HP and endurance as this session told the client: the max HP of the first own OP_HPUpdate after
+    OP_ClientReady, and the last own OP_HPUpdate's and OP_EnduranceUpdate's current values (RoF2 SpawnHPUpdate_Struct,
+    bf50825 common/patches/rof2_structs.h:1679: spawn id, cur_hp, max_hp; EnduranceUpdate: cur_end first)."""
+    player = player_spawn_id(zone, nm)
+    ready = next((r["t"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientReady"), None)
+    hp = [(r["t"], struct.unpack_from("<hIi", bytes.fromhex(r["body"]))) for r in zone if r["dir"] == "s2c"
+          and nm(r) == "OP_HPUpdate" and len(r.get("body") or "") >= 20]
+    hp = [(t, cur, top) for t, (who, cur, top) in hp if who == player]
+    end = [struct.unpack_from("<I", bytes.fromhex(r["body"]))[0] for r in zone if r["dir"] == "s2c"
+           and nm(r) == "OP_EnduranceUpdate" and len(r.get("body") or "") >= 8]
+    return dict(ready_max_hp=next((top for t, _, top in hp if ready is not None and t >= ready), None),
+                last_hp=hp[-1][1] if hp else None, last_endurance=end[-1] if end else None)
+
+
 def zoning_session(zone: list[dict], stream: str, port: int, nm, labels: dict, initial: dict) -> dict:
     changes = [r for r in zone if nm(r) == "OP_ZoneChange"]
     request = next((r for r in reversed(changes) if r["dir"] == "c2s"), None)
@@ -640,7 +655,7 @@ def zoning_session(zone: list[dict], stream: str, port: int, nm, labels: dict, i
     updates = [O.decode_client_update(bytes.fromhex(r["body"]))["position"]
                for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate"]
     return {
-        "profile": entry_profile(zone, nm), "entry_spawns": initial, "stream": stream, "client": port,
+        "profile": entry_profile(zone, nm), "vitals": vitals(zone, nm), "entry_spawns": initial, "stream": stream, "client": port,
         "zone_change": zone_change(request) if request else None,
         "zone_change_reply": zone_change(reply) if reply else None,
         "zone_change_reply_s": round(reply["t"] - request["t"], 4) if reply else None,
@@ -692,9 +707,18 @@ def zoning_facts(transcript: Path, names: dict[str, str], roster: dict) -> dict:
 
 def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None, check, prefix: str) -> None:
     """Check a zone transfer and the position where the session started."""
-    for field, label in (("level", "level"), ("cur_hp", "hp"), ("endurance", "endurance")):
-        check_agreed(check, f"{prefix}.profile_{label}", mine.get("profile", {}).get(field),
-                     [s.get("profile", {}).get(field) for s in theirs])
+    # The entry profile (central-lhyc): the level where native agrees; HP and endurance as the previous session
+    # last told the client (native saves them at the zone change; the fight's damage is a roll), or, on the first
+    # entry, where native agrees. The max HP at OP_ClientReady shows the level's HP too.
+    profile = mine.get("profile", {})
+    check_agreed(check, f"{prefix}.profile_level", profile.get("level"), [s.get("profile", {}).get("level") for s in theirs])
+    check_agreed(check, f"{prefix}.ready_max_hp", mine.get("vitals", {}).get("ready_max_hp"),
+                 [s.get("vitals", {}).get("ready_max_hp") for s in theirs])
+    for field, label, carried in (("cur_hp", "hp", "last_hp"), ("endurance", "endurance", "last_endurance")):
+        if previous is None:
+            check_agreed(check, f"{prefix}.profile_{label}", profile.get(field), [s.get("profile", {}).get(field) for s in theirs])
+        else:
+            check(f"{prefix}.profile_{label}_carried", profile.get(field), previous.get("vitals", {}).get(carried))
     spawn_checks(mine, theirs, check, prefix + ".")
     check_agreed(check, f"{prefix}.zone_change.zone_id", (mine.get("zone_change") or {}).get("zone_id"),
                  [(s.get("zone_change") or {}).get("zone_id") for s in theirs])

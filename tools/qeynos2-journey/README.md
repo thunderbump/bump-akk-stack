@@ -578,10 +578,15 @@ Spawn 4326 (a field or giant field rat, by roll) is 87 units from the arrival, 4
     whole reply (destination zone, success 1, no position), the target's name and native's health reply, the camp;
     the start pose (session 1's first position) and each arrival's y and z (-220, 4 in the Hills; 1395, 4 back
     in Qeynos2); the start's z may be one 1/8 step lower (central-iezo); the logout set; the login and world disconnects answered;
-  - the entry profile per session (central-4ahh, for central-lhyc), level, HP and endurance each exact where every
-    reference agrees: `OP_PlayerProfile`'s level (byte 22), `cur_hp` (byte 948) and endurance (the u32 12 bytes before
-    the 64-byte name's length field), from bf50825 `common/patches/rof2.cpp` `ENCODE(OP_PlayerProfile)`. Each field is
-    its own check, so a varying HP never hides the level;
+  - the entry profile per session (central-4ahh, for central-lhyc): `OP_PlayerProfile`'s level (byte 22), `cur_hp`
+    (byte 948) and endurance (the u32 12 bytes before the 64-byte name's length field), from bf50825
+    `common/patches/rof2.cpp` `ENCODE(OP_PlayerProfile)`. The level exact where every reference agrees, and the max
+    HP of the first own `OP_HPUpdate` after `OP_ClientReady` (`ready_max_hp`: 31 at level 1, 58 at level 2). HP and
+    endurance after a crossing are what the previous session last told the client in its own `OP_HPUpdate` and
+    `OP_EnduranceUpdate` (`profile_hp_carried`, `profile_endurance_carried`), because the fight's damage is a roll;
+    on the first entry, exact where every reference agrees (31 HP, endurance 0). In the exploration run
+    (`20261204T190405Z`) the return carried 35 of 58 HP and 43 endurance, the Hills' last values. Each is its own
+    check, so a varying HP never hides the level;
   - bounded: the zone-change reply within 1 s (native 7-33 ms); each arrival's x within 1 unit of the x the client
     crossed at (native: the crossing x on the 1/8 grid, -628.125 after backing up from -628.2); camp to logout
     29.5-30.5 s; character select within 2 s of `OP_Logout`;

@@ -22,7 +22,8 @@ NAMES = {"0x000d": "OP_ZoneEntry", "0x000c": "OP_ExpUpdate", "0x000b": "OP_Clien
          "0x0005": "OP_DeleteSpawn", "0x0006": "OP_Camp", "0x0007": "OP_Logout", "0x0008": "OP_CancelTrade",
          "0x0009": "OP_WorldClientReady", "0x000a": "OP_Damage", "0x000e": "OP_ZoneChange", "0x000f": "OP_SendCharInfo"}
 NAMES.update({"0x0010": "OP_CombatAbility", "0x0011": "OP_Animation", "0x0012": "OP_TargetCommand",
-              "0x0013": "OP_SimpleMessage", "0x0014": "OP_PlayerProfile"})
+              "0x0013": "OP_SimpleMessage", "0x0014": "OP_PlayerProfile", "0x0015": "OP_HPUpdate",
+              "0x0016": "OP_EnduranceUpdate"})
 OPS = {v: k for k, v in NAMES.items()}
 
 
@@ -776,6 +777,9 @@ def two_zoning_rows() -> list[dict]:
     struct.pack_into("<I", profile, 948, 48)
     struct.pack_into("<IIII8s", profile, 1000, 36, 0, 0, 64, b"Clientab")
     rows.append(app(129.1, "zone", "s2c", "OP_PlayerProfile", profile.hex(), client=43))
+    # What the Hills last told Clientab (spawn 99) before the return: the profile carries it (48 HP, 36 endurance).
+    rows += [app(120, "qeytoqrg", "s2c", "OP_HPUpdate", struct.pack("<hIi", 99, 48, 58).hex(), client=33),
+             app(120, "qeytoqrg", "s2c", "OP_EnduranceUpdate", struct.pack("<IIH", 36, 43, 99).hex(), client=33)]
     return sorted(rows, key=lambda r: r["t"])
 
 
@@ -802,7 +806,7 @@ class TwoZoning(unittest.TestCase):
                          [{"check": "references", "run": "two clients in two zones", "native": "no reference"}])
 
     def test_return_profile_fields_compare_independently(self):
-        """A varying native HP still exposes a stale level or endurance on return."""
+        """HP and endurance must be what the Hills last sent; the level is compared on its own."""
         rows = two_zoning_rows()
         native = self.facts(rows)
         row = next(r for r in rows if r.get("opcode") == OPS["OP_PlayerProfile"])
@@ -810,12 +814,14 @@ class TwoZoning(unittest.TestCase):
         profile[948] -= 1
         row["body"] = profile.hex()
         hurt = self.facts(rows)
-        self.assertEqual([d["check"] for d in SC.compare_two_zoning(hurt, [native])], ["Clientab.session3.profile_hp"])
+        self.assertEqual([d["check"] for d in SC.compare_two_zoning(hurt, [native])],
+                         ["Clientab.session3.profile_hp_carried"])
+        profile[948] += 1
         profile[22] = 1
         profile[1000] = 0
         row["body"] = profile.hex()
-        self.assertEqual([d["check"] for d in SC.compare_two_zoning(self.facts(rows), [native, hurt])],
-                         ["Clientab.session3.profile_level", "Clientab.session3.profile_endurance"])
+        self.assertEqual([d["check"] for d in SC.compare_two_zoning(self.facts(rows), [native])],
+                         ["Clientab.session3.profile_level", "Clientab.session3.profile_endurance_carried"])
 
     def test_missing_crossing_wrong_reply_and_missing_kill_are_named(self):
         rows = two_zoning_rows()
