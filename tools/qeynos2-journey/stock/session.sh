@@ -216,12 +216,14 @@ target_rat target
 fight(){
   r=$1; slain_before=$(chat | grep -c "You have slain")
   if [ "$r" = shared ]; then peer_before=$(chat | grep -c "has been slain by"); fi
-  T attack_on_$r; cmd "/attack on"
+  until_before=$([ -n "$FIGHT_UNTIL" ] && chat | grep -cE "$FIGHT_UNTIL")
+  if [ "$2" != noattack ]; then T attack_on_$r; cmd "/attack on"; fi
   if [ "${TWO_ZONES:-0}" = 1 ] && [ "${ZONING:-0}" != 1 ]; then touch /barrier/$CHAR.attack; fi
   taps=0; seen=$(chat | grep -c "too far away"); behind=$(chat | grep -c "cannot see your target")
   start=$(date +%s); kill=missing
   while [ $(( $(date +%s) - start )) -lt $CAP ]; do
     [ "$(chat | grep -c "You have slain")" -gt $slain_before ] && { kill=seen; break; }
+    if [ -n "$FIGHT_UNTIL" ] && [ "$(chat | grep -cE "$FIGHT_UNTIL")" -gt "$until_before" ]; then kill=until; break; fi
     if [ "$r" = shared ] && [ "$(chat | grep -c "has been slain by")" -gt "$peer_before" ]; then kill=peer_slain; break; fi
     # A server that sends no death message: the rat just leaves the target window. Give the message 2 s, then move on.
     if [ $(( $(date +%s) - start )) -gt 4 ]; then
@@ -255,6 +257,7 @@ fight(){
   fi
   T fight_end_${r}_kill_$kill; shot fight-end-$r
   if [ "$r" = shared ]; then S "kill_shared=$kill taps_shared=$taps"; else S "kill$r=$kill taps$r=$taps"; fi
+  [ $kill = until ] && return
   if [ $kill != seen ] && [ $kill != peer_slain ]; then T attack_off_$r; cmd "/attack off"; sleep 2; fi
   sleep 3
 }
@@ -292,7 +295,38 @@ approach(){
 # 3.2 units; some move nothing) while below 1269.5, so it ends in 1269.5-1272.7. Clientcd, about 30 away after its
 # walk, takes 0.2 s taps to y >= 1268 or until Clientab holds it 3.1-3.5 units behind (native runs 2-6), so at
 # 1266.0 or more, and fails below 1265.8 (13.6 units).
-if [ "$shared" = 1 ]; then
+# Kick (stock-run --kick, central-k2i1): hotbar button 3 is Kick (Clientab_nativeq2.ini Page1Button3=J30, skill 30).
+# The client itself refuses a Kick out of range ("Your target is too far away, get closer!") or inside its own reuse
+# time, and sends nothing (native exploration run 20261204T115418Z), so the flow kicks only in range. After the walk
+# it closes in by /loc without auto attack, so the kicks are the player's only damage until /attack on.
+kick(){ T kick_$1; xdotool key --delay 80 3; }
+kick_round(){
+  approach 1268 1265.8 0.2
+  kick 1
+  # The client sends the next Kick once its reuse time is over (8.5 s after the first in the exploration run), and
+  # the chat log lags by seconds, so press once a second for 11 s: exactly one more Kick goes out.
+  for i in $(seq 11); do sleep 1; kick press_$i; done
+  sleep 2; shot kicks
+  [ "$(chat | grep -c "You have slain")" -ge 1 ] || fight 1
+}
+# Target change (stock-run --target-change, central-k2i1): after the first swing at spawn 10865, target spawn 10863
+# without a new /attack on, clear the target, then target 10865 again (F8: it is the nearest NPC, in melee reach).
+SWING='You (try to )?(punch|hit|crush|strike|kick|bash|slash|pierce) a large rat'
+fastcmd(){ xdotool key --delay 40 Return; sleep 0.2; xdotool type --delay 25 "$1"; sleep 0.1; xdotool key --delay 40 Return; }
+change_round(){
+  FIGHT_UNTIL="$SWING" fight swing
+  T target_other; fastcmd "/tar a_large_rat001"; sleep 1; xdotool mousemove 700 250; sleep 0.3; shot 10-other
+  sleep 7
+  T target_clear; xdotool key --delay 80 Escape; sleep 1; shot 11-cleared; sleep 5
+  T target_again; xdotool key --delay 80 F8; sleep 1; xdotool mousemove 700 250; sleep 0.3; shot 12-again
+  fight 1 noattack
+}
+
+if [ "${KICK:-0}" = 1 ]; then
+  kick_round
+elif [ "${TARGET_CHANGE:-0}" = 1 ]; then
+  change_round
+elif [ "$shared" = 1 ]; then
   if [ "$AFTER_PEER" = 0 ]; then
     peerwait charselect 600 || fail peer_charselect
     fight solo
