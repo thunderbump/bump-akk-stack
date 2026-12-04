@@ -462,8 +462,9 @@ def stock_run(args) -> int:
     if two:
         # Both sessions reached every step, the hold passed, and each client was sent the other's live spawn.
         client_facts = (result.get("facts") or {}).get("clients") or {}
-        if two_zoning:
-            played = two_zoning_complete(client_facts, characters)
+        if two_zoning:  # and Clientab crossed during Clientcd's fight, measured
+            played = (two_zoning_complete(client_facts, characters)
+                      and ((result.get("facts") or {}).get("stagger") or {}).get("zoned_during_peer_fight") is True)
         else:
             played = [c.get("peer_seen") for c in client_facts.values()] == [True, True]
         if (client_summary.get("result") == "pass" and result["client2"].get("result") == "pass"

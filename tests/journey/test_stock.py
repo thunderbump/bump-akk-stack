@@ -378,6 +378,22 @@ class TwoClients(unittest.TestCase):
         self.assertEqual({r["client"] for r in parts["Clientab"]}, {11, 12, 13, 31, 32, 33, 41, 42})
         self.assertEqual({r["client"] for r in parts["Clientcd"]}, {21, 22, 23, 51, 52, 61, 62})
 
+    def test_a_quit_login_kept_alive_by_the_server_stays_with_its_client(self):
+        """Native keeps a login session alive with keepalives after its client moved on (reference 3c2ccc): the
+        adjacency is measured on the client's own packets."""
+        rows = two_client_rows() + [
+            app(95, "world", "s2c", "OP_SendCharInfo", spawn("Clientcd", 78), client=52),
+            app(96, "world", "c2s", "OP_WorldClientReady", client=52),
+            app(96.5, "login", "c2s", "OP_CancelTrade", client=51),
+            {"layer": "session", "t": 140.0, "stream": "login", "dir": "s2c", "kind": "keepalive", "client": 51,
+             "crc": "ok"},
+            app(140.2, "world", "s2c", "OP_SendCharInfo", spawn("Clientab", 77), client=42),
+            app(140.3, "world", "c2s", "OP_WorldClientReady", client=42),
+        ]
+        parts = SC.split(sorted(rows, key=lambda r: r["t"]), NAMES, self.CHARACTERS)
+        self.assertIn(51, {r["client"] for r in parts["Clientcd"]})
+        self.assertNotIn(51, {r["client"] for r in parts["Clientab"]})
+
 
 def two_zoning_rows() -> list[dict]:
     """Both players meet in Qeynos2, then Clientab plays the routine in the Hills."""
@@ -391,7 +407,7 @@ def two_zoning_rows() -> list[dict]:
         app(72.2, "qeytoqrg", "c2s", "OP_ClientUpdate", update(99, -626.0), client=33),
     ]
     for stream, port, back, start, character in (
-        ("qeytoqrg", 33, 42, 72, "Clientab"), ("zone", 23, 52, 71.5, "Clientcd"),
+        ("qeytoqrg", 33, 42, 72, "Clientab"), ("zone", 23, 52, 66, "Clientcd"),  # Clientcd attacks at 68, kills at 87.9: Clientab crosses at 70
     ):
         rows += [dict(r, t=r["t"] + start, stream=stream, client=port)
                  for r in session_rows(native=True) if r["stream"] == "zone"]
@@ -434,7 +450,8 @@ class TwoZoning(unittest.TestCase):
         no_kill = [r for r in rows if r["client"] != 23 or r.get("opcode") not in (OPS["OP_Death"], OPS["OP_DeleteSpawn"])]
         self.assertEqual({d["check"] for d in SC.compare_two_zoning(self.facts(no_kill), [native])},
                          {"Clientcd.sequence", "Clientcd.death", "Clientcd.death_set", "Clientcd.kill_within_cap",
-                          "Clientcd.attack_off_within_1s", "Clientcd.zone_server_types_missing"})
+                          "Clientcd.attack_off_within_1s", "Clientcd.zone_server_types_missing",
+                          "stagger.zoned_during_peer_fight"})
 
 
 class Copy(unittest.TestCase):
@@ -676,7 +693,7 @@ class TwoZoningRun(unittest.TestCase):
                 "round": {"kill_within_cap": True, "camp_to_logout_s": 30}},
             "Clientcd": {"path": ["zone"], "peer_seen": True, "sessions": [{"zone_change_reply": None}],
                 "round": {"kill_within_cap": True, "camp_to_logout_s": 30}},
-        }}
+        }, "stagger": {"zoned_during_peer_fight": True}}
 
     def transcript(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -715,11 +732,14 @@ class TwoZoningRun(unittest.TestCase):
             ("no round", "Clientab", {"round": None}),
             ("missed fight cap", "Clientcd", {"round": {"kill_within_cap": False, "camp_to_logout_s": 30}}),
             ("no camp-to-logout time", "Clientcd", {"round": {"kill_within_cap": True, "camp_to_logout_s": None}}),
+            ("crossed outside the fight", "stagger", {"zoned_during_peer_fight": False}),
         )
         for i, (case, character, change) in enumerate(scenarios):
             with self.subTest(case=case), contextlib.ExitStack() as stack:
                 run_facts = self.facts()
-                if character:
+                if character == "stagger":
+                    run_facts["stagger"].update(change)
+                elif character:
                     run_facts["clients"][character].update(change)
                 hold = mock.Mock(stdout=io.StringIO(json.dumps(ready) + "\n"), returncode=0)
                 hold.communicate.return_value = ("", "")

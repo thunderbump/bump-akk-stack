@@ -427,8 +427,10 @@ def compare_zoning(run: dict, references: list[dict]) -> list[dict]:
 # ---- two clients (central-enys), and in two zones (central-iezo) ------------------------------------------------
 
 def adjacent_world_owner(login: list[dict], worlds: list[tuple[float, float, str]]) -> str | None:
-    """Find the closest named world session just before or after a login session."""
-    first, last = login[0]["t"], login[-1]["t"]
+    """Find the closest named world session just before or after a login session, by the client's own packets: the
+    server keeps a session alive with keepalives after its client has moved on (central-iezo reference 3c2ccc)."""
+    sent = [r["t"] for r in login if r["dir"] == "c2s"] or [login[0]["t"]]
+    first, last = sent[0], sent[-1]
     gaps = []
     for start, end, name in worlds:
         gap = max(start - last, first - end)
@@ -485,7 +487,8 @@ def split(rows: list[dict], names: dict[str, str], characters: list[str]) -> dic
             matches = [name for name, encoded in encoded_names.items() if any(encoded in body for body in bodies)]
             if len(matches) == 1:
                 owner[i] = matches[0]
-                named_worlds.append((rs[0]["t"], rs[-1]["t"], matches[0]))
+                end = max((r["t"] for r in rs if r["dir"] == "c2s"), default=rs[-1]["t"])
+                named_worlds.append((rs[0]["t"], end, matches[0]))
     for i, rs in checked.items():
         stream = rs[0]["stream"]
         if i in owner or stream in ZONE_STREAMS:
@@ -590,7 +593,7 @@ def two_zoning_facts(transcript: Path, names: dict[str, str], characters: list[s
     """Read both clients' zone paths, Qeynos2 spawn IDs and camped routines."""
     rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
     nm = lambda r: names.get(r["opcode"], r["opcode"])
-    clients = {}
+    clients, rows_by_character = {}, {}
     for character, own_rows in split(rows, names, characters).items():
         app = [r for r in own_rows if r.get("layer") == "app"]
         sessions = zone_sessions(own_rows, ZONE_STREAMS)
@@ -607,8 +610,30 @@ def two_zoning_facts(transcript: Path, names: dict[str, str], characters: list[s
                 mine["round"] = round_facts(zone + world, port, nm, fight_cap, stream=stream)
                 break
         clients[character] = mine
+        rows_by_character[character] = sessions
     mark_peer_visibility(clients, characters)
-    return {"characters": list(characters), "clients": clients}
+    return {"characters": list(characters), "clients": clients, "stagger": stagger(rows_by_character, characters, nm)}
+
+
+def stagger(sessions: dict, characters: list[str], nm) -> dict:
+    """When the first client asked to cross (its first OP_ZoneChange) against the second client's fight, from its last
+    OP_AutoAttack on to its target's OP_Death: Brian asked for one client zoning while the other fights."""
+    crosser, fighter = (sessions[c] for c in characters)
+    cross = next((r["t"] for _, zone in crosser[:1] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ZoneChange"),
+                 None)
+    attack, kill = None, None
+    for _, zone in fighter[-1:]:
+        on = [r for r in zone if r["dir"] == "c2s" and nm(r) == "OP_AutoAttack" and r["body"][:2] == "01"]
+        if on:
+            attack = on[-1]["t"]
+            target = [r for r in zone if r["dir"] == "c2s" and nm(r) in ("OP_TargetMouse", "OP_TargetCommand")
+                      and r["t"] <= attack and r_entity(r)]
+            entity = r_entity(target[-1]) if target else None
+            deaths = [r["t"] for r in zone if r["dir"] == "s2c" and nm(r) == "OP_Death" and r["t"] >= attack
+                      and r_entity(r) == entity]
+            kill = deaths[0] if deaths else None
+    during = None not in (cross, attack, kill) and attack <= cross <= kill
+    return {"crossing_t": cross, "peer_attack_on_t": attack, "peer_kill_t": kill, "zoned_during_peer_fight": during}
 
 
 def compare_two_zoning(run: dict, references: list[dict]) -> list[dict]:
@@ -616,6 +641,9 @@ def compare_two_zoning(run: dict, references: list[dict]) -> list[dict]:
     if not references:
         return [{"check": "references", "run": "two clients in two zones", "native": "no reference"}]
     out = []
+    during = (run.get("stagger") or {}).get("zoned_during_peer_fight")
+    if during is not True:
+        out.append({"check": "stagger.zoned_during_peer_fight", "run": during, "native": True})
     for character in run["characters"]:
         mine = run["clients"][character]
         theirs = [r["clients"][character] for r in references]
