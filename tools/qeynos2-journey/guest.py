@@ -328,6 +328,7 @@ class Journey:
         undecoded = sum(1 for r in rows if r["layer"] == "undecoded")
         self.result["transcript"] = {"file": str(path.relative_to(self.out)), "rows": len(rows),
                                      "datagrams": len(capture.datagrams), "undecoded": undecoded,
+                                     "dropped": capture.dropped, "rcvbuf": capture.rcvbuf,
                                      "error": capture.error or (f"{undecoded} undecoded datagrams"
                                                                 if undecoded and self.undecoded_fails else None)}
 
