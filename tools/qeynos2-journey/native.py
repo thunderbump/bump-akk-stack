@@ -63,9 +63,19 @@ def content_sql(variant: str, zoning: bool = False, second_account: bool = False
     zoning_seed = zoning and not second_account
     start = F.ZONING_START_XYZ if zoning_seed else F.SEED_XYZ
     heading = F.ZONING_START_HEADING if zoning_seed else F.SEED_HEADING
+    zones = f"'{F.ZONE_NAME}','{F.HILLS_ZONE_NAME}'"
     sql = [
-        f"DELETE FROM spawn2 WHERE zone='{F.ZONE_NAME}' AND id NOT IN ({F.RAT_SPAWN_ID},{SECOND_RAT_SPAWN_ID})",
-        f"UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber={F.ZONE_ID} AND version=0",
+        # Both zones keep native's full spawn content (central-w70t), with a shared fixture that keeps every NPC
+        # still, peaceful and silent, identically on native and Rust (bump-eqemu-rust central-oftr):
+        # - day/night spawns (7 Hills rows) go: native toggles them on the wall-clock EQ time;
+        f"DELETE FROM spawn2 WHERE zone IN ({zones}) AND _condition<>0",
+        # - no NPC paths (no spawn has a roam box);
+        f"UPDATE spawn2 SET pathgrid=0 WHERE zone IN ({zones})",
+        # - no aggro (zone/aggro.cpp CheckWillAggro's range check; assist range is assistradius), no idle
+        #   casting, and a fixed level (maxlevel above level is a per-spawn roll).
+        "UPDATE npc_types SET aggroradius=0, assistradius=0, npc_spells_id=0, maxlevel=0 WHERE id IN "
+        f"(SELECT e.npcID FROM spawnentry e JOIN spawn2 s ON s.spawngroupID=e.spawngroupID WHERE s.zone IN ({zones}))",
+        f"UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber IN ({F.ZONE_ID},{F.HILLS_ZONE_ID}) AND version=0",
         "UPDATE rule_values SET rule_value='false' WHERE rule_name IN ('Zone:UseZoneController','Bots:Enabled',"
         "'Analytics:CrashReporting','Zone:StateSavingOnShutdown')",
         f"DELETE FROM start_zones WHERE zone_id={F.ZONE_ID} AND player_class={CREATE['class']} "
@@ -75,9 +85,8 @@ def content_sql(variant: str, zoning: bool = False, second_account: bool = False
             *start, heading, F.ZONE_ID, CREATE["class"], CREATE["deity"], CREATE["race"]),
     ]
     # Native NPCs fight back: the rat (7 per hit) killed a level 1 monk about 21 s after the routine hit
-    # (run 044525Z-c96b1a), during the camp. The Rust server's NPCs never attack; that is a difference
-    # for the comparison, not something to hide. A rat with min/max damage 1 (0-2 a hit on the wire) keeps native combat (hate list, swings,
-    # experience and loot) while the monk survives the journey. This is a fixture rule.
+    # (run 044525Z-c96b1a), during the camp. A rat with min/max damage 1 (0-2 a hit on the wire) keeps native
+    # combat (hate list, swings, experience and loot) while the monk survives the journey. This is a fixture rule.
     sql.append(f"UPDATE npc_types SET mindmg=1, maxdmg=1 WHERE id={F.RAT_NPC_TYPE}")
     # Native NPCs also flee when hurt: at 9% the rat ran out of reach and the client got 37
     # TARGET_TOO_FAR messages (string 124) in 120 s (run 051727Z-e4c0c6). The Rust rat never flees, and
@@ -85,21 +94,16 @@ def content_sql(variant: str, zoning: bool = False, second_account: bool = False
     no_flee = ("UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
                "'21,1', CONCAT(special_abilities, '^21,1')) WHERE id={}")
     sql.append(no_flee.format(F.RAT_NPC_TYPE))
+    # The Hills rat, as the Qeynos2 rat: it cannot flee, and the monk survives the fight. The Qeynos2 rat's 11 HP,
+    # not the dump's 39: Clientab (level 1) missed half its swings on this level 3 rat and left it at 3 HP after
+    # 65 s, whose near-empty health bar session.sh took for the target's despawn (central-iezo native run 2,
+    # 20261203T234626Z).
+    sql.append(no_flee.format(F.HILLS_RAT_NPC_TYPE))
+    sql.append(f"UPDATE npc_types SET mindmg=1, maxdmg=1, hp={F.RAT_MAX_HP} WHERE id={F.HILLS_RAT_NPC_TYPE}")
     if variant == "hold":
         # The stock client's log-back-in round fights the rat it killed before its camp (central-expg): both rats
         # respawn after 10 s, as the Rust server's qeynos2-hunting-fast mode does.
         sql.append(f"UPDATE spawn2 SET respawntime=10, variance=0 WHERE id IN ({F.RAT_SPAWN_ID},{SECOND_RAT_SPAWN_ID})")
-    if zoning:
-        sql += [
-            f"DELETE FROM spawn2 WHERE zone='{F.HILLS_ZONE_NAME}' AND id NOT IN ({F.HILLS_RAT_SPAWN_ID})",
-            f"UPDATE spawn2 SET pathgrid=0 WHERE id={F.HILLS_RAT_SPAWN_ID}",
-            no_flee.format(F.HILLS_RAT_NPC_TYPE),
-            # As in Qeynos2, the monk must survive the fight. The Qeynos2 rat's 11 HP, not the dump's 39: Clientab
-            # (level 1) missed half its swings on this level 3 rat and left it at 3 HP after 65 s, whose near-empty
-            # health bar session.sh took for the target's despawn (central-iezo native run 2, 20261203T234626Z).
-            f"UPDATE npc_types SET mindmg=1, maxdmg=1, hp={F.RAT_MAX_HP} WHERE id={F.HILLS_RAT_NPC_TYPE}",
-            f"UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber={F.HILLS_ZONE_ID} AND version=0",
-        ]
     return ";\n".join(sql) + ";\n"
 
 
@@ -193,6 +197,12 @@ class NativeJourney(guest.Journey):
             (ROOT / name).mkdir(parents=True)
         shutil.copytree(self.native / "opcodes", ROOT / "opcodes")
         shutil.copytree(self.native / "quests", ROOT / "quests")
+        # Fixture (central-w70t): no NPC scripts in the two zones. They move NPCs, shout and emote on timers and
+        # proximity, which the Rust server does not port. Each zone's player script and quests/global stay.
+        for zone in (F.ZONE_NAME, F.HILLS_ZONE_NAME):
+            for script in (ROOT / "quests" / zone).iterdir():
+                if not script.name.startswith("player."):
+                    script.unlink()
         shutil.copyfile(self.maps / "qeynos2.map", ROOT / "maps/base/qeynos2.map")
         shutil.copyfile(self.maps / "qeynos2.wtr", ROOT / "maps/water/qeynos2.wtr")
         if self.zoning:
