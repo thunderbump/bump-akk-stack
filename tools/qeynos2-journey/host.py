@@ -1106,7 +1106,7 @@ def parser() -> argparse.ArgumentParser:
                            "Clientab fights and camps in the Hills while Clientcd does so in Qeynos2. "
                            "Incompatible with --relog.")
     srun.add_argument("--kick", action="store_true",
-                      help="one client: Kick the rat out of range, in range twice and inside its reuse time, then kill it (central-k2i1)")
+                      help="one client: close in on the rat, Kick it twice (the client's own reuse apart), then kill it (central-k2i1)")
     srun.add_argument("--target-change", action="store_true",
                       help="one client: mid-fight, target the other rat, clear the target and re-target, without a new "
                            "/attack on (central-k2i1)")

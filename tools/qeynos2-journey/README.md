@@ -796,18 +796,21 @@ applies to both, as to every one-client round.
     target by role (`640000001e000000`: attack 100, skill 30); the player's `OP_Animation` within 5 ms of each reply
     (`010a`, Kick at speed 10);
   - each Kick answered with an `OP_Damage` of type 30 from the player on the target within 1 s (native 5-24 ms);
+  - a hit's damage 1-6: Kick's base 3 times native's mitigation roll, 0.1-2.0, rounded, at least 1
+    (`Combat:KickBaseDamage`; bf50825 `zone/attack.cpp:1037-1107`); a level 1 monk has no critical hits;
   - per Kick number and outcome (hit or miss): the reply's bytes after the force (heading, pitch and the rest), and
     whether `OP_MobHealth` for the target follows within 5 ms (after every hit, never after a miss);
   - the one-client rules and the facing check, the fight starting at the first Kick: it engages the rat.
-  - Reported, not checked: the damage (base 3 times the mitigation roll; native 1-6, so two kicks can rarely kill the
-    11 HP rat, and that round then has no `/attack on` and lists differences: run it again), the interval between
-    kicks (native 8.69-8.74 s, the client's own reuse time), and the force. Native sets the force only on a hit that
+  - Two kicks can rarely kill the 11 HP rat (6 + 5). The fight then starts at the first Kick, and the round has no
+    `/attack on`, so it lists the attack's differences: run it again.
+  - Reported, not checked: the damage roll within that bound, the interval between kicks (native 8.69-8.74 s, the client's own reuse time), and the force. Native sets the force only on a hit that
     wins `Combat:MeleePushChance`, at 0.02; otherwise its static damage packet keeps the last force, 0.0 before any
     push and 0.1 after the rat's (bf50825 `zone/attack.cpp:4511-4553`; found by the bump-eqemu-rust kjew review).
 - **Target change (`--target-change`, for central-dhsr):**
   - exact where every reference agrees: the switched spawn (`a_large_rat (spawn2 10863)`), its `OP_MobHealth`, the
-    echo of the client's `OP_TargetCommand`, the target clear (`OP_TargetMouse` 0), no swing while cleared, and no
-    new `OP_AutoAttack` on from the switch to the death;
+    echo of the client's `OP_TargetCommand`, no player swing at the first rat while the other is targeted, the
+    target clear (`OP_TargetMouse` 0), no swing while cleared, and no new `OP_AutoAttack` on from the switch to the
+    death;
   - native swings at the switched rat, out of reach, as "too far away" (`OP_SimpleMessage` string 303): the first
     within 3.5 s of the switch (native 1.47-1.76 s), at least 2 in all (native 3);
   - after the re-target, the player's first swing at 10865 (`OP_Damage`, or `OP_Death` naming the player) within

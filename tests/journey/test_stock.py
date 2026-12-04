@@ -98,6 +98,9 @@ class Compare(unittest.TestCase):
         self.assertEqual(SC.compare(native, [native]), [])
         missing = self.facts(sorted((r for r in rows if r != reply), key=lambda r: r["t"]))
         self.assertIn("kick.answered_within_1s", {d["check"] for d in SC.compare(missing, [native])})
+        big = dict(reply, body=struct.pack("<HHBIi17x", 2, 0x4d, 30, 0xffff, 9).hex())  # above native's 2.0 x base 3
+        heavy = self.facts(sorted([big if r is reply else r for r in rows], key=lambda r: r["t"]))
+        self.assertIn("kick.damage_within_1_6", {d["check"] for d in SC.compare(heavy, [native])})
 
     def test_target_change_requires_swings_after_switch_and_retarget(self):
         rows = session_rows(native=True)
@@ -121,6 +124,10 @@ class Compare(unittest.TestCase):
         checks = {d["check"] for d in SC.compare(stopped, [native]) if d["check"].startswith("target_change.")}
         self.assertEqual(checks, {"target_change.switch_swing_within_3.5s", "target_change.switch_swings_at_least_2",
                                   "target_change.retarget_swing_within_3.5s"})
+        # A swing that still lands on the first rat while the other is targeted.
+        wrong = app(13, "zone", "s2c", "OP_Damage", struct.pack("<HHB", 2, 0x4d, 0).hex() + "00" * 27)
+        kept = self.facts(sorted(rows + swings + [wrong], key=lambda r: r["t"]))
+        self.assertIn("target_change.other_swings_while_switched", {d["check"] for d in SC.compare(kept, [native])})
 
     def test_facing_requires_a_turn_and_matching_hit_headings(self):
         rows = session_rows(native=True)

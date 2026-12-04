@@ -37,6 +37,9 @@ KICK_REPLY_S = 1.0
 KICK_BURST_S = 0.005
 TARGET_SWING_S = 3.5  # one 3 s swing round plus slack
 MIN_SWITCH_SWINGS = 2
+# A Kick hit at level 1: Kick's base damage 3 (Combat:KickBaseDamage) times native's mitigation roll, 0.1-2.0, rounded,
+# at least 1 (bf50825 zone/attack.cpp:1037-1107, MeleeMitigation); native 1-6. A miss is 0.
+KICK_HIT_DAMAGE = (1, 6)
 FACING_TURN_S = 1.0
 FACING_HEADING = 2.0  # 512 units per circle
 ATTACK_OFF_S = 1.0  # native 47-191 ms after OP_Death
@@ -222,8 +225,10 @@ def target_change_facts(switch, target, on, c2s, s2c, player, labels, body):
     too_far = [r["t"] for r in s2c("OP_SimpleMessage") if body(r)[4:8] == (303).to_bytes(4, "little")]
     hits = [(r["t"], int.from_bytes(body(r)[:2], "little")) for r in s2c("OP_Damage")
             if len(body(r)) >= 4 and int.from_bytes(body(r)[2:4], "little") == player]
-    switched = [t for t in too_far + [t for t, victim in hits if victim == other]
-                if start <= t < (clear if clear is not None else back)]
+    until = clear if clear is not None else back
+    switched = [t for t in too_far + [t for t, victim in hits if victim == other] if start <= t < until]
+    # A swing still landing on the first rat while the other is targeted is not native's (native: none).
+    wrong = sum(start < t < until and victim != other for t, victim in hits)
     while_clear = sum(clear <= t < back for t in too_far + [t for t, _ in hits]) if clear is not None else None
     death = next((r for r in s2c("OP_Death") if r["t"] >= back and r_entity(r) == entity), None)
     end = death["t"] if death else math.inf
@@ -232,6 +237,7 @@ def target_change_facts(switch, target, on, c2s, s2c, player, labels, body):
         resumed.append(end)
     return dict(switch_to=labels.get(other, f"entity {other}"), switch_answered=health, switch_echo=echo,
                 switch_swing_s=min(switched) - start if switched else None, switch_swings=len(switched),
+                other_swings_while_switched=wrong,
                 cleared=clear is not None, swings_while_cleared=while_clear,
                 retarget_swing_s=min(resumed) - back if resumed else None,
                 attack_on_after_switch=sum(start <= r["t"] <= end for r in on))
@@ -262,13 +268,14 @@ def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: f
     switch = next((r for r in targets if on and r["t"] >= on[0]["t"] and r_entity(r) != entity), None)
     if switch:
         out["target_change"] = target_change_facts(switch, target, on, c2s, s2c, player_spawn_id(zone, nm), labels, body)
-    if on and entity is not None:
-        start = on[-1]["t"]
+    # The fight starts at the attack on; with none, at a Kick (two Kicks can rarely kill the rat in stock-run --kick).
+    kicks_at = [r["t"] for r in abilities if r_entity(r) == entity]
+    if (on or kicks_at) and entity is not None:
+        start = on[-1]["t"] if on else kicks_at[0]
         deaths = [r for r in s2c("OP_Death") if int.from_bytes(body(r)[:2], "little") == entity and r["t"] >= start]
         gone = [r for r in s2c("OP_DeleteSpawn") if int.from_bytes(body(r)[:2], "little") == entity and r["t"] >= start]
-        # The fight starts at the attack on, or at an earlier Kick (stock-run --kick kicks before /attack on).
-        kicked = [r["t"] for r in abilities if r_entity(r) == entity and r["t"] < start]
-        out["facing"] = facing_facts(zone, nm, entity, min([start] + kicked), deaths[0]["t"] if deaths else None)
+        # Facing's fight starts at the earliest Kick, if before the attack on (stock-run --kick kicks first).
+        out["facing"] = facing_facts(zone, nm, entity, min([start] + kicks_at), deaths[0]["t"] if deaths else None)
         out["death"] = bool(deaths)
         end = deaths[0]["t"] if deaths else (gone[0]["t"] if gone else None)
         out["kill_s"] = round(end - start, 2) if end is not None else None
@@ -521,6 +528,8 @@ def combat_mode_checks(mine, theirs, check, prefix):
         for field, key in (("request", "requests"), ("animation", "animation")):
             check_agreed(check, name + key, [k[field] for k in kicks], [[k[field] for k in r] for r in refs])
         check(name + "answered_within_1s", bool(kicks) and all(k["reply_s"] is not None for k in kicks), True)
+        check(name + "damage_within_1_6", all(k["damage"] is None or k["damage"] == 0
+                                              or KICK_HIT_DAMAGE[0] <= k["damage"] <= KICK_HIT_DAMAGE[1] for k in kicks), True)
         for index, kick in enumerate(kicks):
             matching = [r[index] for r in refs if index < len(r) and r[index]["outcome"] == kick["outcome"]]
             for key in ("reply_tail", "health_reply"):
@@ -528,8 +537,8 @@ def combat_mode_checks(mine, theirs, check, prefix):
     if all("target_change" in ref for ref in theirs):
         name = prefix + "target_change."
         change = mine.get("target_change", {})
-        for key in ("switch_to", "switch_answered", "switch_echo", "cleared", "swings_while_cleared",
-                    "attack_on_after_switch"):
+        for key in ("switch_to", "switch_answered", "switch_echo", "other_swings_while_switched", "cleared",
+                    "swings_while_cleared", "attack_on_after_switch"):
             check_agreed(check, name + key, change.get(key), [r["target_change"][key] for r in theirs])
         for event in ("switch_swing", "retarget_swing"):
             delay = change.get(event + "_s")
