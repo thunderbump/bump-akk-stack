@@ -264,7 +264,7 @@ and a static Qeynos2 zone on ports 5999, 9000 and 7001. The client creates a
 human monk on its first login. Content-only fixture rules:
 
 * Qeynos2 and the Hills carry their full spawn content under a shared fixture: every NPC stands still, never
-  aggroes, casts nothing and wears no loot, and no NPC quest script runs (central-w70t; see
+  aggroes, casts nothing and no NPC quest script runs (central-w70t; see
   [Populated zones](#populated-zones-central-w70t)). The journey's rats are spawns 10863 and 10865.
 * A human monk created for zone 2 starts at the Rust seed pose (`start_zones`).
 * The rat (NPC type 2011) has `mindmg` and `maxdmg` 1. On the wire it hits for
@@ -489,9 +489,10 @@ compared with the references' same round: one round by default, two with `--relo
 `round2.<check>`. References may play more rounds than the run:
 - **References** are native `stock-run`s promoted by hand. On a fresh state root the first native run plays and
   reports with nothing to compare; a Rust run refuses to start until a reference plays the rounds asked for
-  (two for `--relog`), and only such references are compared and listed. Copy a passing run's `output/evidence/transcript.jsonl`, `output/evidence/spawn-roster.json` and
-  `manifest.json` into `stock-client/references/RUN_ID/` (every `references*` folder alike). All references in a
-  folder must carry the same roster; stock-run refuses a missing or differing one. The references are three two-round
+  (two for `--relog`), and only such references are compared and listed. Copy a passing run's `output/evidence/transcript.jsonl`, `output/evidence/spawn-roster.json`,
+  `output/evidence/loot-roster.json` and `manifest.json` into `stock-client/references/RUN_ID/` (every
+  `references*` folder alike). All references in a folder must carry the same rosters; stock-run refuses a missing
+  or differing one. The references are three two-round
   native runs in the populated zones ([Populated zones](#populated-zones-central-w70t)), so they serve one-round
   runs too. Before central-w70t they were the 2026-12-02 runs `222211Z-403bc5`, `223303Z-2c942d` and
   `225007Z-c90a62` (now in `references-retired/pre-w70t/`).
@@ -532,7 +533,8 @@ compared with the references' same round: one round by default, two with `--relo
 - **Reported, not checked:**
   - the hit counts: native's are random;
   - the movement sampling: it follows the client's 20-26 fps;
-  - the corpse's lifetime: an empty corpse decays after 1 s, one with loot stays.
+  - the corpse's lifetime, beyond the `corpse` rule ([Loot](#loot-central-trsp)).
+- **Loot** ([Loot](#loot-central-trsp)), in every mode and every zone session, against the rosters alone.
 
 A native run should list no differences.
 
@@ -758,7 +760,8 @@ references. The central-0kxp references are in `references-retired/pre-4ahh-shar
     death, the death set without the experience packets: what follows `OP_Death` within 0.1 s, as a multiset (`OP_Death`,
     `OP_MobRename`, `OP_RestState`, `OP_XTargetResponse`, `OP_DeleteSpawn`; native run 5 sent one client's
     `OP_XTargetResponse` 32 ms late, after the id-0 `OP_DeleteSpawn`), the packets up to 2 s after the death
-    (`OP_TargetHoTT`, the corpse's `OP_DeleteSpawn`; not the player's own regeneration tick, `OP_HPUpdate`), the logout set, no `OP_Damage` naming the other player, the other's swings seen as
+    (`OP_TargetHoTT`; not the player's own regeneration tick, `OP_HPUpdate`, nor the corpse's `OP_DeleteSpawn`,
+    whose timing follows the roll and is the `corpse` rule's), the logout set, no `OP_Damage` naming the other player, the other's swings seen as
     `OP_Animation` with the same actions (05, a monk's swing; counted from the client's target on: the other's first
     swing can come before this client's attack on, native run 5), the bodies of the death set's packets that carry no
     spawn ID (`OP_RestState`, `OP_XTargetResponse`, the id-0 `OP_DeleteSpawn`), attack off and the client's own
@@ -874,14 +877,14 @@ differences:
 #### Populated zones (central-w70t)
 
 Qeynos2 and Qeynos Hills carry their full spawn content in every hold (Brian, 2026-12-04): 184 NPCs in Qeynos2,
-166 in the Hills. NPC movement, aggro, casting, loot and quests are later work, so a shared fixture keeps every NPC
+166 in the Hills. NPC movement, aggro, casting and quests are later work, so a shared fixture keeps every NPC
 still and quiet, identically on native (`native.content_sql`) and Rust (bump-eqemu-rust central-oftr mirrors the
 SQL). After zone-in, native sends nothing from its NPCs: per spawn one `OP_ZoneEntry`, one `OP_ClientUpdate` at
 the client's ready, a few `OP_ChangeSize` and `OP_SendFindableNPCs`, and `OP_Untargetable` in the Hills.
 
 The fixture's parity-limiting rules are named switches (Brian, 2026-12-04: parity is the objective; a switch comes
 off when its behaviour is ported, and turning it off is how that port is checked). `fixture.PARITY_SWITCHES` lists
-them, all on, and every hold manifest records them (`fixture.parity_switches`); `native.PARITY_SQL` holds each one's
+the ones that are on, and every hold manifest records them (`fixture.parity_switches`); `native.PARITY_SQL` holds each one's
 SQL, applied in that order; bump-eqemu-rust's content export mirrors them by name.
 
 | Switch | What native does with it on | The native behaviour it hides | Why it is on |
@@ -891,7 +894,7 @@ SQL, applied in that order; bump-eqemu-rust's content export mirrors them by nam
 | `no_aggro` | Every zone NPC type: `aggroradius=1`, `assistradius=1`, `npc_aggro=0`. | Proximity aggro on players and NPCs, and assist calls. | Not ported. bf50825 checks the aggro radius per axis (`CheckWillAggro`) and the assist radius (`AIYellForHelp`); 0 loads as 70 (`zone/zonedb.cpp:1782-1789`), so 1 is the smallest. With `npc_aggro` on, a Hills gnoll walked to a grizzly and fought it (run `20261204T043118Z`). |
 | `no_npc_spells` | `npc_spells_id=0`. | NPC spell casting, such as idle self-buffs. | Not ported; idle casts come at random times. |
 | `fixed_npc_level` | `maxlevel=0`. | A per-spawn level roll (Gnasher_Furgutt, 10-11). | Not ported. |
-| `no_loot` | `loottable_id=0`, `skip_global_loot=1`, the rats included, so corpses are empty. | Loot, and its effect on a spawn: worn drops and light sources show in the spawn's bytes (a klicnik worker's Fire Beetle Eye, 61%; light 12). | Not ported. |
+| `no_loot` (off since central-trsp) | `loottable_id=0`, `skip_global_loot=1`, the rats included, so corpses are empty. | Loot, and its effect on a spawn: worn drops and light sources show in the spawn's bytes (a klicnik worker's Fire Beetle Eye, 61%; light 12). | Off: native rolls loot, compared under [Loot](#loot-central-trsp). Its SQL stays in `native.PARITY_SQL`, so adding it back to the tuple turns it on again. |
 | `no_npc_quests` | Native's hold deletes the NPC scripts in `quests/qeynos2/` and `quests/qeytoqrg/`; each zone's `player.lua` and `quests/global/` stay. No SQL. | Quest-driven NPC timers, shouts, emotes, proximity and waypoint events. | The Rust server runs no quests. |
 
 Not switches:
@@ -960,6 +963,49 @@ gnoll fought a grizzly). The capture also lost the tail of a Rust zone-in burst 
 until it took a large buffer and began failing on any kernel drop (`transcript.py`, `dropped` and `rcvbuf` in
 `guest-result.json`).
 
+
+#### Loot (central-trsp)
+
+Native rolls loot in every hold (Brian, 2026-12-04: parity is the objective; the no-loot switch was for testing, and
+testing gets rethought as features are ported). The `no_loot` switch is off; the other switches stay on. Players
+looting corpses is out of scope (a separate decision for Brian). The rules below come from bf50825's source and three
+native exploration runs with no_loot off (`20261204T224855Z` `--relog`, with native's Loot log on to see the rolled
+items; `230321Z` `--clients 2 --zoning`; `231012Z` `--clients 2 --shared-fight`).
+
+What native shows of a roll:
+- It rolls at spawn, before the spawn is added (`zone/spawn2.cpp:299`), so the roll is in the spawn body
+  (`common/patches/rof2.cpp` `ENCODE(OP_ZoneSpawns)`): weapons as their IDFile number (a guard's Rusty Long Sword,
+  IT10649), PlayerState 0x40 for a primary weapon with damage, the light byte (a klicnik's Fire Beetle Eye, 12) and,
+  for player races, armour as the slot's tint. Armour material is not loot in the spawn: `FillSpawnStruct`
+  (`zone/mob.cpp:1371-1410`) overwrites slots 0-6 with the npc_types textures whenever `texture` is not 255.
+- At each client's zone-in, one `OP_WearChange` per equipped slot of each player-race NPC
+  (`SendArmorAppearance`, `zone/entity.cpp:1393`, `zone/mob_appearance.cpp:342`), with the item's own material.
+- A corpse keeps the NPC's entity ID and is renamed `<name>'s_corpse<id>` (already in the death set). An empty one
+  decays 1 s after the death (`zone/corpse.cpp:172`; native 1.02-1.03 s); one with items or coin stays (450 s for a
+  rat). A later zone-in lists it as ``<name>`s_corpse<id>``. About 60% of rats roll an item; their table has no coin.
+- Global loot: only `global_loot` 20 (GLB-RawHide, 36 armour items at 0.75%) passes the content filter
+  (`Expansion:CurrentExpansion` 9), for 12 races in the Hills.
+
+The comparison (`loot.py`, used by every mode's `stockcompare` facts), per zone session and per client, against the
+references' `loot-roster.json`: each NPC type's appearance columns, its own and its passing global loot tables, their
+lootdrops and items, and armour tint sets, as the native guest reads them after the fixture SQL.
+
+| Check | Rule | Why |
+| --- | --- | --- |
+| `loot_allowed` | Each spawn's light, weapon PlayerState bits, tints, elite materials and weapon materials (armour materials when `texture` is 255) are the NPC type's own or what an item its tables can roll gives in that slot. Respawns too. | Each rolled item is checked against its loot tables, as far as the wire shows it. The rule is a set of values, not a reference's bytes: the rolls differ per run. |
+| `loot_consistent` | The primary PlayerState bit is set exactly when the primary shows an item with damage (the secondary bit also needs the dual-wield roll, so a clear one is always allowed); the light is at least that of an equipped light-giving item shown. | The appearance and light agree with one roll. |
+| `loot_guaranteed` | An NPC type whose tables always roll an item that can only go to a displayed slot (probability 100 and chance 100, or a mindrop over displayed items only) shows loot. | A server that rolls nothing passes the two checks above; the guards' swords cannot be missing. Roll probabilities are not bounded: a stock run sees too few rolls to tell a wrong chance from luck. |
+| `wear_changes` | Each NPC `OP_WearChange` matches an allowed item's material and colour for its slot and the spawn's tint or weapon; each loot tint or weapon a player-race spawn shows has one. | The zone-in appearance packets follow the roll. |
+| `corpse` | A corpse deleted within 1.1 s of `OP_Death` is empty: the NPC showed no loot and its tables allow an empty roll. One not deleted in the session holds loot, so its tables must allow an item or coin. A delete later than 1.1 s within the session is a violation. | Corpse contents, as far as a stock run sees them without looting. |
+| `corpse_spawns` | A corpse in a zone-in spawn list: its suffix is its spawn ID, its name is a zone NPC, whose tables allow loot. It is left out of `spawn_ids`, `spawn_names` and `spawn_bodies`. Its position is not checked. | A lingering corpse joins later spawn lists (`--relog` round 2, the two-zone return, the shared fight's late entry). Its position follows the NPC's settle in z, not loot. |
+
+These are absolute: they run on every run, a native run without references included. `spawn_bodies` compares the
+other bytes as before, with the loot fields masked. The shared fight's `after_death` leaves out the dead target's own
+`OP_DeleteSpawn`: whether it comes is the `corpse` check's. No other check followed the roll in the explorations: the
+death set, `OP_MobRename` and the experience are unchanged, and `corpse_removed_s` stays report-only.
+
+The flows are unchanged. F8 in `--relog` round 2 and in the shared fight picks the respawned rat, not the corpse
+beside it (exploration runs `224855Z`, `231012Z`); the corpse in a later spawn list is handled as above.
 
 ## Transcripts
 

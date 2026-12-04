@@ -215,7 +215,8 @@ RAT_XYZ = (-935.0, 1194.0, 9.125)  # spawn 10863's position
 # Parity switches (central-w70t; Brian, 2026-12-04): each hides a native behaviour the Rust server does not port yet,
 # identically on both servers, so the populated zones stay deterministic. Native applies native.PARITY_SQL[name]
 # in this order (no_npc_quests deletes the zones' NPC scripts instead); bump-eqemu-rust's content export keys off the
-# same names. Every switch is on; dropping one from this tuple turns native's behaviour back on to check its port.
+# same names. The tuple lists the switches that are on; dropping one turns native's behaviour back on to check its
+# port (no_loot came off in central-trsp).
 PARITY_SWITCHES = ("no_day_night_spawns", "no_npc_movement", "no_aggro", "no_npc_spells", "fixed_npc_level",
                    "no_npc_quests")
 
