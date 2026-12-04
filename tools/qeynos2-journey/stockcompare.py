@@ -33,6 +33,8 @@ from fixture import HILLS_ZONE_NAME, ZONE_NAME
 
 CAMP_TO_LOGOUT = (29.5, 30.5)  # native 29.99-30.09 s (the client's 30 s countdown)
 TARGET_REPLY_S = 1.0  # native answered in 16-38 ms
+FACING_TURN_S = 1.0
+FACING_HEADING = 2.0  # 512 units per circle
 ATTACK_OFF_S = 1.0  # native 47-191 ms after OP_Death
 RETURN_S = 2.0  # OP_WorldClientReady after OP_Logout: native 0.69-0.81 s
 LOGOUT_SET_S = 0.1  # native's set followed OP_Logout within 37 ms
@@ -117,6 +119,54 @@ def death_burst(zone, nm, d):
     return burst
 
 
+def facing_facts(zone, nm, entity, start, end):
+    """Follow the target's announced heading from zone entry through death."""
+    engagement = heading = player = None
+    hits_match = True
+    updates = []
+    for row in zone:
+        t, op = row["t"], nm(row)
+        if (end is not None and t > end) or op not in ("OP_Damage", "OP_ClientUpdate"):
+            continue
+        body = bytes.fromhex(row.get("body") or "")
+        if op == "OP_Damage":
+            if row["dir"] != "s2c" or t < start or len(body) < 4:
+                continue
+            target, source = struct.unpack_from("<HH", body)
+            if engagement is None and entity in (target, source):
+                engagement = t
+            if source == entity:
+                hit = struct.unpack_from("<f", body, 17)[0] if len(body) >= 21 else math.nan
+                if not math.isfinite(hit) or int(hit * 4) != heading:
+                    hits_match = False
+        elif row["dir"] == "c2s":
+            player = O.decode_client_update(body)["position"]
+        elif len(body) == 24 and int.from_bytes(body[:2], "little") == entity:
+            deltas, pose, rotation, animation = struct.unpack_from("<4I", body, 8)
+            heading = (pose >> 19) & 0xfff
+            if t < start:
+                continue
+            _, x, y = server_update_xy(body)
+            offset = None
+            if player is not None:
+                bearing = math.atan2(player[0] - x, player[1] - y) * 256 / math.pi
+                offset = 256 - (bearing - heading / 4 + 256) % 512
+            motion = (signed_bits(deltas >> 13, 13), signed_bits(animation >> 10, 13),
+                      signed_bits(deltas, 13), signed_bits(rotation, 10), signed_bits(animation, 10))
+            updates.append((t, offset, (x, y), motion))
+
+    if engagement is None:
+        return dict(engagement=False, updates_before_engagement=len(updates))
+    combat = [u for u in updates if u[0] >= engagement]
+    turn = next((round(t - engagement, 3) for t, offset, _, _ in combat
+                 if offset is not None and abs(offset) <= FACING_HEADING), None)
+    final = combat[-1][1] if combat else None
+    return dict(engagement=True, updates_before_engagement=len(updates) - len(combat), turn_s=turn,
+                final_heading_offset=round(final, 2) if final is not None else None, hit_heading_matches=hits_match,
+                positions=[list(xy) for xy in sorted({xy for _, _, xy, _ in combat})],
+                motion=[list(m) for m in sorted({m for _, _, _, m in combat})], updates=len(combat))
+
+
 def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: float, labels: dict) -> dict:
     """One zone session that camped: its target, attack, kill, attack off, camp and logout, and the return."""
     out = {"zone_session": port}
@@ -139,6 +189,7 @@ def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: f
         start = on[-1]["t"]
         deaths = [r for r in s2c("OP_Death") if int.from_bytes(body(r)[:2], "little") == entity and r["t"] >= start]
         gone = [r for r in s2c("OP_DeleteSpawn") if int.from_bytes(body(r)[:2], "little") == entity and r["t"] >= start]
+        out["facing"] = facing_facts(zone, nm, entity, start, deaths[0]["t"] if deaths else None)
         out["death"] = bool(deaths)
         end = deaths[0]["t"] if deaths else (gone[0]["t"] if gone else None)
         out["kill_s"] = round(end - start, 2) if end is not None else None
@@ -406,6 +457,15 @@ def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
             prefix = f"round{i + 1}." if i else ""
             spawn_checks(mine, theirs, check, prefix)
             round_checks(mine, theirs, check, prefix)
+            facing = mine.get("facing", {})
+            name = prefix + "facing."
+            check(name + "engaged", facing.get("engagement"), True)
+            turn, offset = facing.get("turn_s"), facing.get("final_heading_offset")
+            check(name + "turn_within_1s", turn is not None and turn <= FACING_TURN_S, True)
+            check(name + "final_heading_within_2", offset is not None and abs(offset) <= FACING_HEADING, True)
+            check(name + "hit_heading_matches", facing.get("hit_heading_matches"), True)
+            for key in ("updates_before_engagement", "positions", "motion"):
+                check_agreed(check, name + key, facing.get(key), [t.get("facing", {}).get(key) for t in theirs])
     if rounds > 1:
         check("relog_at_camp_position", relog_ok(run, rounds), True)
     return out + server_type_differences(run, references, STOCK_STREAMS)
@@ -887,12 +947,16 @@ def mid_entry(first, second, world, clients, nm):
                 enter_world_offset_s=round(enter - solo_t, 2) if None not in (enter, solo_t) else None)
 
 
+def signed_bits(word, width):
+    sign = 1 << (width - 1)
+    return (word & (sign - 1)) - (word & sign)
+
+
 def server_update_xy(body: bytes) -> tuple[int, float, float]:
     """A server OP_ClientUpdate (RoF2 PlayerPositionUpdateServer_Struct, bf50825 common/patches/rof2_structs.h:1625):
     the spawn ID and the 19-bit signed x and y, in eighths."""
-    signed19 = lambda v: (v & 0x7ffff) - (0x80000 if v & 0x40000 else 0)
     u32 = lambda at: int.from_bytes(body[at:at + 4], "little")
-    return int.from_bytes(body[:2], "little"), signed19(u32(12)) / 8, signed19(u32(4) >> 12) / 8
+    return int.from_bytes(body[:2], "little"), signed_bits(u32(12), 19) / 8, signed_bits(u32(4) >> 12, 19) / 8
 
 
 def peer_position_offset(zone, peer_zone, nm, peer, until):

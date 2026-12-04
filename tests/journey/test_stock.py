@@ -39,12 +39,17 @@ def update(entity: int, x: float = 0.0) -> str:
     return O.encode_client_update(1, entity, (x, 0.0, 0.0), (0.0, 0.0, 0.0), 0, 0)[2:].hex()  # body after the opcode
 
 
-def session_rows(*, native: bool) -> list[dict]:
+def session_rows(*, native: bool, player=0x4D) -> list[dict]:
     """A zone session: target rat 2, attack, kill at 20 s, camp, logout, back to world; plus disconnects."""
     rows = [app(0.5, "zone", "s2c", "OP_ZoneEntry", spawn("a_large_rat001", 2)),
+            app(0.6, "zone", "s2c", "OP_ClientUpdate", server_update(2, -1, 0)),
+            app(0.7, "zone", "c2s", "OP_ClientUpdate", update(player)),
             app(1.0, "zone", "c2s", "OP_TargetMouse", "02000000"),
             app(2.0, "zone", "c2s", "OP_AutoAttack", "01000000"),
-            app(10.0, "zone", "s2c", "OP_Damage", "02004d00"),
+            app(10.0, "zone", "s2c", "OP_Damage", (struct.pack("<HH", player, 2) + bytes(26)).hex()),
+            app(10.07, "zone", "s2c", "OP_ClientUpdate", server_update(2, -1, 0, heading=512)),
+            app(12.0, "zone", "s2c", "OP_Damage",
+                struct.pack("<HH13xf9x", player, 2, 128.0).hex()),
             app(22.0, "zone", "c2s", "OP_AutoAttack", "00000000"),
             app(30.0, "zone", "c2s", "OP_Camp", "00000000"),
             app(60.0, "zone", "c2s", "OP_Logout"),
@@ -73,7 +78,22 @@ class Compare(unittest.TestCase):
         one = native["rounds"][0]
         self.assertEqual((one["target_answered"], one["death"], one["kill_s"], one["attack_off_s"]),
                          (True, True, 19.9, 0.1))
+        self.assertEqual(one["facing"], dict(engagement=True, updates_before_engagement=0, turn_s=0.07,
+                                             final_heading_offset=0, hit_heading_matches=True, positions=[[-1, 0]],
+                                             motion=[[0, 0, 0, 0, 0]], updates=1))
         self.assertEqual(SC.compare(native, [native]), [])
+
+    def test_facing_requires_a_turn_and_matching_hit_headings(self):
+        rows = session_rows(native=True)
+        native = self.facts(rows)
+        turn = next(r for r in rows if r["t"] == 10.07)
+        missing = self.facts([r for r in rows if r != turn])
+        checks = {d["check"] for d in SC.compare(missing, [native])}
+        self.assertTrue({"facing.turn_within_1s", "facing.final_heading_within_2"} <= checks)
+        early = self.facts(sorted(rows + [dict(turn, t=9)], key=lambda r: r["t"]))
+        self.assertEqual(early["rounds"][0]["facing"]["updates_before_engagement"], 1)
+        self.assertEqual({d["check"] for d in SC.compare(early, [native])},
+                         {"facing.updates_before_engagement", "facing.hit_heading_matches"})
 
     def test_a_server_without_the_death_set_is_listed_not_failed_by_hits(self):
         native = self.facts(session_rows(native=True))
@@ -112,14 +132,13 @@ class Compare(unittest.TestCase):
 
     def test_the_death_contents_are_checked_by_role(self):
         def with_death(killer, damage, player=0x4D):
-            rows = session_rows(native=True)
+            rows = session_rows(native=True, player=player)
             for r in rows:
                 if r.get("opcode") == OPS["OP_Death"]:
                     r["body"] = (bytes.fromhex("02000000") + killer.to_bytes(4, "little") + bytes.fromhex(
                         "0200000000000000ffffffff00000000") + damage.to_bytes(4, "little") + bytes(4)).hex()
                 if r.get("opcode") == OPS["OP_Damage"]:
-                    r["body"] = "0000" + "0000"  # the server's damage IDs are not trusted for the killer
-            rows.append(app(5.0, "zone", "c2s", "OP_ClientUpdate", update(player)))
+                    r["body"] = "0000" + r["body"][4:]  # damage never names the killer
             return self.facts(sorted(rows, key=lambda r: r["t"]))
         native = with_death(0x4D, 2)
         self.assertEqual(SC.compare(with_death(0x4D, 5), [native]), [])  # the damage roll
@@ -146,7 +165,7 @@ class Relog(unittest.TestCase):
     def two_rounds(self, *, x2=0.0, exp2="6401000000000000"):
         first = session_rows(native=True) + [app(29.0, "zone", "c2s", "OP_ClientUpdate", update(0x4D))]
         second = []
-        for r in session_rows(native=True):
+        for r in session_rows(native=True, player=0x4F):
             if r["stream"] == "zone":
                 second.append(dict(r, t=r["t"] + 100, client=9))
         second.append(app(100.4, "zone", "s2c", "OP_ZoneEntry", spawn("a_large_rat002", 0x4E), client=9))
@@ -454,11 +473,11 @@ class TwoClients(unittest.TestCase):
         self.assertNotIn(51, {r["client"] for r in parts["Clientab"]})
 
 
-def server_update(entity: int, x: float, y: float) -> str:
+def server_update(entity: int, x: float, y: float, heading=0) -> str:
     """A 24-byte server OP_ClientUpdate (RoF2 PlayerPositionUpdateServer_Struct) for ``entity`` at (x, y)."""
     body = bytearray(24)
     struct.pack_into("<HHII", body, 0, entity, 0, (round(y * 8) & 0x7ffff) << 12, 0)
-    struct.pack_into("<I", body, 12, round(x * 8) & 0x7ffff)
+    struct.pack_into("<I", body, 12, (round(x * 8) & 0x7ffff) | (heading << 19))
     return body.hex()
 
 
@@ -624,7 +643,7 @@ def two_zoning_rows() -> list[dict]:
         ("qeytoqrg", 33, 42, 72, "Clientab"), ("zone", 23, 52, 66, "Clientcd"),  # Clientcd attacks at 68, kills at 87.9: Clientab crosses at 70
     ):
         rows += [dict(r, t=r["t"] + start, stream=stream, client=port)
-                 for r in session_rows(native=True) if r["stream"] == "zone"]
+                 for r in session_rows(native=True, player=99 if port == 33 else 78) if r["stream"] == "zone"]
         rows += [
             app(start + 60.03, stream, "c2s", "OP_ClientUpdate", update(99 if port == 33 else 78), client=port),
             app(start + 60.5, "world", "s2c", "OP_SendCharInfo", (character.encode() + b"\0").hex(), client=back),
