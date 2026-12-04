@@ -222,7 +222,9 @@ def target_change_facts(switch, target, on, c2s, s2c, player, labels, body):
                for r in s2c("OP_TargetCommand")) if command else None
     health = any(start <= r["t"] <= start + TARGET_REPLY_S and int.from_bytes(body(r)[:2], "little") == other
                  for r in s2c("OP_MobHealth"))
-    too_far = [r["t"] for r in s2c("OP_SimpleMessage") if body(r)[4:8] == (303).to_bytes(4, "little")]
+    # "Your target is too far away, get closer!": SimpleMessage_Struct string TARGET_TOO_FAR (124), colour
+    # Chat::TooFarAway (303) (bf50825 common/patches/rof2_structs.h:3677).
+    too_far = [r["t"] for r in s2c("OP_SimpleMessage") if body(r)[:8] == struct.pack("<II", 124, 303)]
     hits = [(r["t"], int.from_bytes(body(r)[:2], "little")) for r in s2c("OP_Damage")
             if len(body(r)) >= 4 and int.from_bytes(body(r)[2:4], "little") == player]
     until = clear if clear is not None else back
@@ -530,10 +532,11 @@ def combat_mode_checks(mine, theirs, check, prefix):
         check(name + "answered_within_1s", bool(kicks) and all(k["reply_s"] is not None for k in kicks), True)
         check(name + "damage_within_1_6", all(k["damage"] is None or k["damage"] == 0
                                               or KICK_HIT_DAMAGE[0] <= k["damage"] <= KICK_HIT_DAMAGE[1] for k in kicks), True)
-        for index, kick in enumerate(kicks):
-            matching = [r[index] for r in refs if index < len(r) and r[index]["outcome"] == kick["outcome"]]
-            for key in ("reply_tail", "health_reply"):
-                check_agreed(check, name + key, kick[key], [k[key] for k in matching])
+        # Native sends the target's health after every Kick hit and after no miss, and every reference Kick reply
+        # carries the same bytes after the force (heading, pitch and the rest).
+        check(name + "health_after_hits", all(k["health_reply"] == (k["outcome"] == "hit") for k in kicks), True)
+        check_agreed(check, name + "reply_tails", sorted({k["reply_tail"] for k in kicks}),
+                     [sorted({k["reply_tail"] for k in r}) for r in refs])
     if all("target_change" in ref for ref in theirs):
         name = prefix + "target_change."
         change = mine.get("target_change", {})

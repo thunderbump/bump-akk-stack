@@ -798,8 +798,8 @@ applies to both, as to every one-client round.
   - each Kick answered with an `OP_Damage` of type 30 from the player on the target within 1 s (native 5-24 ms);
   - a hit's damage 1-6: Kick's base 3 times native's mitigation roll, 0.1-2.0, rounded, at least 1
     (`Combat:KickBaseDamage`; bf50825 `zone/attack.cpp:1037-1107`); a level 1 monk has no critical hits;
-  - per Kick number and outcome (hit or miss): the reply's bytes after the force (heading, pitch and the rest), and
-    whether `OP_MobHealth` for the target follows within 5 ms (after every hit, never after a miss);
+  - the replies' bytes after the force (heading, pitch and the rest), where every reference Kick agrees (all zero);
+    `OP_MobHealth` for the target within 5 ms of every hit and of no miss;
   - the one-client rules and the facing check, the fight starting at the first Kick: it engages the rat.
   - Two kicks can rarely kill the 11 HP rat (6 + 5). The fight then starts at the first Kick, and the round has no
     `/attack on`, so it lists the attack's differences: run it again.
@@ -811,8 +811,9 @@ applies to both, as to every one-client round.
     echo of the client's `OP_TargetCommand`, no player swing at the first rat while the other is targeted, the
     target clear (`OP_TargetMouse` 0), no swing while cleared, and no new `OP_AutoAttack` on from the switch to the
     death;
-  - native swings at the switched rat, out of reach, as "too far away" (`OP_SimpleMessage` string 303): the first
-    within 3.5 s of the switch (native 1.47-1.76 s), at least 2 in all (native 3);
+  - native swings at the switched rat, out of reach, as "too far away" (`OP_SimpleMessage` string 124,
+    `TARGET_TOO_FAR`, colour 303): the first within 3.5 s of the switch (native 1.47-1.76 s), at least 2 in all
+    (native 3);
   - after the re-target, the player's first swing at 10865 (`OP_Damage`, or `OP_Death` naming the player) within
     3.5 s (native 42-52 ms: the swing timer had long run out).
 
