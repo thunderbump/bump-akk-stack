@@ -315,6 +315,9 @@ def stock_run(args) -> int:
         raise H.UsageError("pass exactly one of --native BUNDLE and --server BIN --server-revision SHA")
     two = getattr(args, "clients", 1) == 2
     zoning = getattr(args, "zoning", False)
+    shared = getattr(args, "shared_fight", False)
+    if shared and (not two or zoning or args.relog):
+        raise H.UsageError("--shared-fight requires --clients 2 and cannot be used with --zoning or --relog")
     two_zoning = two and zoning
     if zoning and args.relog:
         raise H.UsageError("--zoning cannot be used with --relog")
@@ -328,13 +331,18 @@ def stock_run(args) -> int:
     rounds = 2 if args.relog else 1
     # The references that play the rounds asked for, parsed once: the same set is checked here, compared and reported.
     suffix = ("-two" if two else "") + ("-zoning" if zoning else "")
+    if shared:
+        suffix = "-two-shared"
     reference_dir = root / f"references{suffix}"
     found = sorted(p for p in reference_dir.glob("*") if (p / "transcript.jsonl").is_file())
     roster = read_roster(found[0]) if found else None
     for directory in found[1:]:
         if read_roster(directory) != roster:
             raise H.UsageError(f"spawn-roster.json differs between {found[0]} and {directory}")
-    if two_zoning:
+    if shared:
+        parsed = [(p, SC.shared_facts(p / "transcript.jsonl", names, characters, args.fight_cap, roster)) for p in found]
+        eligible = [(p, f) for p, f in parsed if f["shared_kill"] and f["mid_entry"]["reached"]]
+    elif two_zoning:
         parsed = [(p, SC.two_zoning_facts(p / "transcript.jsonl", names, characters, args.fight_cap, roster)) for p in found]
         eligible = [(p, f) for p, f in parsed if two_zoning_path(f["clients"], characters)]
     elif two:
@@ -347,7 +355,7 @@ def stock_run(args) -> int:
         eligible = [(p, f) for p, f in parsed if len(f.get("rounds", [])) >= rounds]
     references = [p for p, _ in eligible]
     if not args.native and not eligible:
-        required = ("plays the two-client zoning paths" if two_zoning else "plays the zoning path" if zoning
+        required = ("reaches the shared kill and mid-entry respawn" if shared else "plays the two-client zoning paths" if two_zoning else "plays the zoning path" if zoning
                     else "has two clients" if two else f"plays {rounds} round(s)")
         raise H.UsageError(f"no native reference in {reference_dir} {required}: a Rust run is compared "
                            "with native, so promote a native stock-run first (README, Scripted stock client)")
@@ -385,6 +393,8 @@ def stock_run(args) -> int:
         result["client_build"]["client2_eqgame_sha256"] = (prepared.get("client2") or {}).get("eqgame_sha256")
     if zoning:
         result["zoning"] = True
+    if shared:
+        result["shared_fight"] = True
     hold = subprocess.Popen(hold_argv, stdout=subprocess.PIPE, stderr=open(out / "hold.stderr", "wb"), text=True)
     run_dir, docker = None, None
     container = {n: f"eqemu-stock-client-{out.name}" + ("" if n == 1 else f"-{n}") for n in clients}
@@ -417,6 +427,10 @@ def stock_run(args) -> int:
                 argv += ["--env", f"DISPLAY_NUM={98 + n}", "--env", f"PEER={characters[2 - n]}",
                          "--env", f"AFTER_PEER={1 if n == 2 else 0}",
                          "--mount", f"type=bind,src={out / 'barrier'},dst=/barrier"]
+            if shared:
+                argv += ["--env", "SHARED_FIGHT=1"]
+                if "ENTER_DELAY" in os.environ:
+                    argv += ["--env", f"ENTER_DELAY={os.environ['ENTER_DELAY']}"]
             if two_zoning:
                 argv += ["--env", "TWO_ZONES=1"]
             if zoning and n == 1:
@@ -466,11 +480,12 @@ def stock_run(args) -> int:
         rows = [json.loads(line) for line in transcript.read_text().splitlines()]
         for character, mine in SC.split(rows, names, characters).items():  # one transcript per client
             (out / f"transcript-{character}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in mine))
-        facts = (SC.two_zoning_facts(transcript, names, characters, args.fight_cap, roster) if two_zoning
+        facts = (SC.shared_facts(transcript, names, characters, args.fight_cap, roster) if shared
+                 else SC.two_zoning_facts(transcript, names, characters, args.fight_cap, roster) if two_zoning
                  else SC.two_facts(transcript, names, characters, roster))
         result["facts"] = facts
         if references:
-            compare = SC.compare_two_zoning if two_zoning else SC.compare_two
+            compare = SC.compare_shared if shared else SC.compare_two_zoning if two_zoning else SC.compare_two
             result["differences"] = compare(facts, [f for _, f in eligible])
     elif transcript and transcript.is_file():
         facts = SC.zoning_facts(transcript, names, roster) if zoning else SC.facts(transcript, names, args.fight_cap, roster)
@@ -481,7 +496,12 @@ def stock_run(args) -> int:
     if two:
         # Both sessions reached every step, the hold passed, and each client was sent the other's live spawn.
         client_facts = (result.get("facts") or {}).get("clients") or {}
-        if two_zoning:  # and Clientab crossed during Clientcd's fight, measured
+        if shared:
+            facts = result.get("facts") or {}
+            played = (facts.get("kill_within_cap") and facts["mid_entry"]["reached"]
+                      and all(client_facts[c]["zone_sessions"] == 1 and client_facts[c]["peer_seen"]
+                              and client_facts[c]["shared"].get("camp_to_logout_s") is not None for c in characters))
+        elif two_zoning:  # and Clientab crossed during Clientcd's fight, measured
             played = (two_zoning_complete(client_facts, characters)
                       and ((result.get("facts") or {}).get("stagger") or {}).get("zoned_during_peer_fight") is True)
         else:
@@ -531,10 +551,13 @@ def report(result: dict) -> str:
     for character, client in (facts.get("clients") or {}).items():  # a two-client run
         lines += ["", f"### {character}", ""]
         lines += [f"- {key}: `{json.dumps(value)}`" for key, value in client.items()
-                  if key not in ("server_types", "sessions", "round", "entry_spawns", "spawns")]
+                  if key not in ("server_types", "sessions", "round", "shared", "entry_spawns", "spawns")]
         for i, session in enumerate(client.get("sessions") or [], 1):
             lines += ["", f"#### Session {i}", ""]
             lines += [f"- {key}: `{json.dumps(value)}`" for key, value in session.items() if key != "entry_spawns"]
+        if "shared" in client:
+            lines += ["", "#### Shared fight", ""]
+            lines += [f"- {key}: `{json.dumps(value)}`" for key, value in client["shared"].items()]
         if "round" in client:
             lines += ["", "#### Round", ""]
             lines += [f"- {key}: `{json.dumps(value)}`" for key, value in (client["round"] or {}).items()]

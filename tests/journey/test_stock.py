@@ -454,6 +454,70 @@ class TwoClients(unittest.TestCase):
         self.assertNotIn(51, {r["client"] for r in parts["Clientab"]})
 
 
+class SharedFight(unittest.TestCase):
+    def facts(self, killer=77, respawn_t=62):
+        rows = two_client_rows()
+        # The first kill is rat 1. Both clients then target respawn 79.
+        for r in rows:
+            if r.get("opcode") == OPS["OP_TargetMouse"]:
+                r["body"] = "4f000000"
+            if r.get("opcode") == OPS["OP_MobHealth"]:
+                r["body"] = "4f0064"
+
+        def add(t, direction, op, body, port, stream="zone"):
+            row = app(t, stream, direction, "OP_ZoneEntry", body, client=port)
+            rows.append(dict(row, opcode=OPS.get(op, op)))
+
+        add(52, "s2c", "OP_Death", "01000000", 13)
+        add(59.5, "c2s", "OP_EnterWorld", b"Clientcd\0".hex(), 22, "world")
+        add(64, "c2s", "OP_ReqClientSpawn", "", 23)
+        add(65, "c2s", "OP_ClientReady", "", 23)
+        for port, char in ((13, "Clientab"), (23, "Clientcd")):
+            add(respawn_t, "s2c", "OP_NewSpawn", spawn("a_large_rat003", 79), port)
+            add(81, "c2s", "OP_AutoAttack", "01", port)
+            for src, dst in ((77, 79), (78, 79), (79, 77)):
+                add(82, "s2c", "OP_Damage", struct.pack("<HH", dst, src).hex(), port)
+            add(83, "s2c", "OP_Death", struct.pack("<III", 79, killer, 79).hex(), port)
+            add(83.1, "c2s", "OP_AutoAttack", "00", port)
+            add(84, "c2s", "OP_Camp", "", port)
+            add(114, "c2s", "OP_Logout", "", port)
+            add(114.4, "s2c", "OP_SendCharInfo", char.encode().hex() + "00", port + 20, "world")
+            add(114.5, "c2s", "OP_WorldClientReady", "", port + 20, "world")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transcript.jsonl"
+            path.write_text("".join(json.dumps(r) + "\n" for r in sorted(rows, key=lambda r: r["t"])))
+            return SC.shared_facts(path, NAMES, TwoClients.CHARACTERS, 90, ROSTER)
+
+    def test_shared_damage_and_mid_entry(self):
+        f = self.facts()
+        self.assertTrue(f["shared_kill"])
+        self.assertTrue(f["mid_entry"]["reached"])
+        self.assertEqual(f["mid_entry"]["phase"], "before_req_client_spawn")
+        self.assertEqual(f["mid_entry"]["delivered"], [["OP_NewSpawn", "before_ready", -3],
+                                                      ["OP_Death", "after_ready", 18]])
+        self.assertFalse(self.facts(respawn_t=65)["mid_entry"]["reached"])
+        a, b = (f["clients"][c]["shared"] for c in f["characters"])
+        self.assertEqual((a["final_blow"], b["final_blow"]), ("self", "peer"))
+        self.assertEqual(a["damage"], {"self->target": 1, "peer->target": 1, "target->self": 1})
+        self.assertEqual(b["damage"]["target->peer"], 1)
+
+    def test_compare_across_roles(self):
+        ref, run = self.facts(), self.facts(killer=78)
+        self.assertEqual(SC.compare_shared(run, [ref]), [])
+        run["clients"]["Clientcd"]["shared"]["death_fields"] = "wrong killer"
+        self.assertEqual([d["check"] for d in SC.compare_shared(run, [ref])], ["Clientcd.death_fields"])
+
+    def test_requires_two_clients_and_excludes_zoning_and_relog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "stock-client"
+            root.mkdir()
+            (root / "prepared.json").write_text("{}")
+            for flags in ([], ["--clients", "2", "--zoning"], ["--clients", "2", "--relog"]):
+                args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--native", "/n", "--shared-fight", *flags])
+                with self.assertRaisesRegex(host.UsageError, "--shared-fight"):
+                    stock.stock_run(args)
+
+
 class StartPose(unittest.TestCase):
     def test_the_start_z_may_be_one_eighth_lower_and_y_is_exact(self):
         """Native's first client update at the seed: z 3.125 in 58 sessions, 3.0 in 5."""

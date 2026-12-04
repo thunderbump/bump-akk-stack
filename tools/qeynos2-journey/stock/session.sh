@@ -15,6 +15,8 @@
 # TWO_ZONES=1 (stock-run --clients 2 --zoning) gives ZONING=1 only to Clientab. Clientcd fights in
 # Qeynos2 and touches /barrier/Clientcd.attack after /attack on. Clientab waits for that marker, then
 # crosses into the Hills, targets with F8, fights and camps there.
+# SHARED_FIGHT=1 has Clientcd enter during the solo kill's respawn, then both fight the respawn and camp.
+# ENTER_DELAY is the interval from the solo chat timestamp to the Enter World click (default 7.0 s).
 # Writes /out/network-before.txt, network-after.txt, timeline.txt, summary.txt (key=value; the last line is
 # result=pass, result=fail step=NAME, or, when eqgame.exe had already exited at the failed step NAME,
 # result=fail step=client_exited exit_status=N at=NAME), screenshots, chatlog.txt, dbg.txt.
@@ -117,12 +119,27 @@ T login_click; click 641 473; sleep 6; shot 03-serverselect
 click 322 301; sleep 1; T play_click; click 694 578
 waitfor dbg "Starting char select" 1 150 || fail charselect
 sleep 25; shot 04-charselect; T charselect
+shared=${SHARED_FIGHT:-0}
+# Schedule against the chat timestamp, which is UTC with whole-second precision.
+wait_after_slain(){
+  delay=$(awk -v epoch="$1" -v offset="$2" -v now="$(date +%s.%N)" 'BEGIN {printf "%.3f", epoch + offset - now}')
+  case "$delay" in
+    -*) if [ "$3" = enter ] && awk "BEGIN {exit !($delay < -1)}"; then S "enter_late_s=${delay#-}"; fi ;;
+    *) sleep "$delay" ;;
+  esac
+}
+if [ "$shared" = 1 ] && [ "$AFTER_PEER" = 1 ]; then touch /barrier/$CHAR.charselect; fi
 click 112 147; sleep 1.5
+if [ "$shared" = 1 ] && [ "$AFTER_PEER" = 1 ]; then
+  peerwait slain 600 || fail peer_slain
+  wait_after_slain "$(cat /barrier/$PEER.slain)" "${ENTER_DELAY:-7.0}" enter
+  S "enter_world_at=$(date +%s.%N)"
+fi
 # A click that lands before the screen is ready does nothing, so retry until the client starts its zone connect.
 for try in 1 2 3; do T enter_world_click_$try; click 126 630; waitfor dbg "Zone Connect" 1 15 && break; done
 dbg | grep -q "Zone Connect" || fail enter_world
 waitfor chat "You have entered" 1 150 || fail zonein
-[ "${TWO_ZONES:-0}" = 1 ] && touch /barrier/$CHAR.zone
+{ [ "${TWO_ZONES:-0}" = 1 ] || [ "$shared" = 1 ]; } && touch /barrier/$CHAR.zone
 T zonein_logged; sleep 10; xdotool mousemove 700 250; shot 05-inzone
 S "hmd_failures=$(dbg | grep -c 'Failed to init HMD')"
 
@@ -150,7 +167,7 @@ if [ "${ZONING:-0}" = 1 ]; then
 fi
 
 # Two clients: both in the zone at once, each targets the nearest NPC, then both exit.
-if [ -n "$PEER" ] && [ "${TWO_ZONES:-0}" != 1 ]; then
+if [ -n "$PEER" ] && [ "${TWO_ZONES:-0}" != 1 ] && [ "$shared" != 1 ]; then
   touch /barrier/$CHAR.zone
   peerwait zone 600 || fail peer_zone
   T both_in_zone
@@ -165,7 +182,9 @@ if [ -n "$PEER" ] && [ "${TWO_ZONES:-0}" != 1 ]; then
   S "result=pass"; exit 0
 fi
 
-T sit; cmd "/sit"; sleep 4; shot 06-sit; T stand; cmd "/stand"; sleep 3
+if [ "$shared" != 1 ]; then
+  T sit; cmd "/sit"; sleep 4; shot 06-sit; T stand; cmd "/stand"; sleep 3
+fi
 T run_down; xdotool keydown Up; sleep $RUN_S; xdotool keyup Up; T run_up; sleep 3
 T walk_toggle; xdotool key --delay 80 ctrl+r; sleep 1
 T walk_down; xdotool keydown Up; sleep $WALK_S; xdotool keyup Up; T walk_up; sleep 2
@@ -174,28 +193,36 @@ xdotool mousemove 700 250; sleep 0.3; shot 07-before-click
 
 # The target window draws a red health bar here when something is targeted. A click can go unregistered when two
 # clients share the CPU (central-iezo: Clientcd at 10-12 fps missed its only click), so it is tried up to 3 times.
-for try in 1 2 3; do
-  if [ "${ZONING:-0}" = 1 ]; then
-    T target_hills_$try; xdotool key --delay 80 F8
-  else
-    T click_rat_$try; click $RAT_X $RAT_Y
-  fi
-  sleep 1.5; xdotool mousemove 700 250; sleep 0.3; shot 08-targeted
-  RED=$(convert $E/08-targeted.png -crop 150x4+412+510 -format "%[fx:mean.r-mean.b]" info:)
-  [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] && break
-done
-S "target_bar_redness=$RED target_tries=$try"
-[ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] || fail target
+target_rat(){
+  for try in 1 2 3; do
+    if [ "$shared" = 1 ]; then
+      T "${1}_$try"; xdotool key --delay 80 F8
+    elif [ "${ZONING:-0}" = 1 ]; then
+      T target_hills_$try; xdotool key --delay 80 F8
+    else
+      T click_rat_$try; click $RAT_X $RAT_Y
+    fi
+    sleep 1.5; xdotool mousemove 700 250; sleep 0.3; shot 08-targeted
+    RED=$(convert $E/08-targeted.png -crop 150x4+412+510 -format "%[fx:mean.r-mean.b]" info:)
+    [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] && break
+    [ "$1" = target_respawn ] && sleep 0.2
+  done
+  S "target_bar_redness=$RED target_tries=$try"
+  [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] || fail "$1"
+}
+target_rat target
 
 # fight ROUND: /attack on, then approach while the client says the target is too far (capped), until the kill.
 fight(){
   r=$1; slain_before=$(chat | grep -c "You have slain")
+  if [ "$r" = shared ]; then peer_before=$(chat | grep -c "has been slain by"); fi
   T attack_on_$r; cmd "/attack on"
   if [ "${TWO_ZONES:-0}" = 1 ] && [ "${ZONING:-0}" != 1 ]; then touch /barrier/$CHAR.attack; fi
   taps=0; seen=$(chat | grep -c "too far away"); behind=$(chat | grep -c "cannot see your target")
   start=$(date +%s); kill=missing
   while [ $(( $(date +%s) - start )) -lt $CAP ]; do
     [ "$(chat | grep -c "You have slain")" -gt $slain_before ] && { kill=seen; break; }
+    if [ "$r" = shared ] && [ "$(chat | grep -c "has been slain by")" -gt "$peer_before" ]; then kill=peer_slain; break; fi
     # A server that sends no death message: the rat just leaves the target window. Give the message 2 s, then move on.
     if [ $(( $(date +%s) - start )) -gt 4 ]; then
       xwd -root -silent | convert xwd:- /tmp/t.png
@@ -204,6 +231,7 @@ fight(){
       gone=$(convert /tmp/t.png -crop 6x4+412+510 -format "%[fx:(mean.r-mean.b)<0.05?1:0]" info:)
       if [ "$gone" = 1 ]; then
         sleep 2; [ "$(chat | grep -c "You have slain")" -gt $slain_before ] && kill=seen || kill=target_gone_no_slain_message
+        if [ "$r" = shared ] && [ "$kill" != seen ] && [ "$(chat | grep -c "has been slain by")" -gt "$peer_before" ]; then kill=peer_slain; fi
         break
       fi
     fi
@@ -219,12 +247,30 @@ fight(){
       behind=$(chat | grep -c "cannot see your target"); sleep 3.5; seen=$(chat | grep -c "too far away")
     else sleep 1; fi
   done
+  if [ "$r" = solo ]; then
+    [ "$kill" = seen ] || fail solo_kill
+    stamp=$(chat | sed -n 's/^\[\([^]]*\)\] You have slain .*/\1/p' | tail -1)
+    [ -n "$stamp" ] && date -u -d "$stamp" +%s > /barrier/$CHAR.slain.tmp &&
+      mv /barrier/$CHAR.slain.tmp /barrier/$CHAR.slain || fail solo_kill
+  fi
   T fight_end_${r}_kill_$kill; shot fight-end-$r
-  S "kill$r=$kill taps$r=$taps"
-  if [ $kill != seen ]; then T attack_off_$r; cmd "/attack off"; sleep 2; fi
+  if [ "$r" = shared ]; then S "kill_shared=$kill taps_shared=$taps"; else S "kill$r=$kill taps$r=$taps"; fi
+  if [ $kill != seen ] && [ $kill != peer_slain ]; then T attack_off_$r; cmd "/attack off"; sleep 2; fi
   sleep 3
 }
-fight 1
+if [ "$shared" = 1 ]; then
+  if [ "$AFTER_PEER" = 0 ]; then
+    peerwait charselect 600 || fail peer_charselect
+    fight solo
+    wait_after_slain "$(cat /barrier/$CHAR.slain)" 12 respawn
+    target_rat target_respawn
+  fi
+  touch /barrier/$CHAR.target
+  peerwait target 300 || fail peer_target
+  fight shared
+else
+  fight 1
+fi
 camp 1
 [ "${RELOG:-0}" = 1 ] || leave
 
