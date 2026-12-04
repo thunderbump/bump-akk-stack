@@ -6,8 +6,9 @@ reviewed, non-candidate native bundle (``prepare-native``) is mounted at
 database dump, then loginserver, world and one static Qeynos2 zone, all on
 loopback. The client creates the fixture character on first login.
 
-The fixture loads the unconditional spawns in Qeynos2 and the Hills. A human
-monk created for zone 2 starts at the Rust seed pose. The rat fights back with min/max damage 1, so the monk survives the journey.
+Content fixture, mirrored by the Rust server: Qeynos2 and the Hills carry their full spawn content, with every NPC
+still and quiet (``content_sql``; README "Populated zones"). A human monk created for zone 2 starts at the Rust seed
+pose. The rats fight back with min/max damage 1, so the monk survives the journey.
 
 Native has no typed trace, so milestones check outcomes only: the client's
 state and the application-layer transcript (``transcript.py``), which is the
@@ -71,12 +72,12 @@ def content_sql(variant: str, zoning: bool = False, second_account: bool = False
         # - no NPC paths (no spawn has a roam box);
         f"UPDATE spawn2 SET pathgrid=0 WHERE zone IN ({zones})",
         # - no aggro (zone/aggro.cpp CheckWillAggro's range check; assist range is assistradius), no idle
-        #   casting, and a fixed level (maxlevel above level is a per-spawn roll).
-        "UPDATE npc_types SET aggroradius=0, assistradius=0, npc_spells_id=0, maxlevel=0 WHERE id IN "
+        #   casting, a fixed level (maxlevel above level is a per-spawn roll), and no loot, global loot included:
+        #   loot is rolled per spawn, and a worn drop or a light source in the loot (zone/npc.cpp:836-850) changes
+        #   the spawn's bytes (a klicnik worker's Fire Beetle Eye, 61%). The Rust server ports no loot.
+        "UPDATE npc_types SET aggroradius=0, assistradius=0, npc_spells_id=0, maxlevel=0, loottable_id=0, "
+        "skip_global_loot=1 WHERE id IN "
         f"(SELECT e.npcID FROM spawnentry e JOIN spawn2 s ON s.spawngroupID=e.spawngroupID WHERE s.zone IN ({zones}))",
-        # - no NPC wears its loot: equipped drops are rolled per spawn and change the spawn's appearance bytes
-        #   (a klicnik worker's Fire Beetle Eye, 61%). The loot itself stays.
-        "UPDATE lootdrop_entries SET equip_item=0",
         f"UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber IN ({F.ZONE_ID},{F.HILLS_ZONE_ID}) AND version=0",
         "UPDATE rule_values SET rule_value='false' WHERE rule_name IN ('Zone:UseZoneController','Bots:Enabled',"
         "'Analytics:CrashReporting','Zone:StateSavingOnShutdown')",

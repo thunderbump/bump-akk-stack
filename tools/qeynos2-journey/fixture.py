@@ -213,25 +213,28 @@ LOG_LIMIT_BYTES = 64 * 1024 * 1024
 
 RAT_XYZ = (-935.0, 1194.0, 9.125)  # spawn 10863's position
 # What a stock-client hold's NPCs do, the same on both servers (Brian, 2026-12-02, for the scripted client);
-# hold manifests copy it. Neither is set by the harness: the pinned dump's two rats have spawn2 pathgrid 0
-# and spawngroup 7678 has no roam box, and native.content_sql gives npc_type 2011 FleeingImmunity
-# (special ability 21). The Rust server's NPCs never path or flee. Positions are the spawn points: a native
-# rat settles to the ground (z 9.0 to 4.375) and turns to face its attacker in combat.
+# hold manifests copy it. Both zones carry their full spawn content (central-w70t). native.content_sql gives every
+# spawn pathgrid 0 (no spawn has a roam box) and every NPC type aggro radius 0, and npc_type 2011 FleeingImmunity
+# (special ability 21). The Rust server mirrors that fixture (bump-eqemu-rust central-oftr). Positions are the
+# spawn points: a native rat settles to the ground (z 9.0 to 4.375) and turns to face its attacker in combat.
+# Names and entities are native's: spawngroup 7678 also spawns 10862 and 10864, which come first.
 HOLD_FIXTURE = {
-    "rats": [{"name": "a_large_rat000", "entity": 1, "native_spawn": 10863, "spawn_xyz": [-935.0, 1194.0, 9.0],
+    "rats": [{"name": "a_large_rat001", "entity": 163, "native_spawn": 10863, "spawn_xyz": [-935.0, 1194.0, 9.0],
               "spawn_heading": 0},
-             {"name": "a_large_rat001", "entity": 2, "native_spawn": 10865, "spawn_xyz": [-928.0, 1279.0, 9.0],
+             {"name": "a_large_rat003", "entity": 165, "native_spawn": 10865, "spawn_xyz": [-928.0, 1279.0, 9.0],
               "spawn_heading": 0}],
     "rats_path_when_idle": False,
     "npcs_flee": False,
+    "npcs_aggro": False,
     "respawn_seconds": 10,  # both rats, both servers: the log-back-in round fights the respawned rat (central-expg)
 }
 
-# The pinned dump's spawn2 position and the zoning SQL's rat settings.
+# The pinned dump's spawn2 position and the content SQL's rat settings. The rat's name suffix depends on the spawn
+# rolls of earlier field-rat spawns, so it varies per run (central-w70t); it is entity 130 on native.
 ZONING_FIXTURE = {
     "start": {"zone_id": ZONE_ID, "xyz": list(ZONING_START_XYZ), "heading": ZONING_START_HEADING},
     "hills": {"zone_id": HILLS_ZONE_ID, "zone": HILLS_ZONE_NAME, "port": HILLS_PORT,
-              "rat": {"name": "a_large_field_rat000", "native_spawn": HILLS_RAT_SPAWN_ID,
+              "rat": {"name": "a_large_field_rat", "entity": 130, "native_spawn": HILLS_RAT_SPAWN_ID,
                       "npc_type": HILLS_RAT_NPC_TYPE, "spawn_xyz": [-624.88, -128.88, -3.4],
                       "pathgrid": 0, "flees": False, "damage": [1, 1], "hp": RAT_MAX_HP}},
 }

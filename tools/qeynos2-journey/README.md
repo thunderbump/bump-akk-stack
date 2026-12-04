@@ -258,7 +258,9 @@ public PEQ seed used on 2026-11-24 is no longer on disk.
 and a static Qeynos2 zone on ports 5999, 9000 and 7001. The client creates a
 human monk on its first login. Content-only fixture rules:
 
-* Qeynos2 keeps only spawns 10863 (the journey's rat) and 10865.
+* Qeynos2 and the Hills carry their full spawn content under a shared fixture: every NPC stands still, never
+  aggroes, casts nothing and wears no loot, and no NPC quest script runs (central-w70t; see
+  [Populated zones](#populated-zones-central-w70t)). The journey's rats are spawns 10863 and 10865.
 * A human monk created for zone 2 starts at the Rust seed pose (`start_zones`).
 * The rat (NPC type 2011) has `mindmg` and `maxdmg` 1. On the wire it hits for
   0-2 (runs `050236Z-3e1af3`, `050410Z-3ecff5`). Native NPCs fight back. In run `20261130T044525Z-c96b1a` the rat hit for 7 and killed
@@ -367,8 +369,8 @@ either server (a native rat still settles to the ground and turns to face
 its attacker), and that both rats respawn after 10 s. The respawn is set by the harness
 (central-expg): native's content SQL gives spawns 10863 and 10865 a 10 s respawn in a hold, and a Rust hold runs
 `qeynos2-hunting-fast`, whose rats respawn after 10 s, so the stock client's second round has a live rat.
-The harness sets neither of the others. The pinned dump's rats have no path grid or roam
-box, native's content SQL gives the rat type FleeingImmunity, and the Rust
+The harness sets the others too (central-w70t): native's content SQL gives every spawn in both zones path grid 0
+(none has a roam box), and the rat type FleeingImmunity, and the Rust
 server's NPCs never path or flee.
 
 ### Scripted stock client (central-35hv)
@@ -376,7 +378,7 @@ server's NPCs never path or flee.
 `stock-run` is the stock RoF2 client in one command. It does four things:
 1. starts a sealed hold, native or a Rust build;
 2. joins one client container to the hold's namespace;
-3. plays a fixed session: log in, sit, stand, run, walk, click a_large_rat001, `/attack on`, kill, camp, back to
+3. plays a fixed session: log in, sit, stand, run, walk, click a_large_rat003 (spawn 10865), `/attack on`, kill, camp, back to
    character select, then leave for server select. With `--relog` it first plays a second round, the log-back-in
    path (central-expg, Brian's session G): Enter World again at the camp position, target the respawned rat001
    with F8 (nearest NPC, which sends `OP_TargetMouse` as a click does), kill it, camp again;
@@ -438,7 +440,8 @@ home. `prepared.json` records it under `client2`. It is remade on every `stock-p
 - **No LaunchPad:** `eqgame.exe patchme` is started directly; LaunchPad.exe never is.
 - **Screen steps:** clicks are by position, for the 1024x768 default UI. Enter World is retried until the client
   logs `Zone Connect`.
-- **Tied to the fixture:** after a 1.2 s run and a 1.5 s walk, the click at (602, 500) lands on a_large_rat001.
+- **Tied to the fixture:** after a 1.2 s run and a 1.5 s walk, the click at (602, 500) lands on spawn 10865
+  (a_large_rat003; a_large_rat001 before central-w70t). The populated zone left it unchanged: no NPC stands between.
   Any change to the seed, the rat or the window needs those numbers measured again from `07-before-click.png`.
 - **The fight**, in each round: after `/attack on`, each "too far away" line triggers a 0.3 s forward tap, and each
   new "You cannot see your target" (a tap carried the client past the rat; central-iezo) a 0.3 s back-up tap, at
@@ -481,8 +484,9 @@ compared with the references' same round: one round by default, two with `--relo
 `round2.<check>`. References may play more rounds than the run:
 - **References** are native `stock-run`s promoted by hand. On a fresh state root the first native run plays and
   reports with nothing to compare; a Rust run refuses to start until a reference plays the rounds asked for
-  (two for `--relog`), and only such references are compared and listed. Copy a passing run's `output/evidence/transcript.jsonl` and `manifest.json`
-  into `stock-client/references/RUN_ID/`. The references are the 2026-12-02 two-round native runs
+  (two for `--relog`), and only such references are compared and listed. Copy a passing run's `output/evidence/transcript.jsonl`, `output/evidence/spawn-roster.json` and
+  `manifest.json` into `stock-client/references/RUN_ID/` (every `references*` folder alike). All references in a
+  folder must carry the same roster; stock-run refuses a missing or differing one. The references are the 2026-12-02 two-round native runs
   `222211Z-403bc5`, `223303Z-2c942d` and `225007Z-c90a62`, so they serve one-round runs too.
 - **Exact**, where all references agree:
   - the number of rounds: the one or two asked for;
@@ -535,12 +539,12 @@ guessed:
 | Zone line out | Qeynos2 north line: a region over the whole width at y >= 1399.5 (`qeynos2.wtr`). Zone point qeynos2 #9 lands the player in the Hills at (x kept, -220, 4). | It is the line nearest the hunting area, and it keeps x, so the arrival follows from the crossing. |
 | Start | Qeynos2 (-625, 1300, 3.125), heading 0 (north). A separate fixture: native's `start_zones` row in a zoning hold; on Rust a pre-written `state/clientab.pose` (`qeynos2-pose-v2 Clientab 2 -625 1300 3.125 0 0`), which Rust main loads. The seed pose of the other runs is unchanged. | About 100 units of open ground (floor 0, no wall or tree on x -630..-620 in `qeynos2.map`) to the line: a straight 3.4 s run. x -625 sets the Hills arrival beside a usable mob (next row). |
 | Path | Hold Up (run north) until the client logs its next `Zone Connect -- 0`, then release (`CROSS_CAP`, 20 s). | No turning or aiming: the line covers the whole width. |
-| In the Hills | Arrive at (-625, -220, 4) facing north. F8 targets a_large_field_rat000 (spawn 4451, NPC 4024, level 3, its spawngroup's only entry), 91 units straight ahead; the red target bar and native's `OP_MobHealth` show it. | The Hills arrival mirrors Qeynos2: rat001 is 85 units straight ahead of the seed. central-iezo can play the routine (sit/stand, run/walk, target, melee, camp) from here. At the seed's x the nearest Hills mob is a level 10 will-o-wisp immune to unenchanted melee. |
-| Hills content | Only spawn 4451; its path grid cleared (held still); FleeingImmunity for NPC 4024; the zone stays awake when empty. Same faction (38) as the Qeynos2 rat. Damage is native's: the session does not fight. | As for Qeynos2: only the spawns the session needs, identical on both servers. |
+| In the Hills | Arrive at (-625, -220, 4) facing north. F8 targets spawn 4451 (entity 130, NPC 4024, level 3, its spawngroup's only entry; a_large_field_rat with a suffix that varies per run since central-w70t), 91 units straight ahead; the red target bar and native's `OP_MobHealth` show it. | The Hills arrival mirrors Qeynos2: rat001 is 85 units straight ahead of the seed. central-iezo can play the routine (sit/stand, run/walk, target, melee, camp) from here. At the seed's x the nearest Hills mob is a level 10 will-o-wisp immune to unenchanted melee. |
+| Hills content | Since central-w70t the full spawn content under the [populated-zone fixture](#populated-zones-central-w70t); FleeingImmunity, damage 1/1 and 11 HP for NPC 4024; the zone stays awake when empty. Same faction (38) as the Qeynos2 rat. | Identical on both servers. Before central-w70t only spawn 4451. |
 | Return | Hold Down (back up south) until the next `Zone Connect -- 0`: the Hills line is y <= -351, and zone point qeytoqrg #1 lands the player in Qeynos2 at (x kept, 1395, 4). | Backing up needs no turn. |
 | End | Camp in Qeynos2, then Quit to server select, as the one-client run does. | The logout set and the return to character select are checked as before. |
 
-Qeynos2's own content filter is unchanged, so the other runs see the same zone.
+Spawn 4326 (a field or giant field rat, by roll) is 87 units from the arrival, 4 nearer than 4451 but behind the player; F8 picks 4451 in front (central-w70t native runs).
 
 - **Status:** `PASS` when the session reached every step, the hold passed, the zone sessions were Qeynos2, the
   Hills, Qeynos2 (`path`), both crossings got native's success reply to the right zone, and the last session camped.
@@ -575,7 +579,7 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clie
   they share) and `/out` (`client/`, `client2/`). Both run the sealed check. `--cpus` is per client.
 - **The session:** the first client logs in as before and enters the zone. The second launches only once the first
   is in the zone. Each then waits for the other in the zone, targets the nearest NPC with F8 (both get
-  a_large_rat000), waits for the other's target, and exits. No fight and no camp. They meet through files in a
+  spawn 10863, a_large_rat001), waits for the other's target, and exits. No fight and no camp. They meet through files in a
   shared `barrier/` folder (`CHARACTER.zone`, `.target`, `.failed`); a client that fails touches `.failed`, so the
   other stops waiting.
 - **One transcript per client:** `transcript-Clientab.jsonl` and `transcript-Clientcd.jsonl` beside the report,
@@ -627,9 +631,9 @@ The hold is `run --variant hold --sealed --second-account --zoning`: both accoun
 | Clientab's start | (-625, 1300, 3.125), heading 0. Native: both characters are created at the seed by the shared `start_zones` row; after both seed clients exit, the guest writes Clientab's `character_data` x, y, z and heading and checks them (`seed_character`, `zoning_start` evidence). Rust: the `state/clientab.pose` the zoning hold already writes. | Native's `start_zones` applies per class, race and deity, so it cannot start two identical monks in two places. The one-client `--zoning` hold keeps its `start_zones` row. |
 | Order | Clientab logs in and enters Qeynos2 first; Clientcd launches only then (`AFTER_PEER`), enters, and plays the routine. | Both players are in Qeynos2 together, so each is sent the other's spawn (`peer_seen`). |
 | Stagger | Clientab waits in Qeynos2 for Clientcd's `/attack on` (`barrier/Clientcd.attack`), then crosses (hold Up until the next `Zone Connect -- 0`, as in central-5xob). | Clientab zones while Clientcd fights; Clientab's routine in the Hills then overlaps Clientcd's kill, camp and quit. In native run 3 Clientab crossed 1.6 s after Clientcd's attack and was in the Hills 11 s before Clientcd's kill. |
-| Clientab's routine | From the zone-in point (-625, -220, 4), facing north: sit, stand, run 1.2 s, walk 1.5 s, F8, `/attack on` to the kill, camp, Quit to server select. | The one-client routine from the zone-in point. F8, because the click position is measured only for Qeynos2's rat001; the Hills rat is the zone's only NPC, 91 units ahead. |
-| Clientcd's routine | The one-client routine: sit, stand, run, walk, click a_large_rat001 at (602, 500), fight, camp, Quit. | Same seed, same rat, same layout files. |
-| Hills rat | Spawn 4451 only, path grid cleared, FleeingImmunity (central-5xob), and now damage 1/1 and 11 HP (`ZONING_FIXTURE`), in every zoning hold. The Rust export applies the same (bump-eqemu-rust central-4s69). | The Qeynos2 rat's rules. With the dump's 39 HP, the level 1 monk missed half its swings on the level 3 rat and left it at 3 HP after 65 s (native run 2, `20261203T234626Z`); the near-empty health bar read as a despawn and the client camped mid-fight. |
+| Clientab's routine | From the zone-in point (-625, -220, 4), facing north: sit, stand, run 1.2 s, walk 1.5 s, F8, `/attack on` to the kill, camp, Quit to server select. | The one-client routine from the zone-in point. F8, because the click position is measured only for Qeynos2's rat001; the Hills rat is 91 units ahead (F8 picks it in the populated Hills too). |
+| Clientcd's routine | The one-client routine: sit, stand, run, walk, click spawn 10865 at (602, 500), fight, camp, Quit. | Same seed, same rat, same layout files. |
+| Hills rat | Spawn 4451 (only spawn until central-w70t), held still, FleeingImmunity (central-5xob), and now damage 1/1 and 11 HP (`ZONING_FIXTURE`), in every zoning hold. The Rust export applies the same (bump-eqemu-rust central-4s69). | The Qeynos2 rat's rules. With the dump's 39 HP, the level 1 monk missed half its swings on the level 3 rat and left it at 3 HP after 65 s (native run 2, `20261203T234626Z`); the near-empty health bar read as a despawn and the client camped mid-fight. |
 | Fight end | The "target gone" check reads the health bar's first 6 pixels, not the whole bar, in every mode. | An 11 HP rat at 1 HP (9%) left the whole bar's mean below the threshold: Clientab took it for a despawn, camped mid-fight and the camp was abandoned (native run 5, `20261204T000743Z`). The first pixels stay red to the last hit point and read -0.03 to -0.06 with no target. |
 | Clicks | Hover 0.4 s and hold 0.3 s (was 0.25 s and 0.12 s), in every mode; the routine's target step is tried up to 3 times until the red target bar shows. | Two clients share the CPU: in zone Clientcd ran at 10-12 fps and its single rat click sent nothing (native run 1, `20261203T234136Z`); at 5 fps character select its Quit press went unanswered (run 2). |
 
@@ -660,6 +664,59 @@ The hold is `run --variant hold --sealed --second-account --zoning`: both accoun
   - the stagger: Clientab asked to cross 3.9-4.3 s after Clientcd's attack on and 8.1-13.8 s before its kill;
   - bounded, as in the one-client run: kills 12-42 s, attack off 0.19-0.35 s, camp to logout 29.97-30.05 s,
     character select 0.78-1.14 s after `OP_Logout`.
+
+#### Populated zones (central-w70t)
+
+Qeynos2 and Qeynos Hills carry their full spawn content in every hold (Brian, 2026-12-04): 184 NPCs in Qeynos2,
+166 in the Hills. NPC movement, aggro, casting, loot and quests are later work, so a shared fixture keeps every NPC
+still and quiet, identically on native (`native.content_sql`) and Rust (bump-eqemu-rust central-oftr mirrors the
+SQL). After zone-in, native sends nothing from its NPCs: per spawn one `OP_ZoneEntry`, one `OP_ClientUpdate` at
+the client's ready, a few `OP_ChangeSize` and `OP_SendFindableNPCs`, and `OP_Untargetable` in the Hills.
+
+| Fixture rule | Why |
+| --- | --- |
+| Full spawn2/spawngroup/spawnentry/npc_types content, under native's own expansion and content-flag gates (`Expansion:CurrentExpansion` 9; about 40 Qeynos2 rows stay out). | Brian's scope. |
+| Every spawn `pathgrid=0`; no spawn has a roam box. | Stationary. |
+| Every NPC type in the zones: `aggroradius=0`, `assistradius=0` (bf50825 `CheckWillAggro`'s range check, `AIYellForHelp`'s assist range). | No aggro. |
+| `npc_spells_id=0`. | Idle NPCs cast self-buffs at random times. |
+| `maxlevel=0`. | Gnasher_Furgutt's level was a per-spawn roll (10-11). |
+| `loottable_id=0`, `skip_global_loot=1`, the rats included, so corpses are empty. | Loot is rolled per spawn, and a worn drop or a light source in the loot changes the spawn's bytes: in native runs a klicnik worker wore its Fire Beetle Eye (61%) or glowed (light 12). The Rust server ports no loot. |
+| The 7 Hills spawns with a spawn condition (day/night) are deleted. | Native toggles them on the EQ clock, which follows the wall clock. |
+| Native's hold deletes the NPC scripts in `quests/qeynos2/` and `quests/qeytoqrg/` (each zone's `player.lua` and `quests/global/` stay). | Timers, shouts, proximity and waypoint events; the Rust server runs no quests. |
+| Kept: the spawn-entry chance rolls. | Brian's scope: a rolled spawn may be a different NPC each run (21 Qeynos2 rows, 83 Hills). |
+| Kept: the rat rules (held still, no flee, damage 1/1, the Hills rat 11 HP, spawns 10863 and 10865 respawn in 10 s in a hold). | Unchanged. |
+
+Names carry native's MakeNameUnique suffix, which follows spawn order and earlier rolls. Spawngroup 7678 also
+spawns 10862 and 10864 first, so 10863 is a_large_rat001 and 10865 a_large_rat003; the Hills rat's suffix varies
+per run (009, 008). Spawn IDs do not: 10863 is entity 163, 10865 entity 165, 4451 entity 130.
+
+Each mode's flow, re-decided against the populated zones from the first native runs (one of each mode, all PASS):
+
+| Mode | Step | Decision | Why |
+| --- | --- | --- | --- |
+| One client, `--relog` round 1, Clientcd in two zones | Click at (602, 500) after the run and walk | Unchanged: lands on spawn 10865. | No NPC between the walk's end and the rat; the nearest new NPCs (a klicnik worker 64 units, skeletons 78-128) are south of the seed, behind the player. |
+| `--relog` round 2 | F8 at the camp position | Unchanged: the respawned 10865 (new entity, name a_large_rat003 again). | It respawns beside the camp; nothing else is near. |
+| `--clients 2` | F8 at the seed | Unchanged: both pick spawn 10863 (a_large_rat001). | 10 units away; the next NPC is 64. |
+| `--zoning`, Clientab in two zones | F8 at the Hills arrival or after the walk | Unchanged: spawn 4451. | Spawn 4326 is 87 units from the arrival, 4 nearer, but behind the player; F8 picks 4451 in front. |
+| `--zoning` | Paths over the zone lines | Unchanged. | No spawn within 100 units of the Qeynos2 run north at x -625 (the nearest, a klicnik worker, is 109 from (-625, 1350)). |
+
+**Comparison**, in every mode (`stockcompare.spawn_checks`), per zone session (per client in two-client runs):
+- **Zone-entry spawn list:** the first `OP_ZoneEntry` per NPC spawn ID (a name with a 3-digit suffix) before the
+  session's first `OP_Death` or `OP_DeleteSpawn`, in any order. Native sends a bulk batch and a delayed one, so only
+  25-30 of Qeynos2's 184 (8 of the Hills' 166) have arrived at the client's `OP_ClientReady`; the order is
+  hash-table order and is not checked.
+  - `spawn_ids`: the set of spawn IDs, exact where every reference agrees;
+  - `spawn_names`: each spawn's name without its suffix is one its spawn2 row allows (`spawn-roster.json`, the
+    native guest's query after the fixture SQL: spawn2 rows and their entries with chance > 0). A spawn maps to the
+    rows within 1 unit of its decoded x, y (10722 and 10796 share a point: either's NPCs);
+  - `spawn_bodies`: the body with the suffix masked matches, on every byte they agree on, the references that sent
+    the same ID with the same NPC. A rolled spawn no reference rolled the same way is checked by name only.
+- **Targets** are named by NPC and spawn point, `a_large_rat (spawn2 10865)`, not by suffix or entity, so a
+  respawned rat or a re-rolled suffix compares equal.
+- The server types per stream are compared as before; the populated zones add `OP_ChangeSize`,
+  `OP_SendFindableNPCs` and, in the Hills, `OP_Untargetable`.
+
+References: REFERENCES_TBD
 
 ## Transcripts
 
