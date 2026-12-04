@@ -653,7 +653,7 @@ The hold is `run --variant hold --sealed --second-account --zoning`: both accoun
     start pose (-625, 1300, 3.125) and (-925, 1194, 3.125), login and world disconnects answered;
   - Clientab: the crossing reply in 21-33 ms, the Hills arrival at (-625, -220, 4); its kill brings level 2, so its
     death set adds `OP_SkillUpdate`, `OP_LevelUpdate`, `OP_SpawnAppearance` and the tribute packets;
-  - the stagger: Clientab asked to cross 3.9-4.3 s after Clientcd's attack on and 7.3-13.8 s before its kill;
+  - the stagger: Clientab asked to cross 3.9-4.3 s after Clientcd's attack on and 8.1-13.8 s before its kill;
   - bounded, as in the one-client run: kills 12-42 s, attack off 0.19-0.35 s, camp to logout 29.97-30.05 s,
     character select 0.78-1.14 s after `OP_Logout`.
 
