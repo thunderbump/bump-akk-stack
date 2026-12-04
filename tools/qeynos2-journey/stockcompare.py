@@ -33,6 +33,10 @@ from fixture import HILLS_ZONE_NAME, ZONE_NAME
 
 CAMP_TO_LOGOUT = (29.5, 30.5)  # native 29.99-30.09 s (the client's 30 s countdown)
 TARGET_REPLY_S = 1.0  # native answered in 16-38 ms
+KICK_REPLY_S = 1.0
+KICK_BURST_S = 0.005
+TARGET_SWING_S = 3.5  # one 3 s swing round plus slack
+MIN_SWITCH_SWINGS = 2
 FACING_TURN_S = 1.0
 FACING_HEADING = 2.0  # 512 units per circle
 ATTACK_OFF_S = 1.0  # native 47-191 ms after OP_Death
@@ -177,6 +181,60 @@ def bearing_offset(heading, xy, player):
     return 256 - (bearing - heading + 256) % 512
 
 
+def kick_facts(requests, s2c, entity, player, body):
+    kicks = []
+    previous = None
+    for request in requests:
+        t = request["t"]
+        packet = body(request)
+        reply = next((r for r in s2c("OP_Damage") if t <= r["t"] <= t + KICK_REPLY_S
+                      and len(body(r)) >= 13 and struct.unpack_from("<HHB", body(r)) == (entity, player, 30)), None)
+        kick = dict(request="target " + packet[4:].hex() if r_entity(request) == entity else packet.hex(),
+                    interval_s=round(t - previous, 3) if previous is not None else None,
+                    reply_s=None, damage=None, outcome=None, reply_tail=None, animation=[], health_reply=False)
+        if reply:
+            at = reply["t"]
+            damage = struct.unpack_from("<i", body(reply), 9)[0]
+            kick.update(reply_s=round(at - t, 3), damage=damage, outcome="hit" if damage > 0 else "miss",
+                        reply_tail=body(reply)[13:].hex(),
+                        animation=sorted(body(r)[2:].hex() for r in s2c("OP_Animation")
+                                         if abs(r["t"] - at) <= KICK_BURST_S
+                                         and int.from_bytes(body(r)[:2], "little") == player),
+                        health_reply=any(abs(r["t"] - at) <= KICK_BURST_S
+                                         and int.from_bytes(body(r)[:2], "little") == entity
+                                         for r in s2c("OP_MobHealth")))
+        kicks.append(kick)
+        previous = t
+    return kicks
+
+
+def target_change_facts(switch, target, on, c2s, s2c, player, labels, body):
+    other, entity = r_entity(switch), r_entity(target)
+    start, back = switch["t"], target["t"]
+    clear = next((r["t"] for r in c2s("OP_TargetMouse") if start < r["t"] < back and r_entity(r) == 0), None)
+    command = next((r for r in c2s("OP_TargetCommand") if start <= r["t"] < back and r_entity(r) == other), None)
+    echo = any(command["t"] <= r["t"] <= command["t"] + TARGET_REPLY_S and body(r) == body(command)
+               for r in s2c("OP_TargetCommand")) if command else None
+    health = any(start <= r["t"] <= start + TARGET_REPLY_S and int.from_bytes(body(r)[:2], "little") == other
+                 for r in s2c("OP_MobHealth"))
+    too_far = [r["t"] for r in s2c("OP_SimpleMessage") if body(r)[4:8] == (303).to_bytes(4, "little")]
+    hits = [(r["t"], int.from_bytes(body(r)[:2], "little")) for r in s2c("OP_Damage")
+            if len(body(r)) >= 4 and int.from_bytes(body(r)[2:4], "little") == player]
+    switched = [t for t in too_far + [t for t, victim in hits if victim == other]
+                if start <= t < (clear if clear is not None else back)]
+    while_clear = sum(clear <= t < back for t in too_far + [t for t, _ in hits]) if clear is not None else None
+    death = next((r for r in s2c("OP_Death") if r["t"] >= back and r_entity(r) == entity), None)
+    end = death["t"] if death else math.inf
+    resumed = [t for t, victim in hits if victim == entity and back <= t <= end]
+    if death and int.from_bytes(body(death)[4:8], "little") == player:
+        resumed.append(end)
+    return dict(switch_to=labels.get(other, f"entity {other}"), switch_answered=health, switch_echo=echo,
+                switch_swing_s=min(switched) - start if switched else None, switch_swings=len(switched),
+                cleared=clear is not None, swings_while_cleared=while_clear,
+                retarget_swing_s=min(resumed) - back if resumed else None,
+                attack_on_after_switch=sum(start <= r["t"] <= end for r in on))
+
+
 def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: float, labels: dict) -> dict:
     """One zone session that camped: its target, attack, kill, attack off, camp and logout, and the return."""
     out = {"zone_session": port}
@@ -195,6 +253,13 @@ def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: f
         out["target_answered"] = bool(replies)
     on = [r for r in c2s("OP_AutoAttack") if body(r)[:1] == b"\x01"]
     out["attack_on"] = len(on)
+    abilities = c2s("OP_CombatAbility")
+    if abilities:
+        requests = [r for r in abilities if targets and r["t"] >= targets[0]["t"]]
+        out["kicks"] = kick_facts(requests, s2c, entity, player_spawn_id(zone, nm), body)
+    switch = next((r for r in targets if on and r["t"] >= on[0]["t"] and r_entity(r) != entity), None)
+    if switch:
+        out["target_change"] = target_change_facts(switch, target, on, c2s, s2c, player_spawn_id(zone, nm), labels, body)
     if on and entity is not None:
         start = on[-1]["t"]
         deaths = [r for r in s2c("OP_Death") if int.from_bytes(body(r)[:2], "little") == entity and r["t"] >= start]
@@ -443,6 +508,31 @@ def round_checks(mine: dict, theirs: list[dict], check, prefix: str = "") -> Non
     check(prefix + "character_select_within_2s", back is not None and back <= RETURN_S, True)
 
 
+def combat_mode_checks(mine, theirs, check, prefix):
+    if all("kicks" in ref for ref in theirs):
+        name = prefix + "kick."
+        kicks = mine.get("kicks", [])
+        refs = [ref["kicks"] for ref in theirs]
+        check_agreed(check, name + "count", len(kicks), [len(r) for r in refs])
+        for field, key in (("request", "requests"), ("animation", "animation")):
+            check_agreed(check, name + key, [k[field] for k in kicks], [[k[field] for k in r] for r in refs])
+        check(name + "answered_within_1s", bool(kicks) and all(k["reply_s"] is not None for k in kicks), True)
+        for index, kick in enumerate(kicks):
+            matching = [r[index] for r in refs if index < len(r) and r[index]["outcome"] == kick["outcome"]]
+            for key in ("reply_tail", "health_reply"):
+                check_agreed(check, name + key, kick[key], [k[key] for k in matching])
+    if all("target_change" in ref for ref in theirs):
+        name = prefix + "target_change."
+        change = mine.get("target_change", {})
+        for key in ("switch_to", "switch_answered", "switch_echo", "cleared", "swings_while_cleared",
+                    "attack_on_after_switch"):
+            check_agreed(check, name + key, change.get(key), [r["target_change"][key] for r in theirs])
+        for event in ("switch_swing", "retarget_swing"):
+            delay = change.get(event + "_s")
+            check(name + event + "_within_3.5s", delay is not None and delay <= TARGET_SWING_S, True)
+        check(name + "switch_swings_at_least_2", change.get("switch_swings", 0) >= MIN_SWITCH_SWINGS, True)
+
+
 def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
     """Differences between a run's facts and every reference's first ``rounds`` rounds (1, or 2 with stock-run
     --relog), as {check, run, native} rows. Round 2's checks are named ``round2.<check>``. References may play more
@@ -467,6 +557,7 @@ def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
             prefix = f"round{i + 1}." if i else ""
             spawn_checks(mine, theirs, check, prefix)
             round_checks(mine, theirs, check, prefix)
+            combat_mode_checks(mine, theirs, check, prefix)
             facing = mine.get("facing", {})
             name = prefix + "facing."
             check(name + "engaged", facing.get("engagement"), True)

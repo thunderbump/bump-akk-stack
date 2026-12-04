@@ -524,6 +524,25 @@ compared with the references' same round: one round by default, two with `--relo
   rat stayed at (-928, 1279) with zero deltas. The combat update count is report-only. Native sometimes sends a
   mid-turn update as the rat settles in z, and sends same-heading pairs every swing round. See native `bf50825`,
   `RotateToCommand` in `zone/mob_movement_manager.cpp` and `FloatToEQ12` in `common/misc_functions.cpp`.
+- **Kick (`--kick`, central-k2i1, for central-kjew).** Each `OP_CombatAbility` names the target, attack 100 and
+  skill 30. The check compares the request count, request bytes (target ID by role) and player animations where
+  the references agree. Each kick needs a type-30 `OP_Damage` reply within 1 s. For the same kick number and
+  outcome, the reply bytes after damage and the presence of a health update must match where references agree.
+  Native exploration run `20261204T115418Z-e858af-native-14b2d696` sent three kicks. Native answered in 18-24 ms
+  with player animation 01 at speed 0a and spell 0x0000ffff. The hit did 3 damage with zero force and heading,
+  followed by the rat's health. Both misses did zero damage with force 0.1 and no health update. The first kick
+  engaged the rat (`OP_RestState` and `OP_XTargetResponse`). The report includes damage and time between kicks.
+  The stock client refuses early and out-of-range kicks itself. It sends nothing, so neither native's silent range
+  return nor its "Ability recovery time not yet met." reply is reachable.
+- **Target change (`--target-change`, central-k2i1, for central-dhsr).** In native run
+  `20261204T124934Z-72fc6d-native-14b2d696`, the server echoed the target command for spawn 10863 and sent
+  its health after the client's mouse target. The first "too far away" message (string 303) came 1.23 s after
+  the switch. Two more followed at 3 s intervals. After Esc the player's swings stopped while the rat kept biting.
+  On retargeting 10865 the client received its health and the player's killing blow followed within 45 ms.
+  The comparison checks the switched spawn, health reply, command echo, target clear, swings while cleared and
+  any new attack-on through death wherever all references agree. It requires at least two swings at the switched
+  target (a range message or player damage). The first swing after switching and the first after retargeting must
+  each arrive within 3.5 s, one swing round plus slack. A death naming the player as killer counts on retarget.
 - **Server packet types** that every reference sent and the run did not, per stream, and the reverse. Timer-driven
   types (`OP_Stamina`) depend on the session's length and are left out.
 - **Reported, not checked:**
