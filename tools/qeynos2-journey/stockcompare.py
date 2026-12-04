@@ -191,12 +191,14 @@ def kick_facts(requests, s2c, entity, player, body):
                       and len(body(r)) >= 13 and struct.unpack_from("<HHB", body(r)) == (entity, player, 30)), None)
         kick = dict(request="target " + packet[4:].hex() if r_entity(request) == entity else packet.hex(),
                     interval_s=round(t - previous, 3) if previous is not None else None,
-                    reply_s=None, damage=None, outcome=None, reply_tail=None, animation=[], health_reply=False)
+                    reply_s=None, damage=None, outcome=None, force=None, reply_tail=None, animation=[], health_reply=False)
         if reply:
             at = reply["t"]
             damage = struct.unpack_from("<i", body(reply), 9)[0]
             kick.update(reply_s=round(at - t, 3), damage=damage, outcome="hit" if damage > 0 else "miss",
-                        reply_tail=body(reply)[13:].hex(),
+                        # The force (body[13:17]) is a roll: native sets it only on a hit that wins Combat:MeleePushChance,
+                        # otherwise its static packet keeps the last force (bf50825 zone/attack.cpp:4511-4553). Reported.
+                        force=round(struct.unpack_from("<f", body(reply), 13)[0], 3), reply_tail=body(reply)[17:].hex(),
                         animation=sorted(body(r)[2:].hex() for r in s2c("OP_Animation")
                                          if abs(r["t"] - at) <= KICK_BURST_S
                                          and int.from_bytes(body(r)[:2], "little") == player),

@@ -17,6 +17,8 @@
 # crosses into the Hills, targets with F8, fights and camps there.
 # SHARED_FIGHT=1 has Clientcd enter during the solo kill's respawn, then both fight the respawn and camp.
 # ENTER_DELAY is the interval from the solo chat timestamp to the Enter World click (default 7.0 s).
+# KICK=1 (stock-run --kick) kicks the rat twice before /attack on; TARGET_CHANGE=1 (stock-run --target-change)
+# switches to the other rat at the first hit, clears the target, then targets the rat again (central-k2i1).
 # Writes /out/network-before.txt, network-after.txt, timeline.txt, summary.txt (key=value; the last line is
 # result=pass, result=fail step=NAME, or, when eqgame.exe had already exited at the failed step NAME,
 # result=fail step=client_exited exit_status=N at=NAME), screenshots, chatlog.txt, dbg.txt.

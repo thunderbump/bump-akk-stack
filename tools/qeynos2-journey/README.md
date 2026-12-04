@@ -23,6 +23,9 @@ Optional checks, only for changes that touch them (Brian, 2026-12-03):
 - `--relog`: logging back in (camp, character select, the saved state on re-entry).
 - `--clients 2`: two players on two accounts in the zone at once (central-enys, for central-obxs); see
   [Two clients](#two-clients-central-enys).
+- `--kick`: Kick during the fight (central-k2i1, for central-kjew); `--target-change`: switch to the other rat
+  mid-fight, clear the target and target the rat again, without a new `/attack on` (central-k2i1, for
+  central-dhsr). See [Kick and target change](#kick-and-target-change-central-k2i1).
 - `--clients 2 --shared-fight`: both players fight the same NPC, and an NPC respawn reaches one of them mid-entry
   (central-0kxp, for central-166k); see [Two clients, one fight](#two-clients-one-fight-central-0kxp).
 - `run --variant routine`: saving across a server restart (`restart`, then `relog` at the saved pose), on the
@@ -524,25 +527,6 @@ compared with the references' same round: one round by default, two with `--relo
   rat stayed at (-928, 1279) with zero deltas. The combat update count is report-only. Native sometimes sends a
   mid-turn update as the rat settles in z, and sends same-heading pairs every swing round. See native `bf50825`,
   `RotateToCommand` in `zone/mob_movement_manager.cpp` and `FloatToEQ12` in `common/misc_functions.cpp`.
-- **Kick (`--kick`, central-k2i1, for central-kjew).** Each `OP_CombatAbility` names the target, attack 100 and
-  skill 30. The check compares the request count, request bytes (target ID by role) and player animations where
-  the references agree. Each kick needs a type-30 `OP_Damage` reply within 1 s. For the same kick number and
-  outcome, the reply bytes after damage and the presence of a health update must match where references agree.
-  Native exploration run `20261204T115418Z-e858af-native-14b2d696` sent three kicks. Native answered in 18-24 ms
-  with player animation 01 at speed 0a and spell 0x0000ffff. The hit did 3 damage with zero force and heading,
-  followed by the rat's health. Both misses did zero damage with force 0.1 and no health update. The first kick
-  engaged the rat (`OP_RestState` and `OP_XTargetResponse`). The report includes damage and time between kicks.
-  The stock client refuses early and out-of-range kicks itself. It sends nothing, so neither native's silent range
-  return nor its "Ability recovery time not yet met." reply is reachable.
-- **Target change (`--target-change`, central-k2i1, for central-dhsr).** In native run
-  `20261204T124934Z-72fc6d-native-14b2d696`, the server echoed the target command for spawn 10863 and sent
-  its health after the client's mouse target. The first "too far away" message (string 303) came 1.23 s after
-  the switch. Two more followed at 3 s intervals. After Esc the player's swings stopped while the rat kept biting.
-  On retargeting 10865 the client received its health and the player's killing blow followed within 45 ms.
-  The comparison checks the switched spawn, health reply, command echo, target clear, swings while cleared and
-  any new attack-on through death wherever all references agree. It requires at least two swings at the switched
-  target (a range message or player damage). The first swing after switching and the first after retargeting must
-  each arrive within 3.5 s, one swing round plus slack. A death naming the player as killer counts on retarget.
 - **Server packet types** that every reference sent and the run did not, per stream, and the reverse. Timer-driven
   types (`OP_Stamina`) depend on the session's length and are left out.
 - **Reported, not checked:**
@@ -779,6 +763,53 @@ the three. Each compared with the other two lists no differences; so do native r
 - **Reported, not checked:** the hit and swing counts; the same-tick packets before `OP_Death` (`death_tick`: with two
   attackers native sends the last swing round in the death's tick, such as `OP_Animation`, `OP_PlayerStateAdd`,
   `OP_TargetHoTT`, `OP_HPUpdate` and the rat's `OP_Damage`; native run 3); the solo kill's death set.
+
+#### Kick and target change (central-k2i1)
+
+Two one-client modes, each a variant of the routine (Brian approved the three combat Beads, 2026-12-04):
+
+```sh
+scripts/qeynos2-journey stock-run --native BUNDLE --kick
+scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --target-change
+```
+
+Not with each other, `--relog`, `--zoning` or `--clients 2`. The hold is the one-client hold. The facing check
+applies to both, as to every one-client round.
+
+| Decision | Value | Why |
+| --- | --- | --- |
+| Modes | Two new one-client modes. Facing went into the existing one-client comparison (PR #98). | The default flow already has the turn, so facing needed no new steps. Kick and the target change each need steps the default flow does not play, and each serves one Rust Bead, so a gap in one does not hide the other. In one fight they would race: the rat has 11 HP and a hit does up to 8, so a kick can end the fight before the switch. |
+| Start | The routine's run, walk and click on spawn 10865 (with sit and stand). | The measured click position; nothing new to calibrate. |
+| Kick | Hotbar button 3, the Kick skill already on Clientab's hotbar (`Clientab_nativeq2.ini` `Page1Button3=J30`, skill 30), as Brian used it in session G. | No new layout. |
+| Approach for Kick | By `/loc` to y >= 1268 in 0.2 s taps, without auto attack (the shared fight's `approach`). | The kicks are then the player's only damage until `/attack on`, and the "too far away" taps need auto attack. |
+| Two kicks | Kick once in reach, then press Kick once a second for 11 s; then `/attack on` to the kill. | The client sends the next Kick only when its own reuse time ends: 8.5-8.7 s after the first on native, so exactly one more goes out. Native's server timer is shorter (4 s: `KickReuseTime` 5 - 1, bf50825 `zone/special_attacks.cpp:516`), so it accepts it. The chat log lags by seconds, so presses follow a schedule, not the chat. |
+| No Kick refusal | None is played. | The stock client refuses a Kick out of reach ("Your target is too far away, get closer!") or within its reuse time itself and sends nothing (native exploration run 1, `20261204T115418Z`). Native's refusals (a silent return out of range, "Ability recovery time not yet met." within the timer; `special_attacks.cpp:403-410`) are unreachable from this client. |
+| Switch | `/tar a_large_rat001` (spawn 10863) at the first hit on 10865, read from the target bar: its right end (x 556-561) turns dark once the rat is below full health. | The next swing comes 3 s after the first, and two hits can kill the rat. The chat log lagged 1.7 s in exploration run 1 (`20261204T124934Z`), leaving 1.2 s; the bar is polled every 0.3 s. `/tar` by name, because 10863 is about 85 units behind the player, out of F8's choice and the click. |
+| While switched | 7 s with no input. | 10863 is out of reach, so native's swings show as "too far away" messages, one per 3 s round. |
+| Clear | Esc, then 6 s. | The client sends `OP_TargetMouse` 0; native then swings at nothing. |
+| Re-target | F8: 10865 is the nearest NPC, in reach. Then the fight to the kill with no `/attack on`. | Native swings at the new target on its next round, with auto attack still on from the start. |
+
+**Comparison**, against `stock-client/references-kick/` and `references-target-change/` (promoted by hand; a Rust run refuses to start without one), with the one-client rules and these:
+
+- **Kick (`--kick`, central-k2i1, for central-kjew).** Each `OP_CombatAbility` names the target, attack 100 and
+  skill 30. The check compares the request count, request bytes (target ID by role) and player animations where
+  the references agree. Each kick needs a type-30 `OP_Damage` reply within 1 s. For the same kick number and
+  outcome, the reply bytes after damage and the presence of a health update must match where references agree.
+  Native exploration run `20261204T115418Z-e858af-native-14b2d696` sent three kicks. Native answered in 18-24 ms
+  with player animation 01 at speed 0a and spell 0x0000ffff. The hit did 3 damage with zero force and heading,
+  followed by the rat's health. Both misses did zero damage with force 0.1 and no health update. The first kick
+  engaged the rat (`OP_RestState` and `OP_XTargetResponse`). The report includes damage and time between kicks.
+  The stock client refuses early and out-of-range kicks itself. It sends nothing, so neither native's silent range
+  return nor its "Ability recovery time not yet met." reply is reachable.
+- **Target change (`--target-change`, central-k2i1, for central-dhsr).** In native run
+  `20261204T124934Z-72fc6d-native-14b2d696`, the server echoed the target command for spawn 10863 and sent
+  its health after the client's mouse target. The first "too far away" message (string 303) came 1.23 s after
+  the switch. Two more followed at 3 s intervals. After Esc the player's swings stopped while the rat kept biting.
+  On retargeting 10865 the client received its health and the player's killing blow followed within 45 ms.
+  The comparison checks the switched spawn, health reply, command echo, target clear, swings while cleared and
+  any new attack-on through death wherever all references agree. It requires at least two swings at the switched
+  target (a range message or player damage). The first swing after switching and the first after retargeting must
+  each arrive within 3.5 s, one swing round plus slack. A death naming the player as killer counts on retarget.
 
 #### Populated zones (central-w70t)
 

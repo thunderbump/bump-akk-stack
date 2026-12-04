@@ -93,7 +93,7 @@ class Compare(unittest.TestCase):
                  app(10.52, "zone", "s2c", "OP_MobHealth", "02005a")]
         native = self.facts(sorted(rows, key=lambda r: r["t"]))
         self.assertEqual(native["rounds"][0]["kicks"], [dict(request="target 640000001e000000", reply_s=0.02,
-                         damage=3, outcome="hit", reply_tail="00" * 17, animation=["010a"], health_reply=True,
+                         damage=3, outcome="hit", force=0.0, reply_tail="00" * 13, animation=["010a"], health_reply=True,
                          interval_s=None)])
         self.assertEqual(SC.compare(native, [native]), [])
         missing = self.facts(sorted((r for r in rows if r != reply), key=lambda r: r["t"]))
