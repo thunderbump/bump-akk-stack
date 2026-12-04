@@ -820,8 +820,9 @@ def shared_round(zone, world, nm, labels, player, peer):
         off = next((r for r in fight if r["dir"] == "c2s" and nm(r) == "OP_AutoAttack" and r["t"] >= d
                     and r["body"].startswith("00")), None)
         out["attack_off_s"] = round(off["t"] - d, 3) if off else None
+        # OP_HPUpdate is the player's own regeneration tick after the rat hit it (native 20261204T093637Z): a timer.
         out["after_death"] = [nm(r) for r in fight if r["dir"] == "s2c" and d + DEATH_SET_S < r["t"] <= d + 2
-                              and nm(r) not in DEATH_TIMERS]
+                              and nm(r) not in DEATH_TIMERS and nm(r) != "OP_HPUpdate"]
         # Swings from the target on, not this client's own attack on: the other's first swing can come first (native
         # run 5: Clientcd attacked 95 ms before Clientab, whose first hit killed).
         for r in fight:
@@ -964,7 +965,9 @@ def compare_shared(run, references):
     check_agreed(check, "mid_entry.phase", mid["phase"], [r["mid_entry"]["phase"] for r in references])
 
     def deliveries(f):
-        return [row[:2] for row in f["mid_entry"]["delivered"]]
+        # A multiset: native sends the held OP_ZoneEntry and an OP_ClientUpdate in one tick after ClientReady, in
+        # either order (native 20261204T100057Z).
+        return sorted(row[:2] for row in f["mid_entry"]["delivered"])
 
     check_agreed(check, "mid_entry.delivered", deliveries(run), [deliveries(r) for r in references])
     every = [v["shared"] for r in references for v in r["clients"].values()]

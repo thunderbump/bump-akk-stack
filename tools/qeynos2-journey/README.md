@@ -684,7 +684,8 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clie
 
 The hold is the `--clients 2` hold (`--sealed --second-account`). Not with `--zoning` or `--relog`. The flow, from
 the native runs (the measurements are from the populated-zone native runs on disk and the four shared-fight native
-runs, `20261204T083151Z`, `083908Z`, `084505Z`, `085308Z`):
+runs: 1-6, `20261204T083151Z`, `083908Z`, `084505Z`, `085308Z`, `092432Z`, `093637Z`, as the flow was settled, and
+the three references, which play it as below):
 
 | Decision | Value | Why |
 | --- | --- | --- |
@@ -703,6 +704,10 @@ the final blow's damage included), so the two can differ (native run 3: Clientcd
 experience); every client on the hate list gets its own rest state and extended-target clear (`RemoveFromTargets`).
 Native sends no client an `OP_Damage` of the other player's: each sees the other's swings as `OP_Animation`.
 
+The references (below) have each client land the final blow, and the experience go to the other player in two of
+the three. Each compared with the other two lists no differences; so do native runs 2-5 of the earlier flows
+(`references-retired/0kxp-early-flow/` holds runs 2-4). Run 6 lists Clientab's missing swing: its approach overshot.
+
 - **Status:** `PASS` when both sessions passed, the hold passed, each saw the other (`peer_seen`) in one zone session,
   both were sent the shared target's `OP_Death` within the fight cap of the later attack on, the mid-entry case was
   reached, and both camped and logged out.
@@ -713,7 +718,7 @@ Native sends no client an `OP_Damage` of the other player's: each sees the other
     death, the death set without the experience packets: what follows `OP_Death` within 0.1 s, as a multiset (`OP_Death`,
     `OP_MobRename`, `OP_RestState`, `OP_XTargetResponse`, `OP_DeleteSpawn`; native run 5 sent one client's
     `OP_XTargetResponse` 32 ms late, after the id-0 `OP_DeleteSpawn`), the packets up to 2 s after the death
-    (`OP_TargetHoTT`, the corpse's `OP_DeleteSpawn`), the logout set, no `OP_Damage` naming the other player, the other's swings seen as
+    (`OP_TargetHoTT`, the corpse's `OP_DeleteSpawn`; not the player's own regeneration tick, `OP_HPUpdate`), the logout set, no `OP_Damage` naming the other player, the other's swings seen as
     `OP_Animation` (counted from the client's target on: the other's first swing can come before this client's attack
     on, native run 5), attack off within 1 s, and the server types per stream (missing: every reference client got it, apart from
     `OP_Damage`, `OP_SimpleMessage` and `OP_AggroMeterUpdate`, which follow the rolls and the role; extra: none did);
@@ -728,8 +733,9 @@ Native sends no client an `OP_Damage` of the other player's: each sees the other
     includes its solo kill, 0x75 against Clientcd's 0x3a);
   - exactly one client gets the experience;
   - mid-entry: reached; the respawn before `OP_ReqClientSpawn`; what Clientcd was sent about the respawned rat from
-    its `OP_ZoneEntry` to 1 s after its `OP_ClientReady`, by opcode and before or after the ready: two
-    `OP_ClientUpdate`s about 3.2 s before it, then `OP_ClientUpdate` and the held `OP_ZoneEntry` 20-30 ms after it;
+    its `OP_ZoneEntry` to 1 s after its `OP_ClientReady`, by opcode and before or after the ready, as a multiset (the
+    last two share a tick, in either order): two `OP_ClientUpdate`s about 3.2 s before it, then `OP_ClientUpdate`
+    and the held `OP_ZoneEntry` 20-40 ms after it;
   - per character: the zone-entry spawn list, `peer_seen`, the login and world disconnects answered;
   - bounded: the kill within the cap, camp to logout 29.5-30.5 s, character select within 2 s.
 - **Reported, not checked:** the hit and swing counts; the same-tick packets before `OP_Death` (`death_tick`: with two
@@ -813,7 +819,7 @@ tick in one death set, now left out:
 | `references-zoning/` | `20261204T043851Z-9cb724`, `045746Z-c05a1d`, `051642Z-0958e7` |
 | `references-two/` | `20261204T044725Z-bc7436`, `050632Z-ea1180`, `052521Z-d563f3` |
 | `references-two-zoning/` | `20261204T045133Z-ad56ad`, `051039Z-075043`, `052929Z-04c566` |
-| `references-two-shared/` (central-0kxp) | `20261204T083908Z-7dcf99`, `084505Z-365e41`, `085308Z-5c422f` |
+| `references-two-shared/` (central-0kxp) | `20261204T094934Z-f16eac`, `095502Z-182f7e`, `100057Z-40d255` |
 
 Earlier fixture versions, each found by a native run: v1 left loot worn (spawn bytes varied with the roll); v2 left
 loot carried (a light source changed the light byte); v3 left aggro on (an aggro radius of 0 loads as 70: a Hills
