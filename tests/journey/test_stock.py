@@ -682,19 +682,23 @@ tail(){
 
     def test_the_fight_backs_up_past_a_rat_it_overshot(self):
         """session.sh's fight(), its tools stubbed: a forward tap that leaves the rat behind ("You cannot see your
-        target") is followed by a back-up tap; a fight that never overshoots taps only forward."""
+        target") is followed by a back-up tap, whether the client repeats the line every second or logs it once during
+        the 3.5 s wait after the tap; a fight that never overshoots taps only forward."""
         script = (Path(stock.STOCK_DIR) / "session.sh").read_text()
         start = script.index("fight(){")
         fight = script[start:script.index("\n}\n", start) + 3]
-        for overshoot, keys in ((True, ["keydown Up", "keyup Up", "keydown Down", "keyup Down"]),
-                                (False, ["keydown Up", "keyup Up"])):
-            with self.subTest(overshoot=overshoot), tempfile.TemporaryDirectory() as tmp:
+        back = ["keydown Up", "keyup Up", "keydown Down", "keyup Down"]
+        for lines, keys in (("repeated", back), ("once during the wait", back), ("none", ["keydown Up", "keyup Up"])):
+            with self.subTest(lines=lines), tempfile.TemporaryDirectory() as tmp:
                 # The chat log grows as the stubbed client acts; the clock advances one second per date call. An
-                # overshot rat is behind: the client logs "You cannot see your target." every second until it backs up.
-                after_up = f"touch {tmp}/behind" if overshoot else "echo 'You have slain a large rat!' >> $LOG"
+                # overshot rat is behind: the client logs "You cannot see your target." every second until it backs
+                # up ("repeated"), or once, while the script waits after its tap ("once during the wait").
+                after_up = {"repeated": f"touch {tmp}/behind", "once during the wait": f"touch {tmp}/pending",
+                            "none": "echo 'You have slain a large rat!' >> $LOG"}[lines]
                 shell = f"""
 CAP=90; CHAR=Clientab; LOG={tmp}/chat; : > $LOG; echo 0 > {tmp}/clock
-chat(){{ cat $LOG; }}; T(){{ :; }}; shot(){{ :; }}; sleep(){{ :; }}; xwd(){{ :; }}; convert(){{ echo 0; }}
+chat(){{ cat $LOG; }}; T(){{ :; }}; shot(){{ :; }}; xwd(){{ :; }}; convert(){{ echo 0; }}
+sleep(){{ [ "$1" = 3.5 ] && [ -e {tmp}/pending ] && rm {tmp}/pending && echo "You cannot see your target." >> $LOG; :; }}
 S(){{ echo "$1" >> {tmp}/summary.txt; }}
 date(){{
   n=$(cat {tmp}/clock); echo $((n+1)) > {tmp}/clock
@@ -706,7 +710,7 @@ cmd(){{ :; }}
 xdotool(){{
   echo "$1 $2" >> {tmp}/keys
   [ "$1 $2" = "keyup Up" ] && {after_up}
-  [ "$1 $2" = "keyup Down" ] && rm {tmp}/behind && echo "You have slain a large rat!" >> $LOG
+  [ "$1 $2" = "keyup Down" ] && rm -f {tmp}/behind && echo "You have slain a large rat!" >> $LOG
   return 0
 }}
 {fight}fight 1

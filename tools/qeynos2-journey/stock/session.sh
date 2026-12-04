@@ -210,13 +210,13 @@ fight(){
     far=$(chat | grep -c "too far away")
     if [ $far -gt $seen ] && [ $taps -lt 12 ]; then
       seen=$far; taps=$((taps+1)); T tap${r}_${taps}_down; xdotool keydown Up; sleep 0.3; xdotool keyup Up; T tap${r}_${taps}_up
-      sleep 3.5; seen=$(chat | grep -c "too far away"); behind=$(chat | grep -c "cannot see your target")
+      behind=$(chat | grep -c "cannot see your target"); sleep 3.5; seen=$(chat | grep -c "too far away")
     # A tap that carried the client past the rat leaves it behind ("You cannot see your target"): two clients on the
     # CPU render at 5-12 fps, so a 0.3 s press moves at least a 200 ms frame (central-iezo final runs 1 and 2). Back
-    # up past it, so it is in front again; the same cap of 12 taps.
+    # up past it, so it is in front again; the same cap of 12 taps. Lines logged while it waits after a tap count.
     elif [ "$(chat | grep -c "cannot see your target")" -gt $behind ] && [ $taps -lt 12 ]; then
       taps=$((taps+1)); T back${r}_${taps}_down; xdotool keydown Down; sleep 0.3; xdotool keyup Down; T back${r}_${taps}_up
-      sleep 3.5; seen=$(chat | grep -c "too far away"); behind=$(chat | grep -c "cannot see your target")
+      behind=$(chat | grep -c "cannot see your target"); sleep 3.5; seen=$(chat | grep -c "too far away")
     else sleep 1; fi
   done
   T fight_end_${r}_kill_$kill; shot fight-end-$r
