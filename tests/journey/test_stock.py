@@ -111,8 +111,18 @@ class Compare(unittest.TestCase):
                    dict(death, body=(struct.pack("<II", 2, 0x4d) + bytes(16) + struct.pack("<i", 4) + bytes(4)).hex())]
         killed = self.facts(sorted([r for r in rows if r is not death] + killing, key=lambda r: r["t"]))
         last = killed["rounds"][0]["kicks"][-1]
-        self.assertEqual((last["outcome"], last["damage"]), ("kill", 4))
+        self.assertEqual((last["outcome"], last["damage"], last["kill_skill"]), ("kill", 4, 0))
         self.assertIsInstance(SC.compare(native, [killed]), list)  # a killing Kick in a reference: compared, no crash
+        # central-7q0u: the kill must name Kick (30) and carry 1-6 damage; another skill or 0 damage is listed.
+        def kill(skill, damage):
+            body = (struct.pack("<II", 2, 0x4d) + bytes(12) + struct.pack("<Ii", skill, damage) + bytes(4)).hex()
+            return self.facts(sorted([r for r in rows if r is not death] + [killing[0], dict(death, body=body)],
+                                     key=lambda r: r["t"]))
+        listed = lambda f: {d["check"] for d in SC.compare(f, [native])}
+        self.assertNotIn("kick.kill_skill_30", listed(kill(30, 4)))
+        self.assertNotIn("kick.damage_within_1_6", listed(kill(30, 4)))
+        self.assertIn("kick.kill_skill_30", listed(kill(4, 4)))  # hand to hand's damage type
+        self.assertIn("kick.damage_within_1_6", listed(kill(30, 0)))
 
     def test_target_change_requires_swings_after_switch_and_retarget(self):
         rows = session_rows(native=True)

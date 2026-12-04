@@ -40,6 +40,7 @@ MIN_SWITCH_SWINGS = 2
 # A Kick hit at level 1: Kick's base damage 3 (Combat:KickBaseDamage) times native's mitigation roll, 0.1-2.0, rounded,
 # at least 1 (bf50825 zone/attack.cpp:1037-1107, MeleeMitigation); native 1-6. A miss is 0.
 KICK_HIT_DAMAGE = (1, 6)
+KICK_SKILL = 30  # Kick, and its damage type in OP_Death (SkillDamageTypes[Kick])
 FACING_TURN_S = 1.0
 FACING_HEADING = 2.0  # 512 units per circle
 ATTACK_OFF_S = 1.0  # native 47-191 ms after OP_Death
@@ -213,7 +214,10 @@ def kick_facts(requests, s2c, entity, player, body):
                                          for r in s2c("OP_MobHealth")))
         if death:
             at = death["t"]
+            # Death_Struct (bf50825 common/eq_packet_structs.h:1366, sent unencoded to RoF2): attack_skill at 20 is
+            # SkillDamageTypes[skill], 30 for Kick (common/eq_constants.h; zone/attack.cpp:2595); damage at 24.
             kick.update(reply_s=round(at - t, 3), damage=struct.unpack_from("<i", body(death), 24)[0], outcome="kill",
+                        kill_skill=struct.unpack_from("<I", body(death), 20)[0],
                         animation=sorted(body(r)[2:].hex() for r in s2c("OP_Animation")
                                          if abs(r["t"] - at) <= KICK_BURST_S
                                          and int.from_bytes(body(r)[:2], "little") == player))
@@ -539,8 +543,11 @@ def combat_mode_checks(mine, theirs, check, prefix):
         for field, key in (("request", "requests"), ("animation", "animation")):
             check_agreed(check, name + key, [k[field] for k in kicks], [[k[field] for k in r] for r in refs])
         check(name + "answered_within_1s", bool(kicks) and all(k["reply_s"] is not None for k in kicks), True)
-        check(name + "damage_within_1_6", all(k["damage"] is None or k["damage"] == 0
+        # A miss carries 0; a hit or a killing Kick 1-6.
+        check(name + "damage_within_1_6", all(k["damage"] is None or (k["damage"] == 0 and k["outcome"] == "miss")
                                               or KICK_HIT_DAMAGE[0] <= k["damage"] <= KICK_HIT_DAMAGE[1] for k in kicks), True)
+        # A killing Kick's OP_Death names Kick's damage type (central-7q0u).
+        check(name + "kill_skill_30", all(k.get("kill_skill", KICK_SKILL) == KICK_SKILL for k in kicks), True)
         # Native sends the target's health after every Kick hit and after no miss, and every reference Kick reply
         # carries the same bytes after the force (heading, pitch and the rest).
         check(name + "health_after_hits", all(k["health_reply"] == (k["outcome"] == "hit") for k in kicks
