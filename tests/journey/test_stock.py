@@ -24,6 +24,10 @@ NAMES = {"0x000d": "OP_ZoneEntry", "0x000c": "OP_ExpUpdate", "0x000b": "OP_Clien
 OPS = {v: k for k, v in NAMES.items()}
 
 
+ROSTER = {"qeynos2": [dict(id=10865, x=0, y=0, entries=[dict(name="a_large_rat", chance=100, level=1)])],
+          "qeytoqrg": [dict(id=4451, x=0, y=0, entries=[dict(name="a_large_rat", chance=100, level=1)])]}
+
+
 def app(t, stream, direction, name, body="", client=1):
     return {"layer": "app", "t": t, "stream": stream, "dir": direction, "opcode": OPS[name], "body": body,
             "client": client, "crc": "ok"}
@@ -37,7 +41,7 @@ def update(entity: int, x: float = 0.0) -> str:
 
 def session_rows(*, native: bool) -> list[dict]:
     """A zone session: target rat 2, attack, kill at 20 s, camp, logout, back to world; plus disconnects."""
-    rows = [app(0.5, "zone", "s2c", "OP_ZoneEntry", (b"a_large_rat001\0" + (2).to_bytes(4, "little")).hex()),
+    rows = [app(0.5, "zone", "s2c", "OP_ZoneEntry", spawn("a_large_rat001", 2)),
             app(1.0, "zone", "c2s", "OP_TargetMouse", "02000000"),
             app(2.0, "zone", "c2s", "OP_AutoAttack", "01000000"),
             app(10.0, "zone", "s2c", "OP_Damage", "02004d00"),
@@ -62,7 +66,7 @@ class Compare(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "transcript.jsonl"
             path.write_text("".join(json.dumps(r) + "\n" for r in rows))
-            return SC.facts(path, NAMES, 90)
+            return SC.facts(path, NAMES, 90, ROSTER)
 
     def test_a_native_run_matches_native(self):
         native = self.facts(session_rows(native=True))
@@ -86,7 +90,7 @@ class Compare(unittest.TestCase):
 
     def test_the_order_and_the_client_payloads_are_checked(self):
         native = self.facts(session_rows(native=True))
-        self.assertEqual(native["rounds"][0]["sequence"][:3], ["c2s OP_TargetMouse (a_large_rat001; )",
+        self.assertEqual(native["rounds"][0]["sequence"][:3], ["c2s OP_TargetMouse (a_large_rat (spawn2 10865); )",
                                                                 "s2c OP_MobHealth (target reply)", "c2s OP_AutoAttack 01000000"])
         swapped = session_rows(native=True)
         for r in swapped:  # attack before target
@@ -145,7 +149,8 @@ class Relog(unittest.TestCase):
         for r in session_rows(native=True):
             if r["stream"] == "zone":
                 second.append(dict(r, t=r["t"] + 100, client=9))
-        second.append(app(100.5, "zone", "c2s", "OP_ClientUpdate", update(0x4D, x2), client=9))
+        second.append(app(100.4, "zone", "s2c", "OP_ZoneEntry", spawn("a_large_rat002", 0x4E), client=9))
+        second.append(app(100.5, "zone", "c2s", "OP_ClientUpdate", update(0x4F, x2), client=9))
         second.append(app(160.7, "world", "c2s", "OP_WorldClientReady", client=8))  # character select again
         for r in first + second:
             if r.get("opcode") == OPS["OP_Death"]:
@@ -155,10 +160,11 @@ class Relog(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "transcript.jsonl"
             path.write_text("".join(json.dumps(r) + "\n" for r in rows))
-            return SC.facts(path, NAMES, 90)
+            return SC.facts(path, NAMES, 90, ROSTER)
 
     def test_two_rounds_match_and_the_relog_position_is_checked(self):
         native = self.two_rounds()
+        self.assertEqual([set(r["entry_spawns"]) for r in native["rounds"]], [{2}, {2}])
         self.assertEqual((len(native["rounds"]), native["relog_xy_offsets"]), (2, [0.0]))
         self.assertEqual(SC.compare(native, [native], rounds=2), [])
         moved = self.two_rounds(x2=5.0)
@@ -194,7 +200,60 @@ def zone_entry(name: str) -> str:
 
 
 def spawn(name: str, entity: int) -> str:
-    return (name.encode() + b"\0" + entity.to_bytes(4, "little")).hex()
+    body = bytearray(name.encode() + bytes(266))
+    n = len(name)
+    struct.pack_into("<I", body, n + 1, entity)
+    body[n + 5] = 1
+    body[n + 10] = 1
+    body[n + 24] = 1  # one body type
+    struct.pack_into("<I", body, n + 65, 36)  # NPC race with weapon-only equipment
+    return body.hex()
+
+
+class SpawnList(unittest.TestCase):
+    def test_shared_xy_and_respawn_identity_with_a_last_name(self):
+        roster = {"qeynos2": [dict(id=i, x=-42, y=19, entries=[dict(name=name, chance=100, level=1)])
+                              for i, name in [(10722, "guard"), (10796, "rat")]]}
+        def entry(entity, suffix):
+            name = "guard" + suffix
+            n = len(name)
+            body = bytearray.fromhex(spawn(name, entity))
+            body[n + 87:n + 87] = b"Captain"
+            offset = n + 183 + len("Captain")
+            struct.pack_into("<5I", body, offset, 152 << 12, 0, (-336) & 0x7ffff, 0, 0)
+            return app(0, "zone", "s2c", "OP_ZoneEntry", body.hex())
+        rows = [entry(12, "023"), app(1, "zone", "s2c", "OP_Death"), entry(90, "001")]
+        labels, initial = SC.session_spawns(rows, lambda r: NAMES[r["opcode"]], roster, "zone", 77)
+        self.assertEqual(labels, dict.fromkeys((12, 90), "guard (spawn2 10722, 10796)"))
+        self.assertEqual(set(initial), {12})
+        self.assertEqual(initial[12]["allowed"], [("guard", 1), ("rat", 1)])
+
+    def test_rolls_suffix_and_reference_byte_agreement(self):
+        roster = {"qeynos2": [dict(id=7, x=0, y=0, entries=[dict(name="rat", chance=70, level=1),
+                                                             dict(name="rat", chance=10, level=9),
+                                                             dict(name="bat", chance=20, level=1)])]}
+        def facts(name, last, entity=1, x=0, level=1):
+            body = bytearray.fromhex(spawn(name, entity))
+            struct.pack_into("<I", body, len(name) + 191, x * 8)
+            body[len(name) + 5] = level
+            body[-1] = last
+            r = app(0, "zone", "s2c", "OP_ZoneEntry", body.hex())
+            return {"entry_spawns": SC.session_spawns([r], lambda r: NAMES[r["opcode"]], roster, "zone", 77)[1]}
+        def differences(mine, *refs):
+            checks = []
+            SC.spawn_checks(mine, refs, lambda name, *_: checks.append(name))
+            return checks
+        rat = facts("rat000", 1)
+        self.assertEqual(differences(facts("rat016", 1), rat), [])
+        self.assertEqual(differences(facts("rat016", 2), rat), ["spawn_bodies"])
+        self.assertEqual(differences(facts("rat016", 2), rat, facts("rat009", 3)), [])
+        self.assertEqual(differences(facts("bat009", 9), rat), [])
+        self.assertEqual(differences(facts("rat016", 2, level=9), rat), [])
+        self.assertEqual(differences(facts("rat016", 2, level=99), rat), ["spawn_names"])
+        self.assertEqual(differences(facts("dog001", 0), rat), ["spawn_names"])
+        unmapped = facts("rat010", 1, x=5)
+        self.assertEqual(differences(unmapped, unmapped), ["spawn_names"])
+        self.assertEqual(differences(facts("rat012", 1, entity=2), rat), ["spawn_ids"])
 
 
 def zoning_rows() -> list[dict]:
@@ -230,7 +289,7 @@ class Zoning(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "transcript.jsonl"
             path.write_text("".join(json.dumps(r) + "\n" for r in rows))
-            return SC.zoning_facts(path, NAMES)
+            return SC.zoning_facts(path, NAMES, ROSTER)
 
     def test_the_path_crossings_target_and_camp_are_measured(self):
         facts = self.facts(zoning_rows())
@@ -316,7 +375,7 @@ class TwoClients(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "transcript.jsonl"
             path.write_text("".join(json.dumps(r) + "\n" for r in rows))
-            return SC.two_facts(path, NAMES, self.CHARACTERS)
+            return SC.two_facts(path, NAMES, self.CHARACTERS, ROSTER)
 
     def test_sessions_split_by_name_and_by_the_first_zone_entry(self):
         parts = SC.split(two_client_rows(), NAMES, self.CHARACTERS)
@@ -329,7 +388,7 @@ class TwoClients(unittest.TestCase):
         for me, peer, ids in (("Clientab", 78, [78]), ("Clientcd", 77, [77])):
             mine = native["clients"][me]
             self.assertEqual((mine["peer_seen"], mine["peer_spawn_ids"], mine["target"], mine["target_answered"]),
-                             (True, ids, "a_large_rat000", True))
+                             (True, ids, "a_large_rat (spawn2 10865)", True))
         self.assertEqual(SC.compare_two(native, [native]), [])
 
     def test_a_spawn_that_is_not_the_live_client_is_not_seen(self):
@@ -352,7 +411,7 @@ class TwoClients(unittest.TestCase):
         native = self.facts(two_client_rows())
         rust = self.facts(two_client_rows(second=False))
         self.assertEqual({d["check"] for d in SC.compare_two(rust, [native])},
-                         {"Clientab.peer_seen", "Clientcd.zone_sessions", "Clientcd.peer_seen", "Clientcd.target",
+                         {"Clientab.peer_seen", "Clientcd.spawn_ids", "Clientcd.zone_sessions", "Clientcd.peer_seen", "Clientcd.target",
                           "Clientcd.target_answered", "Clientcd.world_server_types_missing",
                           "Clientcd.zone_server_types_missing"})
         self.assertEqual(SC.compare_two(rust, []), [{"check": "references", "run": "two clients",
@@ -398,11 +457,11 @@ class TwoClients(unittest.TestCase):
 class StartPose(unittest.TestCase):
     def test_the_start_z_may_be_one_eighth_lower_and_y_is_exact(self):
         """Native's first client update at the seed: z 3.125 in 58 sessions, 3.0 in 5."""
-        native = [{"first_position": [-925.0, 1194.0, 3.125]}]
+        native = [{"entry_spawns": {}, "first_position": [-925.0, 1194.0, 3.125]}]
 
         def checks(position):
             out = []
-            SC.zoning_session_checks({"first_position": position}, native, None,
+            SC.zoning_session_checks({"entry_spawns": {}, "first_position": position}, native, None,
                                      lambda name, value, expected: out.append(name) if value != expected else None, "s")
             return out
 
@@ -414,8 +473,8 @@ class StartPose(unittest.TestCase):
     def test_an_arrival_stays_exact(self):
         """Native's Hills and Qeynos2 arrivals were all z 4.0."""
         out = []
-        SC.zoning_session_checks({"first_position": [-625.0, -220.0, 3.875]},
-                                 [{"first_position": [-625.0, -220.0, 4.0]}], {"last_position": [-625.0, 1400.0, 4.0]},
+        SC.zoning_session_checks({"entry_spawns": {}, "first_position": [-625.0, -220.0, 3.875]},
+                                 [{"entry_spawns": {}, "first_position": [-625.0, -220.0, 4.0]}], {"last_position": [-625.0, 1400.0, 4.0]},
                                  lambda name, value, expected: out.append(name) if value != expected else None, "s")
         self.assertEqual(out, ["s.first_position_yz"])
 
@@ -449,7 +508,7 @@ class TwoZoning(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "transcript.jsonl"
             path.write_text("".join(json.dumps(r) + "\n" for r in rows))
-            return SC.two_zoning_facts(path, NAMES, TwoClients.CHARACTERS, 90)
+            return SC.two_zoning_facts(path, NAMES, TwoClients.CHARACTERS, 90, ROSTER)
 
     def test_a_native_run_matches_native_and_peers_use_qeynos2_ids(self):
         native = self.facts(two_zoning_rows())
@@ -619,6 +678,7 @@ class Copy(unittest.TestCase):
             root = Path(tmp) / "stock-client"
             (root / "references-zoning/incomplete").mkdir(parents=True)
             (root / "references-zoning/incomplete/transcript.jsonl").write_text("")
+            (root / "references-zoning/incomplete/spawn-roster.json").write_text(json.dumps(ROSTER))
             (root / "prepared.json").write_text("{}")
             (root / "patch_RoF2.conf").write_text("")
             args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--server", "/s", "--zoning"])
@@ -762,7 +822,25 @@ class TwoZoningRun(unittest.TestCase):
     def transcript(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("")
+        if "references-two-zoning" in path.parts:
+            path.with_name("spawn-roster.json").write_text(json.dumps(ROSTER))
         return path
+
+    def test_missing_or_conflicting_reference_roster_names_the_file(self):
+        first = self.transcript(self.root / "references-two-zoning/a/transcript.jsonl")
+        second = self.transcript(self.root / "references-two-zoning/b/transcript.jsonl")
+        path = second.with_name("spawn-roster.json")
+        legacy = json.loads(path.read_text())
+        del legacy["qeytoqrg"][0]["entries"][0]["level"]
+        path.write_text(json.dumps(legacy))
+        with self.assertRaisesRegex(host.UsageError, "missing NPC level.*b/spawn-roster.json"):
+            stock.stock_run(self.args)
+        path.unlink()
+        with self.assertRaisesRegex(host.UsageError, "b/spawn-roster.json"):
+            stock.stock_run(self.args)
+        path.write_text(json.dumps(dict(ROSTER, qeynos2=[])))
+        with self.assertRaisesRegex(host.UsageError, f"differs between {first.parent} and {second.parent}"):
+            stock.stock_run(self.args)
 
     def test_rust_refuses_a_reference_without_both_paths(self):
         incomplete = self.transcript(self.root / "references-two-zoning/incomplete/transcript.jsonl")
@@ -771,7 +849,7 @@ class TwoZoningRun(unittest.TestCase):
         with mock.patch.object(SC, "two_zoning_facts", create=True, return_value=facts) as parse:
             with self.assertRaisesRegex(host.UsageError, "references-two-zoning.*plays the two-client zoning paths"):
                 stock.stock_run(self.args)
-        parse.assert_called_once_with(incomplete, {}, self.CHARACTERS, 75)
+        parse.assert_called_once_with(incomplete, {}, self.CHARACTERS, 75, ROSTER)
         self.assertFalse((self.root / "runs").exists())
 
     def test_result_checks_both_clients_and_compares_only_eligible_references(self):
@@ -833,7 +911,7 @@ class TwoZoningRun(unittest.TestCase):
                 stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 passed = case == "pass"
                 self.assertEqual(stock.stock_run(self.args), host.EXIT_PASS if passed else host.EXIT_FAIL)
-                self.assertEqual(parse.call_args_list, [mock.call(p, {}, self.CHARACTERS, 75)
+                self.assertEqual(parse.call_args_list, [mock.call(p, {}, self.CHARACTERS, 75, ROSTER)
                                                        for p in (complete, incomplete, transcript)])
                 compare.assert_called_once_with(run_facts, [reference])
                 out = self.root / "runs" / f"{i}-rust-two-zoning"

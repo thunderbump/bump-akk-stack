@@ -66,6 +66,7 @@ and it records ``fragments``, the number of pieces.
 from __future__ import annotations
 
 import socket
+import struct
 import threading
 import time
 import zlib
@@ -73,6 +74,11 @@ import zlib
 import observer as obs
 
 MAX_DATAGRAMS = 50000
+# A server's zone-in burst (central-w70t: Rust sent about 225 datagrams in 0.5 ms) overran the default socket
+# buffer and the kernel dropped the burst's tail. The capture asks for a large buffer and fails on any drop.
+RCVBUF = 64 << 20
+SO_RCVBUFFORCE = getattr(socket, "SO_RCVBUFFORCE", 33)  # CAP_NET_ADMIN; else SO_RCVBUF, capped by rmem_max
+SOL_PACKET, PACKET_STATISTICS = 263, 6  # linux/if_packet.h: struct tpacket_stats {u32 packets, drops}
 SESSION_NAMES = {0x01: "session_request", 0x02: "session_response", 0x05: "session_disconnect",
                  0x06: "keepalive", 0x07: "session_stats_request", 0x08: "session_stats_response",
                  0x11: "out_of_order_ack", 0x15: "ack", 0x1d: "out_of_session"}
@@ -91,6 +97,12 @@ class Capture:
         self._done = threading.Event()
         self._lock = threading.Lock()
         self._socket = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800))
+        try:
+            self._socket.setsockopt(socket.SOL_SOCKET, SO_RCVBUFFORCE, RCVBUF)
+        except OSError:
+            self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, RCVBUF)
+        self.rcvbuf = self._socket.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+        self.dropped = 0
         self._socket.bind(("lo", 0))
         self._socket.settimeout(0.05)
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -130,6 +142,10 @@ class Capture:
     def stop(self) -> list[dict]:
         self._done.set()
         self._thread.join(timeout=1)
+        # Frames the kernel dropped for this socket (any lo frame, so a drop fails even if it was not ours).
+        self.dropped = struct.unpack("II", self._socket.getsockopt(SOL_PACKET, PACKET_STATISTICS, 8))[1]
+        if self.dropped and not self.error:
+            self.error = f"capture dropped {self.dropped} frames"
         self._socket.close()
         with self._lock:
             rows = decode(self.datagrams, self.ports)

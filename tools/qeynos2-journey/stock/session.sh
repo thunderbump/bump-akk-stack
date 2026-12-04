@@ -5,7 +5,7 @@
 #
 # Mounts: /state (game copy and Wine prefix), /out (evidence, rw), /hold.json (the hold's account, ro: account,
 # password and, for a second client, character; Clientab when absent).
-# Env: FIGHT_CAP (s), RAT_X RAT_Y (screen position of a_large_rat001 after the walk), RUN_S WALK_S (s),
+# Env: FIGHT_CAP (s), RAT_X RAT_Y (screen position of spawn 10865, a_large_rat003, after the walk), RUN_S WALK_S (s),
 # RELOG=1 to play the log-back-in round (stock-run --relog), DISPLAY_NUM (the X display number, 99).
 # ZONING=1 to cross into the Hills and back, CROSS_CAP (seconds per crossing, default 20).
 # Two clients (stock-run --clients 2, central-enys): PEER names the other client's character and /barrier (rw) is
@@ -228,7 +228,7 @@ fight 1
 camp 1
 [ "${RELOG:-0}" = 1 ] || leave
 
-# Round 2, the log-back-in path (central-expg): Enter World again, at the camp position, kill the respawned rat001
+# Round 2, the log-back-in path (central-expg): Enter World again, at the camp position, kill the respawned spawn 10865
 # (both rats respawn after 10 s in a stock hold), camp again, then leave character select for server select.
 click 112 147; sleep 1.5
 for try in 1 2 3; do T enter_world_2_click_$try; click 126 630; waitfor dbg "Zone Connect" 2 15 && break; done

@@ -294,6 +294,19 @@ def two_zoning_complete(clients: dict, characters: list[str]) -> bool:
     return True
 
 
+def read_roster(directory: Path) -> dict:
+    path = directory / "spawn-roster.json"
+    try:
+        roster = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise H.UsageError(f"cannot read spawn roster {path}: {error}") from error
+    if not isinstance(roster, dict) or not all(isinstance(roster.get(z), list) for z in (F.ZONE_NAME, F.HILLS_ZONE_NAME)):
+        raise H.UsageError(f"expected both zone lists in {path}")
+    if any("level" not in entry for rows in roster.values() for row in rows for entry in row["entries"]):
+        raise H.UsageError(f"missing NPC level in {path}")
+    return roster
+
+
 def stock_run(args) -> int:
     root = stock_root(args)
     if not (root / "prepared.json").is_file():
@@ -317,16 +330,20 @@ def stock_run(args) -> int:
     suffix = ("-two" if two else "") + ("-zoning" if zoning else "")
     reference_dir = root / f"references{suffix}"
     found = sorted(p for p in reference_dir.glob("*") if (p / "transcript.jsonl").is_file())
+    roster = read_roster(found[0]) if found else None
+    for directory in found[1:]:
+        if read_roster(directory) != roster:
+            raise H.UsageError(f"spawn-roster.json differs between {found[0]} and {directory}")
     if two_zoning:
-        parsed = [(p, SC.two_zoning_facts(p / "transcript.jsonl", names, characters, args.fight_cap)) for p in found]
+        parsed = [(p, SC.two_zoning_facts(p / "transcript.jsonl", names, characters, args.fight_cap, roster)) for p in found]
         eligible = [(p, f) for p, f in parsed if two_zoning_path(f["clients"], characters)]
     elif two:
-        eligible = [(p, SC.two_facts(p / "transcript.jsonl", names, characters)) for p in found]
+        eligible = [(p, SC.two_facts(p / "transcript.jsonl", names, characters, roster)) for p in found]
     elif zoning:
-        parsed = [(p, SC.zoning_facts(p / "transcript.jsonl", names)) for p in found]
+        parsed = [(p, SC.zoning_facts(p / "transcript.jsonl", names, roster)) for p in found]
         eligible = [(p, f) for p, f in parsed if f["path"] == SC.ZONING_PATH]
     else:
-        parsed = [(p, SC.facts(p / "transcript.jsonl", names, args.fight_cap)) for p in found]
+        parsed = [(p, SC.facts(p / "transcript.jsonl", names, args.fight_cap, roster)) for p in found]
         eligible = [(p, f) for p, f in parsed if len(f.get("rounds", [])) >= rounds]
     references = [p for p, _ in eligible]
     if not args.native and not eligible:
@@ -443,18 +460,20 @@ def stock_run(args) -> int:
     hold_result = H.read_guest_json(run_dir / "result.json") if run_dir else None
     result["hold_status"] = (hold_result or {}).get("status")
     transcript = run_dir / "output/evidence/transcript.jsonl" if run_dir else None
+    if transcript and transcript.is_file() and roster is None:
+        roster = read_roster(transcript.parent)  # first native run, before promotion
     if transcript and transcript.is_file() and two:
         rows = [json.loads(line) for line in transcript.read_text().splitlines()]
         for character, mine in SC.split(rows, names, characters).items():  # one transcript per client
             (out / f"transcript-{character}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in mine))
-        facts = (SC.two_zoning_facts(transcript, names, characters, args.fight_cap) if two_zoning
-                 else SC.two_facts(transcript, names, characters))
+        facts = (SC.two_zoning_facts(transcript, names, characters, args.fight_cap, roster) if two_zoning
+                 else SC.two_facts(transcript, names, characters, roster))
         result["facts"] = facts
         if references:
             compare = SC.compare_two_zoning if two_zoning else SC.compare_two
             result["differences"] = compare(facts, [f for _, f in eligible])
     elif transcript and transcript.is_file():
-        facts = SC.zoning_facts(transcript, names) if zoning else SC.facts(transcript, names, args.fight_cap)
+        facts = SC.zoning_facts(transcript, names, roster) if zoning else SC.facts(transcript, names, args.fight_cap, roster)
         result["facts"] = facts
         if references:
             refs = [f for _, f in eligible]
@@ -512,10 +531,10 @@ def report(result: dict) -> str:
     for character, client in (facts.get("clients") or {}).items():  # a two-client run
         lines += ["", f"### {character}", ""]
         lines += [f"- {key}: `{json.dumps(value)}`" for key, value in client.items()
-                  if key not in ("server_types", "sessions", "round")]
+                  if key not in ("server_types", "sessions", "round", "entry_spawns", "spawns")]
         for i, session in enumerate(client.get("sessions") or [], 1):
             lines += ["", f"#### Session {i}", ""]
-            lines += [f"- {key}: `{json.dumps(value)}`" for key, value in session.items()]
+            lines += [f"- {key}: `{json.dumps(value)}`" for key, value in session.items() if key != "entry_spawns"]
         if "round" in client:
             lines += ["", "#### Round", ""]
             lines += [f"- {key}: `{json.dumps(value)}`" for key, value in (client["round"] or {}).items()]
@@ -523,10 +542,10 @@ def report(result: dict) -> str:
                 lines.append("- No round captured.")
     for i, facts_round in enumerate(facts.get("rounds") or [], 1):
         lines += ["", f"### Round {i}", ""]
-        lines += [f"- {key}: `{json.dumps(value)}`" for key, value in facts_round.items()]
+        lines += [f"- {key}: `{json.dumps(value)}`" for key, value in facts_round.items() if key != "entry_spawns"]
     for i, session in enumerate(facts.get("sessions") or [], 1):
         lines += ["", f"### Session {i} ({session['stream']})", ""]
-        lines += [f"- {key}: `{json.dumps(value)}`" for key, value in session.items() if key != "stream"]
+        lines += [f"- {key}: `{json.dumps(value)}`" for key, value in session.items() if key not in ("stream", "entry_spawns")]
     lines += ["", "## Differences from native", ""]
     diffs = result.get("differences")
     lines += [f"- {d['check']}: run `{json.dumps(d['run'])}`, native `{json.dumps(d['native'])}`" for d in diffs or []]

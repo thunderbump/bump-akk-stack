@@ -314,6 +314,7 @@ class CompareTest(unittest.TestCase):
         def self_spawn(heading):
             body = bytearray(430)
             body[:9] = b"Clientab\x00"
+            body[32] = 1  # one body type in the RoF2 spawn
             struct.pack_into("<I", body, 347 + 8, heading << 19)
             return row("0x5089", bytes(body).hex(), 0.1)
         native, rust = [self_spawn(4095)], [self_spawn(0)]

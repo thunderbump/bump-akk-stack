@@ -25,8 +25,11 @@ import statistics
 import struct
 from pathlib import Path
 
+from itertools import zip_longest
+
+from compare import spawn_position
 import observer as O
-from fixture import HILLS_ZONE_NAME
+from fixture import HILLS_ZONE_NAME, ZONE_NAME
 
 CAMP_TO_LOGOUT = (29.5, 30.5)  # native 29.99-30.09 s (the client's 30 s countdown)
 TARGET_REPLY_S = 1.0  # native answered in 16-38 ms
@@ -61,17 +64,21 @@ def opcode_names(path: Path) -> dict[str, str]:
     return names
 
 
-def facts(transcript: Path, names: dict[str, str], fight_cap: float) -> dict:
+def facts(transcript: Path, names: dict[str, str], fight_cap: float, roster: dict) -> dict:
     rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
     nm = lambda r: names.get(r["opcode"], r["opcode"])
     app = [r for r in rows if r.get("layer") == "app"]
     out = stream_facts(rows, app, nm, STOCK_STREAMS)
     # One round per zone session that camped, in time order: the play, then the log-back-in round (central-expg).
-    ports = []
-    for r in app:
-        if r["stream"] == "zone" and r["dir"] == "c2s" and nm(r) == "OP_Camp" and r["client"] not in ports:
-            ports.append(r["client"])
-    out["rounds"] = [round_facts(app, port, nm, fight_cap) for port in ports]
+    world = [r for r in app if r["stream"] == "world"]
+    out["rounds"] = []
+    sessions = zone_sessions(rows, ("zone",))
+    first_players = first_player_ids(sessions, nm)
+    for (stream, port), zone in sessions:
+        if any(r["dir"] == "c2s" and nm(r) == "OP_Camp" for r in zone):
+            labels, initial = session_spawns(zone, nm, roster, stream, first_players.get(stream))
+            routine = round_facts(zone, world, port, nm, fight_cap, labels)
+            out["rounds"].append(dict(routine, entry_spawns=initial))
     # Log back in where the camp left off: the client's first position in a round against its last in the one before.
     out["relog_xy_offsets"] = [math.dist(a["last_position"][:2], b["first_position"][:2])  # unrounded: the gate
                                for a, b in zip(out["rounds"], out["rounds"][1:])
@@ -93,10 +100,9 @@ def stream_facts(rows: list[dict], app: list[dict], nm, streams: tuple[str, ...]
     return out
 
 
-def round_facts(app: list[dict], port: int, nm, fight_cap: float, stream: str = "zone") -> dict:
+def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: float, labels: dict) -> dict:
     """One zone session that camped: its target, attack, kill, attack off, camp and logout, and the return."""
     out = {"zone_session": port}
-    zone = [r for r in app if r["stream"] == stream and r["client"] == port]
     c2s = lambda n: [r for r in zone if r["dir"] == "c2s" and nm(r) == n]
     s2c = lambda n: [r for r in zone if r["dir"] == "s2c" and nm(r) == n]
     body = lambda r: bytes.fromhex(r.get("body") or "")
@@ -104,8 +110,8 @@ def round_facts(app: list[dict], port: int, nm, fight_cap: float, stream: str = 
     targets = [r for r in zone if r["dir"] == "c2s" and nm(r) in ("OP_TargetMouse", "OP_TargetCommand")
                and body(r)[:4] != bytes(4)]
     target = targets[-1] if targets else None
-    out["target"] = body(target)[:4].hex() if target else None
-    entity = int.from_bytes(body(target)[:2], "little") if target else None
+    entity = r_entity(target) if target else None
+    out["target"] = labels.get(entity, f"entity {entity}") if target else None
     if target:
         replies = [r for r in s2c("OP_MobHealth") if target["t"] <= r["t"] <= target["t"] + TARGET_REPLY_S
                    and int.from_bytes(body(r)[:2], "little") == entity]
@@ -122,7 +128,10 @@ def round_facts(app: list[dict], port: int, nm, fight_cap: float, stream: str = 
         out["kill_within_cap"] = end is not None and end - start <= fight_cap
         if deaths:
             d = deaths[0]["t"]
-            burst = [r for r in zone if r["dir"] == "s2c" and abs(r["t"] - d) < 0.005 and nm(r) != "OP_ClientUpdate"]
+            # The aggro meter is the client's timer: its update joined the set in 1 of 6 native deaths
+            # (central-w70t relog reference 20261204T052024Z, round 2).
+            burst = [r for r in zone if r["dir"] == "s2c" and abs(r["t"] - d) < 0.005
+                     and nm(r) not in ("OP_ClientUpdate", "OP_AggroMeterTargetInfo", "OP_AggroMeterUpdate")]
             # The set ends with OP_DeleteSpawn for id 0, which native sometimes sends in a packet of its own
             # (32 ms later in a 2026-12-02 native relog run).
             if not any(nm(r) == "OP_DeleteSpawn" and body(r)[:4] == bytes(4) for r in burst):
@@ -142,7 +151,7 @@ def round_facts(app: list[dict], port: int, nm, fight_cap: float, stream: str = 
             off = [r for r in c2s("OP_AutoAttack") if body(r)[:1] == b"\x00" and r["t"] >= end]
             out["attack_off_s"] = round(off[0]["t"] - end, 3) if off else None
     logout = c2s("OP_Logout")
-    out.update(camp_facts(app, zone, nm))
+    out.update(camp_facts(world, zone, nm))
     out["sequence"] = sequence(zone, nm, target, out, logout[-1]["t"] if logout else None)
     updates = [O.decode_client_update(body(r)) | {"t": r["t"]} for r in c2s("OP_ClientUpdate")]
     if updates:
@@ -177,7 +186,7 @@ def sequence(zone: list[dict], nm, target, out: dict, logout_t) -> list[str]:
     # spawn ID 76, so every later ID (the stock client, a respawned rat) is one higher on native than on the Rust
     # server. The whole 4-byte ID must name a spawn; anything else stays a raw ID.
     entity = r_entity(target)
-    who = spawn_names(zone, nm).get(entity, f"entity {entity}")
+    who = out["target"]
     events = [(target["t"], f"c2s {nm(target)} ({who}; {bytes.fromhex(target['body'])[4:].hex()})")]
     replies = [r for r in zone if r["dir"] == "s2c" and nm(r) == "OP_MobHealth" and target["t"] <= r["t"]
                <= target["t"] + TARGET_REPLY_S and int.from_bytes(bytes.fromhex(r["body"])[:2], "little") == entity]
@@ -199,16 +208,81 @@ def sequence(zone: list[dict], nm, target, out: dict, logout_t) -> list[str]:
     return [name for _, name in sorted(events, key=lambda e: e[0])]
 
 
-def spawn_names(zone: list[dict], nm) -> dict[int, str]:
-    """Spawn ID -> name from the server's spawn packets (OP_ZoneEntry, OP_NewSpawn: the name, NUL, then the u32 ID)."""
-    out = {}
+def first_player_ids(sessions, nm):
+    """The lowest observed own player ID in each zone's allocation sequence."""
+    first = {}
+    for (stream, _), zone in sessions:
+        player = player_spawn_id(zone, nm)
+        if player is not None:
+            first[stream] = min(first.get(stream, player), player)
+    return first
+
+
+def session_spawns(zone, nm, roster, stream, first_player):
+    """Label every spawn (including respawns), and index initial NPC bodies by entity ID."""
+    labels, initial = {}, {}
+    entering = True
+    rows = roster[ZONE_NAME if stream == "zone" else stream]
     for r in zone:
-        if r["dir"] == "s2c" and nm(r) in ("OP_ZoneEntry", "OP_NewSpawn"):
-            body = bytes.fromhex(r.get("body") or "")
-            end = body.find(b"\0")
-            if end > 0 and len(body) >= end + 5:
-                out[int.from_bytes(body[end + 1:end + 5], "little")] = body[:end].decode("latin-1")
-    return out
+        if r["dir"] != "s2c":
+            continue
+        op = nm(r)
+        # The delayed entry batch follows ClientReady. Death/delete ends the initial population.
+        if op in ("OP_Death", "OP_DeleteSpawn"):
+            entering = False
+        if op not in ("OP_ZoneEntry", "OP_NewSpawn"):
+            continue
+        body = bytes.fromhex(r.get("body") or "")
+        end = body.find(b"\0")
+        if end <= 0 or len(body) < end + 5:
+            continue
+        entity = int.from_bytes(body[end + 1:end + 5], "little")
+        name = body[:end].decode("latin-1")
+        labels[entity] = name
+        if end < 3 or not body[end - 3:end].isdigit():
+            continue
+        base = name[:-3]
+        try:
+            x, y, *_ = spawn_position(r)
+            matches = [s for s in rows if math.hypot(s["x"] - x, s["y"] - y) <= 1]
+        except (IndexError, ValueError, struct.error):
+            matches = []  # truncated position cannot identify a roster row
+        ids = ", ".join(str(s["id"]) for s in matches)
+        labels[entity] = f"{base} (spawn2 {ids})" if matches else f"{base} (unmapped)"
+        if entering and op == "OP_ZoneEntry" and first_player is not None and entity < first_player:
+            allowed = sorted({(e["name"], e["level"]) for s in matches for e in s["entries"]})
+            initial.setdefault(entity, dict(base=base, allowed=allowed,
+                                            body=(body[:end - 3] + b"000" + body[end:]).hex()))
+    return labels, initial
+
+
+def spawn_checks(mine, theirs, check, prefix=""):
+    """Check membership, roster choices and the bytes agreed on for each matching choice."""
+    entries = mine["entry_spawns"]
+    refs = [s["entry_spawns"] for s in theirs]
+    missing = set.intersection(*(set(r) for r in refs)) - entries.keys()
+    extra = entries.keys() - set.union(*(set(r) for r in refs))
+    ids = [{"id": i, "difference": "missing" if i in missing else "extra"} for i in sorted(missing | extra)]
+    names, bodies = [], []
+    for i, spawn in sorted(entries.items()):
+        base = spawn["base"]
+        # The same NPC: the name and the level byte after the u32 ID (a group's same-name entries differ only in
+        # level, e.g. Hills group 4180's a_gnoll at 3 or 5).
+        level_offset = len(base) + 3 + 5
+        actual = bytes.fromhex(spawn["body"])
+        level = actual[level_offset] if len(actual) > level_offset else None
+        if (base, level) not in spawn["allowed"]:
+            names.append(dict(id=i, name=base, level=level, allowed=spawn["allowed"]))
+        peers = [b for b in (bytes.fromhex(r[i]["body"]) for r in refs if i in r and r[i]["base"] == base)
+                 if len(b) > level_offset and b[level_offset] == level]
+        if peers:
+            for offset, (byte, *expected) in enumerate(zip_longest(actual, *peers)):
+                if len(set(expected)) == 1 and byte != expected[0]:
+                    bodies.append(dict(id=i, name=base, offset=offset, byte=byte, expected=expected[0]))
+                    break
+    for key, differences in (("spawn_ids", ids), ("spawn_names", names), ("spawn_bodies", bodies)):
+        if differences:
+            check(prefix + key, {"count": len(differences), "examples": differences[:20]}, "no differences")
 
 
 def r_entity(row: dict) -> int | None:
@@ -307,7 +381,9 @@ def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
     for i, mine in enumerate(run["rounds"]):
         theirs = [r["rounds"][i] for r in references if len(r.get("rounds", [])) > i]
         if theirs:
-            round_checks(mine, theirs, check, f"round{i + 1}." if i else "")
+            prefix = f"round{i + 1}." if i else ""
+            spawn_checks(mine, theirs, check, prefix)
+            round_checks(mine, theirs, check, prefix)
     if rounds > 1:
         check("relog_at_camp_position", relog_ok(run, rounds), True)
     return out + server_type_differences(run, references, STOCK_STREAMS)
@@ -325,20 +401,20 @@ def zone_change(row: dict) -> dict | None:
             "unknown": [unknown068, unknown072, unknown096]}
 
 
-def zoning_session(zone: list[dict], stream: str, port: int, nm) -> dict:
+def zoning_session(zone: list[dict], stream: str, port: int, nm, labels: dict, initial: dict) -> dict:
     changes = [r for r in zone if nm(r) == "OP_ZoneChange"]
     request = next((r for r in reversed(changes) if r["dir"] == "c2s"), None)
     reply = next((r for r in changes if r["dir"] == "s2c" and request and r["t"] >= request["t"]), None)
     updates = [O.decode_client_update(bytes.fromhex(r["body"]))["position"]
                for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate"]
     return {
-        "stream": stream, "client": port,
+        "entry_spawns": initial, "stream": stream, "client": port,
         "zone_change": zone_change(request) if request else None,
         "zone_change_reply": zone_change(reply) if reply else None,
         "zone_change_reply_s": round(reply["t"] - request["t"], 4) if reply else None,
         "first_position": updates[0] if updates else None,
         "last_position": updates[-1] if updates else None,
-        **target_facts(zone, nm, spawn_names(zone, nm)),
+        **target_facts(zone, nm, labels),
         "camped": any(r["dir"] == "c2s" and nm(r) == "OP_Camp" for r in zone),
     }
 
@@ -364,14 +440,18 @@ def zone_sessions(rows: list[dict], streams: tuple[str, ...]) -> list[tuple[tupl
     return sessions
 
 
-def zoning_facts(transcript: Path, names: dict[str, str]) -> dict:
+def zoning_facts(transcript: Path, names: dict[str, str], roster: dict) -> dict:
     """Trace the zone sessions and transfers, then the camp on the final session."""
     rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
     nm = lambda r: names.get(r["opcode"], r["opcode"])
     app = [r for r in rows if r.get("layer") == "app"]
     out = stream_facts(rows, app, nm, ZONING_STREAMS)
     sessions = zone_sessions(rows, ZONE_STREAMS)
-    out["sessions"] = [zoning_session(zone, stream, port, nm) for (stream, port), zone in sessions]
+    first_players = first_player_ids(sessions, nm)
+    out["sessions"] = []
+    for (stream, port), zone in sessions:
+        labels, initial = session_spawns(zone, nm, roster, stream, first_players.get(stream))
+        out["sessions"].append(zoning_session(zone, stream, port, nm, labels, initial))
     out["path"] = [s["stream"] for s in out["sessions"]]
     if sessions:
         out["sessions"][-1].update(camp_facts(app, sessions[-1][1], nm))
@@ -380,6 +460,7 @@ def zoning_facts(transcript: Path, names: dict[str, str]) -> dict:
 
 def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None, check, prefix: str) -> None:
     """Check a zone transfer and the position where the session started."""
+    spawn_checks(mine, theirs, check, prefix + ".")
     check_agreed(check, f"{prefix}.zone_change.zone_id", (mine.get("zone_change") or {}).get("zone_id"),
                  [(s.get("zone_change") or {}).get("zone_id") for s in theirs])
     check_agreed(check, f"{prefix}.zone_change_reply", mine.get("zone_change_reply"),
@@ -520,7 +601,7 @@ def player_spawn_id(zone: list[dict], nm) -> int | None:
     return own.pop() if len(own) == 1 else None
 
 
-def client_facts(rows: list[dict], names: dict[str, str]) -> dict:
+def client_facts(rows: list[dict], names: dict[str, str], roster: dict) -> dict:
     """One client's zone session in a two-client run: its own spawn ID, every spawn it was sent, its target
     (by the name the server spawned it under) and native's health reply, and the server types per stream."""
     nm = lambda r: names.get(r["opcode"], r["opcode"])
@@ -531,7 +612,8 @@ def client_facts(rows: list[dict], names: dict[str, str]) -> dict:
                             for s in ("login", "world", "zone")},
            "zone_sessions": len({r["client"] for r in zone})}
     out["player"] = player_spawn_id(zone, nm)
-    spawns = spawn_names(zone, nm)
+    first_players = first_player_ids(zone_sessions(rows, ("zone",)), nm)
+    spawns, out["entry_spawns"] = session_spawns(zone, nm, roster, "zone", first_players.get("zone"))
     out["spawns"] = {str(k): v for k, v in sorted(spawns.items())}
     out.update(target_facts(zone, nm, spawns))
     return out
@@ -549,11 +631,11 @@ def target_facts(zone: list[dict], nm, spawns: dict[int, str]) -> dict:
     return {"target": spawns.get(entity, f"entity {entity}") if target else None, "target_answered": answered}
 
 
-def two_facts(transcript: Path, names: dict[str, str], characters: list[str]) -> dict:
+def two_facts(transcript: Path, names: dict[str, str], characters: list[str], roster: dict) -> dict:
     """Both clients' facts, and whether each was sent the other's spawn under the ID the other's own
     OP_ClientUpdates carry (so the spawn is the live client, not a stale one)."""
     rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
-    clients = {c: client_facts(rs, names) for c, rs in split(rows, names, characters).items()}
+    clients = {c: client_facts(rs, names, roster) for c, rs in split(rows, names, characters).items()}
     mark_peer_visibility(clients, characters)
     return {"characters": list(characters), "clients": clients}
 
@@ -581,6 +663,7 @@ def compare_two(run: dict, references: list[dict]) -> list[dict]:
             if value != expected:
                 out.append({"check": f"{c}.{name}", "run": value, "native": expected})
 
+        spawn_checks(mine, theirs, check)
         check("zone_sessions", mine["zone_sessions"], 1)
         check("peer_seen", mine["peer_seen"], True)
         for key in ("target", "target_answered"):
@@ -598,7 +681,7 @@ def compare_two(run: dict, references: list[dict]) -> list[dict]:
     return out
 
 
-def two_zoning_facts(transcript: Path, names: dict[str, str], characters: list[str], fight_cap: float) -> dict:
+def two_zoning_facts(transcript: Path, names: dict[str, str], characters: list[str], fight_cap: float, roster: dict) -> dict:
     """Read both clients' zone paths, Qeynos2 spawn IDs and camped routines."""
     rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
     nm = lambda r: names.get(r["opcode"], r["opcode"])
@@ -606,18 +689,20 @@ def two_zoning_facts(transcript: Path, names: dict[str, str], characters: list[s
     for character, own_rows in split(rows, names, characters).items():
         app = [r for r in own_rows if r.get("layer") == "app"]
         sessions = zone_sessions(own_rows, ZONE_STREAMS)
+        first_players = first_player_ids(sessions, nm)
         mine = stream_facts(own_rows, app, nm, ZONING_STREAMS)
-        mine["sessions"] = [zoning_session(zone, stream, port, nm) for (stream, port), zone in sessions]
-        mine["path"] = [session["stream"] for session in mine["sessions"]]
-        qeynos2 = next((zone for (stream, _), zone in sessions if stream == "zone"), [])
-        mine["player"] = player_spawn_id(qeynos2, nm)
-        mine["spawns"] = {str(k): v for k, v in sorted(spawn_names(qeynos2, nm).items())}
-        mine["round"] = None
-        for ((stream, port), zone), session in zip(reversed(sessions), reversed(mine["sessions"])):
+        mine.update(sessions=[], spawns={}, player=None, round=None)
+        world = [r for r in app if r["stream"] == "world"]
+        for (stream, port), zone in sessions:
+            labels, initial = session_spawns(zone, nm, roster, stream, first_players.get(stream))
+            session = zoning_session(zone, stream, port, nm, labels, initial)
+            if stream == "zone" and not mine["sessions"]:
+                mine["player"] = player_spawn_id(zone, nm)
+                mine["spawns"] = {str(k): v for k, v in sorted(labels.items())}
             if session["camped"]:
-                world = [r for r in app if r["stream"] == "world"]
-                mine["round"] = round_facts(zone + world, port, nm, fight_cap, stream=stream)
-                break
+                mine["round"] = round_facts(zone, world, port, nm, fight_cap, labels)
+            mine["sessions"].append(session)
+        mine["path"] = [session["stream"] for session in mine["sessions"]]
         clients[character] = mine
         rows_by_character[character] = sessions
     mark_peer_visibility(clients, characters)
