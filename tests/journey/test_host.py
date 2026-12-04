@@ -168,6 +168,7 @@ class FakeContainer:
         self.created = True
         type(self).last_network = network
         type(self).saw_hold_file = (mounts[1][0] / "hold.json").is_file()
+        type(self).saw_second_hold_file = (mounts[1][0] / "hold2.json").is_file()
         type(self).last_argv = argv
         self.out = mounts[2][0]
 
@@ -243,16 +244,16 @@ class RunVerdict(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(quiet(host.main, self.argv + ["--sealed"]), host.EXIT_USAGE)
 
-    def test_zoning_needs_a_sealed_single_account_hold(self):
+    def test_zoning_needs_a_sealed_hold(self):
         hold = ["--variant", "hold", "--stock-client", str(self.root / "stock")]
-        for extra in ([], hold, hold + ["--sealed", "--second-account"]):
+        for extra in ([], hold):
             with self.subTest(extra=extra):
                 with contextlib.redirect_stdout(io.StringIO()) as stdout:
                     code = host.main(self.argv + extra + ["--zoning"])
                 self.assertEqual(code, host.EXIT_USAGE)
                 self.assertIn("--zoning", json.loads(stdout.getvalue())["message"])
 
-    def test_a_zoning_hold_stages_the_hills_maps_and_records_the_fixture(self):
+    def test_a_two_account_zoning_hold_stages_the_hills_maps_and_records_the_fixture(self):
         stock = self.root / "stock"
         stock.mkdir()
         for name in host.STOCK_CLIENT_FILES:
@@ -260,10 +261,12 @@ class RunVerdict(unittest.TestCase):
         for name in F.ZONING_MAPS:
             (self.root / "maps" / name).write_bytes(b"hills")
         self.argv += ["--variant", "hold", "--sealed", "--stock-client", str(stock), "--server-revision", "a" * 40,
-                      "--zoning"]
+                      "--second-account", "--zoning"]
         code, result = self.run_with(guest=guest_result(names=F.VARIANTS["hold"]["milestones"]))
         self.assertEqual((code, result["status"], result["zoning"]), (0, "PASS", True))
         self.assertEqual(FakeContainer.last_argv[-3:], ["--hold-address", "127.0.0.1", "--zoning"])
+        self.assertTrue(FakeContainer.saw_second_hold_file)
+        self.assertEqual((FakeContainer.last_network, FakeDaemon.last.memory_max), ("none", "6G"))
         run_dir = next((self.root / "runs").glob("*"))
         for name in F.ZONING_MAPS:
             self.assertEqual((run_dir / "inputs/maps" / name).read_bytes(), b"hills")
@@ -472,6 +475,14 @@ class NativeVariants(unittest.TestCase):
         "'21,1', CONCAT(special_abilities, '^21,1')) WHERE id=2011;\n"
         "UPDATE spawn2 SET respawntime=10, variance=0 WHERE id IN (10863,10865);\n"
     )
+    HILLS_CONTENT_SQL = (
+        "DELETE FROM spawn2 WHERE zone='qeytoqrg' AND id NOT IN (4451);\n"
+        "UPDATE spawn2 SET pathgrid=0 WHERE id=4451;\n"
+        "UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
+        "'21,1', CONCAT(special_abilities, '^21,1')) WHERE id=4024;\n"
+        "UPDATE npc_types SET mindmg=1, maxdmg=1, hp=11 WHERE id=4024;\n"
+        "UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber=4 AND version=0;\n"
+    )
 
     def test_existing_content_sql_is_unchanged(self):
         import native
@@ -480,14 +491,49 @@ class NativeVariants(unittest.TestCase):
 
     def test_zoning_content_sql_moves_the_start_and_sets_up_the_hills_rat(self):
         import native
-        expected = self.HOLD_CONTENT_SQL.replace("-925.0,1194.0,3.125", "-625.0,1300.0,3.125") + (
-            "DELETE FROM spawn2 WHERE zone='qeytoqrg' AND id NOT IN (4451);\n"
-            "UPDATE spawn2 SET pathgrid=0 WHERE id=4451;\n"
-            "UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
-            "'21,1', CONCAT(special_abilities, '^21,1')) WHERE id=4024;\n"
-            "UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber=4 AND version=0;\n"
-        )
-        self.assertEqual(native.content_sql("hold", zoning=True), expected)
+        zoning_seed = self.HOLD_CONTENT_SQL.replace("-925.0,1194.0,3.125", "-625.0,1300.0,3.125")
+        self.assertEqual(native.content_sql("hold", zoning=True), zoning_seed + self.HILLS_CONTENT_SQL)
+        self.assertEqual(F.ZONING_FIXTURE["hills"]["rat"]["damage"], [1, 1])
+
+    def test_two_account_zoning_content_sql_seeds_both_monks_at_the_normal_start(self):
+        import native
+        self.assertEqual(native.content_sql("hold", zoning=True, second_account=True),
+                         self.HOLD_CONTENT_SQL + self.HILLS_CONTENT_SQL)
+
+    def test_two_account_zoning_moves_only_clientab_after_both_seeds_and_verifies_the_row(self):
+        import guest
+        import native
+        args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m", variant="hold",
+                                  launcher_contract="auto", server=None, zoning=True)
+        expected = "2\t-625\t1300\t3.125\t0"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(guest, "HOLD_FILE_2", Path(tmp) / "hold2.json"):
+            guest.HOLD_FILE_2.write_text(json.dumps({"account": "stockcap2", "password": "p2", "character": "Clientcd"}))
+            for row in (expected, "", expected + "\n" + expected):
+                with self.subTest(row=row):
+                    journey = native.NativeJourney(args)
+                    journey.profile = {"login": {"character_name": "Clientab", "character_create": native.CREATE}}
+                    journey.zone, journey.endpoints = None, native.ENDPOINTS
+                    calls = mock.Mock()
+                    for seed in (calls.first, calls.second):
+                        seed.stop.return_value = {"group_absent": True}
+                    journey.start_client = mock.Mock(side_effect=[calls.first, calls.second])
+                    journey.await_ready = mock.Mock(return_value={"self": {"server_position": list(F.SEED_XYZ)}})
+                    journey.sql = calls.sql
+                    calls.sql.side_effect = ["", row]
+                    evidence = {}
+                    if row == expected:
+                        journey.seed_character(evidence)
+                    else:
+                        with self.assertRaisesRegex(guest.CheckFailed, "zoning start"):
+                            journey.seed_character(evidence)
+                    self.assertEqual(evidence["zoning_start"], row)
+                    self.assertEqual(calls.mock_calls, [
+                        mock.call.first.stop(F.CHILD_STOP_TIMEOUT), mock.call.second.stop(F.CHILD_STOP_TIMEOUT),
+                        mock.call.sql("UPDATE character_data SET x=-625.0, y=1300.0, z=3.125, heading=0 "
+                                      "WHERE name='Clientab';"),
+                        mock.call.sql("SELECT zone_id,x,y,z,heading FROM character_data WHERE name='Clientab';",
+                                      capture=True),
+                    ])
 
     def test_every_native_variant_builds_its_journey(self):
         import native  # noqa: E402 (tools/qeynos2-journey is on sys.path)

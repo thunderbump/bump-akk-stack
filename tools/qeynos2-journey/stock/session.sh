@@ -12,6 +12,9 @@
 # shared. Each client touches /barrier/CHARACTER.zone, .target or .failed; AFTER_PEER=1 (the second client) waits
 # for the peer's .zone before it launches. Both clients then wait for each other in the zone, target the nearest
 # NPC with F8, wait for each other's target, and exit (no fight, no camp).
+# TWO_ZONES=1 (stock-run --clients 2 --zoning) gives ZONING=1 only to Clientab. Clientcd fights in
+# Qeynos2 and touches /barrier/Clientcd.attack after /attack on. Clientab waits for that marker, then
+# crosses into the Hills, targets with F8, fights and camps there.
 # Writes /out/network-before.txt, network-after.txt, timeline.txt, summary.txt (key=value; the last line is
 # result=pass, result=fail step=NAME, or, when eqgame.exe had already exited at the failed step NAME,
 # result=fail step=client_exited exit_status=N at=NAME), screenshots, chatlog.txt, dbg.txt.
@@ -36,7 +39,9 @@ CHAR=$(sed -n 's/.*"character": *"\([^"]*\)".*/\1/p' /hold.json); CHAR=${CHAR:-C
 T(){ echo "$1 $(date -u +%H:%M:%S.%N)" >> $E/timeline.txt; }
 S(){ echo "$1" >> $E/summary.txt; }
 shot(){ xwd -root -silent | convert xwd:- $E/$1.png; }
-click(){ xdotool mousemove $1 $2; sleep 0.25; xdotool mousedown 1; sleep 0.12; xdotool mouseup 1; }
+# Hover and hold for longer than a frame: with two clients on the CPU, character select ran at 5 fps and a 0.12 s
+# press of Quit went unanswered (central-iezo native run 2, 20261203T234626Z).
+click(){ xdotool mousemove $1 $2; sleep 0.4; xdotool mousedown 1; sleep 0.3; xdotool mouseup 1; }
 cmd(){ xdotool key --delay 80 Return; sleep 0.4; xdotool type --delay 60 "$1"; sleep 0.3; xdotool key --delay 80 Return; }
 collect(){ cp $G/Logs/dbg.txt $E/dbg.txt 2>/dev/null; chat > $E/chatlog.txt; netstate > $E/network-after.txt; }
 # fail STEP: a step was not reached. A client that has already exited (a crash: central-igif saw status 139, a
@@ -88,7 +93,7 @@ camp(){
 # leave: Quit at character select returns the client to server select. A client that crashed while loading character
 # select (seen at the second return, central-igif) never answers the click, so require its "Quitting normally".
 leave(){
-  S "hits=$(chat | grep -cE 'You (crush|hit|punch|strike|kick|bash|slash|pierce) a large rat')"
+  S "hits=$(chat | grep -cE 'You (crush|hit|punch|strike|kick|bash|slash|pierce) a large (field )?rat')"
   T server_select; click 132 749
   waitfor dbg "Quitting normally" 1 15 || fail server_select
   sleep 6; wineserver -k
@@ -117,28 +122,35 @@ click 112 147; sleep 1.5
 for try in 1 2 3; do T enter_world_click_$try; click 126 630; waitfor dbg "Zone Connect" 1 15 && break; done
 dbg | grep -q "Zone Connect" || fail enter_world
 waitfor chat "You have entered" 1 150 || fail zonein
+[ "${TWO_ZONES:-0}" = 1 ] && touch /barrier/$CHAR.zone
 T zonein_logged; sleep 10; xdotool mousemove 700 250; shot 05-inzone
 S "hmd_failures=$(dbg | grep -c 'Failed to init HMD')"
 
 if [ "${ZONING:-0}" = 1 ]; then
+  if [ "${TWO_ZONES:-0}" = 1 ]; then
+    T wait_peer_attack
+    peerwait attack 600 && [ ! -e /barrier/$PEER.failed ] || fail peer_attack
+  fi
   T cross_out; cross Up cross_out
   waitfor chat "You have entered" 2 150 || fail zonein_hills
   T zonein_hills_logged; sleep 10; shot 06-hills
 
-  T target_hills; xdotool key --delay 80 F8; sleep 1.5; xdotool mousemove 700 250; sleep 0.3; shot 08-targeted
-  RED=$(convert $E/08-targeted.png -crop 150x4+412+510 -format "%[fx:mean.r-mean.b]" info:)
-  S "target_bar_redness=$RED"
-  [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] || fail target_hills
+  if [ "${TWO_ZONES:-0}" != 1 ]; then
+    T target_hills; xdotool key --delay 80 F8; sleep 1.5; xdotool mousemove 700 250; sleep 0.3; shot 08-targeted
+    RED=$(convert $E/08-targeted.png -crop 150x4+412+510 -format "%[fx:mean.r-mean.b]" info:)
+    S "target_bar_redness=$RED"
+    [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] || fail target_hills
 
-  T cross_back; cross Down cross_back
-  waitfor chat "You have entered" 3 150 || fail zonein_back
-  T zonein_back_logged; sleep 10; shot 09-back
-  camp 1
-  leave
+    T cross_back; cross Down cross_back
+    waitfor chat "You have entered" 3 150 || fail zonein_back
+    T zonein_back_logged; sleep 10; shot 09-back
+    camp 1
+    leave
+  fi
 fi
 
 # Two clients: both in the zone at once, each targets the nearest NPC, then both exit.
-if [ -n "$PEER" ]; then
+if [ -n "$PEER" ] && [ "${TWO_ZONES:-0}" != 1 ]; then
   touch /barrier/$CHAR.zone
   peerwait zone 600 || fail peer_zone
   T both_in_zone
@@ -160,23 +172,36 @@ T walk_down; xdotool keydown Up; sleep $WALK_S; xdotool keyup Up; T walk_up; sle
 T run_toggle; xdotool key --delay 80 ctrl+r; sleep 1.5
 xdotool mousemove 700 250; sleep 0.3; shot 07-before-click
 
-T click_rat; click $RAT_X $RAT_Y; sleep 1.5; xdotool mousemove 700 250; sleep 0.3; shot 08-targeted
-# The target window draws a red health bar here when something is targeted.
-RED=$(convert $E/08-targeted.png -crop 150x4+412+510 -format "%[fx:mean.r-mean.b]" info:)
-S "target_bar_redness=$RED"
+# The target window draws a red health bar here when something is targeted. A click can go unregistered when two
+# clients share the CPU (central-iezo: Clientcd at 10-12 fps missed its only click), so it is tried up to 3 times.
+for try in 1 2 3; do
+  if [ "${ZONING:-0}" = 1 ]; then
+    T target_hills_$try; xdotool key --delay 80 F8
+  else
+    T click_rat_$try; click $RAT_X $RAT_Y
+  fi
+  sleep 1.5; xdotool mousemove 700 250; sleep 0.3; shot 08-targeted
+  RED=$(convert $E/08-targeted.png -crop 150x4+412+510 -format "%[fx:mean.r-mean.b]" info:)
+  [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] && break
+done
+S "target_bar_redness=$RED target_tries=$try"
 [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] || fail target
 
 # fight ROUND: /attack on, then approach while the client says the target is too far (capped), until the kill.
 fight(){
   r=$1; slain_before=$(chat | grep -c "You have slain")
   T attack_on_$r; cmd "/attack on"
-  taps=0; seen=$(chat | grep -c "too far away"); start=$(date +%s); kill=missing
+  if [ "${TWO_ZONES:-0}" = 1 ] && [ "${ZONING:-0}" != 1 ]; then touch /barrier/$CHAR.attack; fi
+  taps=0; seen=$(chat | grep -c "too far away"); behind=$(chat | grep -c "cannot see your target")
+  start=$(date +%s); kill=missing
   while [ $(( $(date +%s) - start )) -lt $CAP ]; do
     [ "$(chat | grep -c "You have slain")" -gt $slain_before ] && { kill=seen; break; }
     # A server that sends no death message: the rat just leaves the target window. Give the message 2 s, then move on.
     if [ $(( $(date +%s) - start )) -gt 4 ]; then
       xwd -root -silent | convert xwd:- /tmp/t.png
-      gone=$(convert /tmp/t.png -crop 150x4+412+510 -format "%[fx:(mean.r-mean.b)<0.05?1:0]" info:)
+      # The bar's first 6 pixels: they stay red down to the last hit point (an 11 HP rat at 1 HP is 9%), while the
+      # whole bar's mean read a 1 HP rat as gone (central-iezo native run 5, 20261204T000743Z).
+      gone=$(convert /tmp/t.png -crop 6x4+412+510 -format "%[fx:(mean.r-mean.b)<0.05?1:0]" info:)
       if [ "$gone" = 1 ]; then
         sleep 2; [ "$(chat | grep -c "You have slain")" -gt $slain_before ] && kill=seen || kill=target_gone_no_slain_message
         break
@@ -185,7 +210,13 @@ fight(){
     far=$(chat | grep -c "too far away")
     if [ $far -gt $seen ] && [ $taps -lt 12 ]; then
       seen=$far; taps=$((taps+1)); T tap${r}_${taps}_down; xdotool keydown Up; sleep 0.3; xdotool keyup Up; T tap${r}_${taps}_up
-      sleep 3.5; seen=$(chat | grep -c "too far away")
+      behind=$(chat | grep -c "cannot see your target"); sleep 3.5; seen=$(chat | grep -c "too far away")
+    # A tap that carried the client past the rat leaves it behind ("You cannot see your target"): two clients on the
+    # CPU render at 5-12 fps, so a 0.3 s press moves at least a 200 ms frame (central-iezo final runs 1 and 2). Back
+    # up past it, so it is in front again; the same cap of 12 taps. Lines logged while it waits after a tap count.
+    elif [ "$(chat | grep -c "cannot see your target")" -gt $behind ] && [ $taps -lt 12 ]; then
+      taps=$((taps+1)); T back${r}_${taps}_down; xdotool keydown Down; sleep 0.3; xdotool keyup Down; T back${r}_${taps}_up
+      behind=$(chat | grep -c "cannot see your target"); sleep 3.5; seen=$(chat | grep -c "too far away")
     else sleep 1; fi
   done
   T fight_end_${r}_kill_$kill; shot fight-end-$r

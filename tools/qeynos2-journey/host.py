@@ -599,8 +599,8 @@ def command_run(args) -> int:
                 raise UsageError("--sealed is a hold option: it needs --variant hold")
             if args.second_account and not args.sealed:
                 raise UsageError("--second-account is a sealed hold option: it needs --variant hold --sealed")
-            if args.zoning and (not hold or not args.sealed or args.second_account):
-                raise UsageError("--zoning needs --variant hold --sealed with a single account")
+            if args.zoning and (not hold or not args.sealed):
+                raise UsageError("--zoning needs --variant hold --sealed")
             if hold and args.server and not re.fullmatch(r"[0-9a-f]{40}", args.server_revision or ""):
                 raise UsageError("a Rust hold needs --server-revision FULL_40_CHARACTER_SHA: the manifest names the "
                                  "Rust commit")
@@ -1066,7 +1066,7 @@ def parser() -> argparse.ArgumentParser:
                           f"{HOLD_CHARACTER_2}, in the ready line's hold2), which native seeds; the unit's memory "
                           f"cap is {HOLD_MEMORY_MAX[True]}")
     run.add_argument("--zoning", action="store_true",
-                     help="sealed single-account hold only: start near the Qeynos Hills zone line")
+                     help="sealed hold only: start Clientab near the Qeynos Hills zone line")
     run.add_argument("--native-rule", action="append", default=[], metavar="CATEGORY:NAME=VALUE",
                      help="native only, test use: override one rule_values row (diagnostics such as "
                           "Network:CompressZoneStream=false); recorded in result.json and the manifest")
@@ -1092,15 +1092,17 @@ def parser() -> argparse.ArgumentParser:
                       "(plus qeytoqrg.map and qeytoqrg.wtr with --zoning; default: %(default)s)")
     srun.add_argument("--image", default=stock.DEFAULT_IMAGE, help="the stock-client image")
     srun.add_argument("--clients", type=int, choices=(1, 2), default=1,
-                      help="2: a second stock client on a second account in the same hold (central-enys); both enter "
-                           "the zone, target an NPC and see each other, compared with references-two/")
+                      help="2: a second stock client in the same hold. Both meet in Qeynos2 and target an NPC, "
+                           "or fight and camp in separate zones with --zoning. Incompatible with --relog.")
     srun.add_argument("--cpus", type=int, default=16, help="CPU quota for each client's software rendering")
     srun.add_argument("--fight-cap", type=int, default=90, help="seconds from attack on before the script moves on")
     srun.add_argument("--relog", action="store_true", help="also play the log-back-in round (central-expg): Enter "
                       "World again, kill the respawned rat, camp again; the client can crash at its third character select "
                       "under Wine/DXVK (central-igif)")
     srun.add_argument("--zoning", action="store_true",
-                      help="cross into Qeynos Hills, target the fixture mob and cross back to camp")
+                      help="cross into Qeynos Hills, target the fixture mob and cross back to camp. With --clients 2, "
+                           "Clientab fights and camps in the Hills while Clientcd does so in Qeynos2. "
+                           "Incompatible with --relog.")
     srun.set_defaults(func=stock.command_stock_run)
     prep = sub.add_parser("prepare-image", help="load the runtime image into the harness data root")
     prep.add_argument("--archive", required=True)

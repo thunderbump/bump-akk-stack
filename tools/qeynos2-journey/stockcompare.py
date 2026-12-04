@@ -13,7 +13,10 @@ more native reference runs under the rules agreed on 2026-12-02 (native runs 1-3
   timing, and an empty corpse decays after 1 s while one with loot stays (zone/corpse.cpp:172-173).
 
 It also lists the server packet types every reference sent and the run did not, and the reverse, per stream,
-except timer-driven types (``TIMER_TYPES``).
+except timer-driven types (``TIMER_TYPES``). ``zoning_facts``/``compare_zoning`` do the same for the zoning run
+(central-5xob), ``two_facts``/``compare_two`` for two clients (central-enys), and ``two_zoning_facts``/
+``compare_two_zoning`` for two clients in two zones (central-iezo): each client's rows split out (``split``), its
+path and zone transfers, and the routine on the session it camped from.
 """
 import json
 import math
@@ -31,6 +34,7 @@ ATTACK_OFF_S = 1.0  # native 47-191 ms after OP_Death
 RETURN_S = 2.0  # OP_WorldClientReady after OP_Logout: native 0.69-0.81 s
 LOGOUT_SET_S = 0.1  # native's set followed OP_Logout within 37 ms
 DISCONNECT_REPLY_S = 0.1  # native answers a client's session_disconnect within 15 ms
+LOGIN_WORLD_GAP_S = 2.0  # native switches between login and world in about 0.2-0.7 s
 # Server packets sent on a timer, whose presence depends on how long the session lasted (native's stamina tick
 # appeared in one of the handed-off native runs and none of the 2026-12-02 references): reported, not checked.
 TIMER_TYPES = {"OP_Stamina"}
@@ -38,8 +42,12 @@ DEATH_SET_S = 0.1  # the death set's closing OP_DeleteSpawn (id 0) may follow OP
 RELOG_XY = 1.0  # the log-back-in round starts within a unit of where the camp left the client
 ZONE_CHANGE_REPLY_S = 1.0  # native answered OP_ZoneChange in 7-33 ms (central-5xob native runs 1-3)
 ZONE_X_KEPT = 1.0  # a zone point that keeps x: native's arrival x is the crossing x on the 1/8 grid
+# The client's first OP_ClientUpdate at its start pose: native z 3.125 at the seed in 58 sessions and one 1/8 step
+# lower (3.0) in 5, Clientcd's in central-iezo acceptance run 3 among them. The client's own sample, not the server's.
+FIRST_Z_STEP = 0.125
 STOCK_STREAMS = ("login", "world", "zone")
-ZONING_STREAMS = (*STOCK_STREAMS, HILLS_ZONE_NAME)
+ZONE_STREAMS = ("zone", HILLS_ZONE_NAME)
+ZONING_STREAMS = ("login", "world", *ZONE_STREAMS)
 ZONING_PATH = ["zone", HILLS_ZONE_NAME, "zone"]
 
 
@@ -85,10 +93,10 @@ def stream_facts(rows: list[dict], app: list[dict], nm, streams: tuple[str, ...]
     return out
 
 
-def round_facts(app: list[dict], port: int, nm, fight_cap: float) -> dict:
+def round_facts(app: list[dict], port: int, nm, fight_cap: float, stream: str = "zone") -> dict:
     """One zone session that camped: its target, attack, kill, attack off, camp and logout, and the return."""
     out = {"zone_session": port}
-    zone = [r for r in app if r["stream"] == "zone" and r["client"] == port]
+    zone = [r for r in app if r["stream"] == stream and r["client"] == port]
     c2s = lambda n: [r for r in zone if r["dir"] == "c2s" and nm(r) == n]
     s2c = lambda n: [r for r in zone if r["dir"] == "s2c" and nm(r) == n]
     body = lambda r: bytes.fromhex(r.get("body") or "")
@@ -257,6 +265,27 @@ def server_type_differences(run: dict, references: list[dict], streams: tuple[st
     return out
 
 
+def check_agreed(check, name: str, value, native_values: list) -> None:
+    """Check a value when every native reference agrees."""
+    ok, expected = agreed(native_values)
+    if ok:
+        check(name, value, expected)
+
+
+def round_checks(mine: dict, theirs: list[dict], check, prefix: str = "") -> None:
+    """Check a routine's exact events and timing bounds."""
+    for key in ("sequence", "target_answered", "attack_on", "death", "death_set", "exp_update", "logout_set"):
+        check_agreed(check, prefix + key, mine.get(key), [t.get(key) for t in theirs])
+    check(prefix + "kill_within_cap", mine.get("kill_within_cap"), True)
+    off = mine.get("attack_off_s")
+    check(prefix + "attack_off_within_1s", off is not None and off <= ATTACK_OFF_S, True)
+    camp = mine.get("camp_to_logout_s")
+    check(prefix + "camp_to_logout_29.5_30.5s", camp is not None and CAMP_TO_LOGOUT[0] <= camp <= CAMP_TO_LOGOUT[1],
+          True)
+    back = mine.get("return_s")
+    check(prefix + "character_select_within_2s", back is not None and back <= RETURN_S, True)
+
+
 def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
     """Differences between a run's facts and every reference's first ``rounds`` rounds (1, or 2 with stock-run
     --relog), as {check, run, native} rows. Round 2's checks are named ``round2.<check>``. References may play more
@@ -274,26 +303,11 @@ def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
     if not run.get("rounds"):
         return out + [{"check": "zone_session_with_camp", "run": None, "native": "present"}]
     for key in ("login_disconnects_answered", "world_disconnects_answered"):
-        ok, value = agreed([r.get(key) for r in references])
-        if ok:
-            check(key, run.get(key), value)
+        check_agreed(check, key, run.get(key), [r.get(key) for r in references])
     for i, mine in enumerate(run["rounds"]):
         theirs = [r["rounds"][i] for r in references if len(r.get("rounds", [])) > i]
-        if not theirs:
-            continue
-        name = (lambda c: c) if i == 0 else (lambda c, n=i + 1: f"round{n}.{c}")
-        for key in ("sequence", "target_answered", "attack_on", "death", "death_set", "exp_update", "logout_set"):
-            ok, value = agreed([t.get(key) for t in theirs])
-            if ok:  # only what every reference agrees on is checked exactly
-                check(name(key), mine.get(key), value)
-        check(name("kill_within_cap"), mine.get("kill_within_cap"), True)
-        off = mine.get("attack_off_s")
-        check(name("attack_off_within_1s"), off is not None and off <= ATTACK_OFF_S, True)
-        camp = mine.get("camp_to_logout_s")
-        check(name("camp_to_logout_29.5_30.5s"), camp is not None and CAMP_TO_LOGOUT[0] <= camp <= CAMP_TO_LOGOUT[1],
-              True)
-        back = mine.get("return_s")
-        check(name("character_select_within_2s"), back is not None and back <= RETURN_S, True)
+        if theirs:
+            round_checks(mine, theirs, check, f"round{i + 1}." if i else "")
     if rounds > 1:
         check("relog_at_camp_position", relog_ok(run, rounds), True)
     return out + server_type_differences(run, references, STOCK_STREAMS)
@@ -329,17 +343,13 @@ def zoning_session(zone: list[dict], stream: str, port: int, nm) -> dict:
     }
 
 
-def zoning_facts(transcript: Path, names: dict[str, str]) -> dict:
-    """Trace the zone sessions and transfers, then the camp on the final session."""
-    rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
-    nm = lambda r: names.get(r["opcode"], r["opcode"])
-    app = [r for r in rows if r.get("layer") == "app"]
-    out = stream_facts(rows, app, nm, ZONING_STREAMS)
+def zone_sessions(rows: list[dict], streams: tuple[str, ...]) -> list[tuple[tuple[str, int], list[dict]]]:
+    """Trace CRC-bearing zone sessions in order, keeping the app rows for each."""
     sessions = []
     active = {}
     for row in rows:
         stream = row.get("stream")
-        if stream not in ("zone", HILLS_ZONE_NAME):
+        if stream not in streams:
             continue
         key = (stream, row["client"])
         if row.get("kind") == "session_request":
@@ -351,11 +361,45 @@ def zoning_facts(transcript: Path, names: dict[str, str]) -> dict:
             sessions.append((key, active[key]))
         if row.get("layer") == "app":
             active[key].append(row)
+    return sessions
+
+
+def zoning_facts(transcript: Path, names: dict[str, str]) -> dict:
+    """Trace the zone sessions and transfers, then the camp on the final session."""
+    rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
+    nm = lambda r: names.get(r["opcode"], r["opcode"])
+    app = [r for r in rows if r.get("layer") == "app"]
+    out = stream_facts(rows, app, nm, ZONING_STREAMS)
+    sessions = zone_sessions(rows, ZONE_STREAMS)
     out["sessions"] = [zoning_session(zone, stream, port, nm) for (stream, port), zone in sessions]
     out["path"] = [s["stream"] for s in out["sessions"]]
     if sessions:
         out["sessions"][-1].update(camp_facts(app, sessions[-1][1], nm))
     return out
+
+
+def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None, check, prefix: str) -> None:
+    """Check a zone transfer and the position where the session started."""
+    check_agreed(check, f"{prefix}.zone_change.zone_id", (mine.get("zone_change") or {}).get("zone_id"),
+                 [(s.get("zone_change") or {}).get("zone_id") for s in theirs])
+    check_agreed(check, f"{prefix}.zone_change_reply", mine.get("zone_change_reply"),
+                 [s.get("zone_change_reply") for s in theirs])
+    if mine.get("zone_change"):
+        reply = mine.get("zone_change_reply_s")
+        check(f"{prefix}.zone_change_reply_within_1s", reply is not None and reply <= ZONE_CHANGE_REPLY_S, True)
+    first = mine.get("first_position") or []
+    # y and z exactly where every reference agrees, except a start pose's z, which may be one 1/8 step lower
+    # (FIRST_Z_STEP). Arrivals stay exact: native's were all z 4.0.
+    ok, expected = agreed([(s.get("first_position") or [])[1:] for s in theirs])
+    step = FIRST_Z_STEP if previous is None else 0.0
+    if ok and not (len(first) == 3 and len(expected) == 2 and first[1] == expected[0]
+                   and expected[1] - step <= first[2] <= expected[1]):
+        check(f"{prefix}.first_position_yz", first[1:], expected)
+    if previous is None:
+        check_agreed(check, f"{prefix}.first_position_x", first[:1], [(s.get("first_position") or [])[:1] for s in theirs])
+    else:
+        last = previous.get("last_position") or []
+        check(f"{prefix}.x_kept_within_1", bool(first and last) and abs(first[0] - last[0]) <= ZONE_X_KEPT, True)
 
 
 def compare_zoning(run: dict, references: list[dict]) -> list[dict]:
@@ -368,37 +412,20 @@ def compare_zoning(run: dict, references: list[dict]) -> list[dict]:
         if value != expected:
             out.append({"check": name, "run": value, "native": expected})
 
-    def exact(name, value, values):
-        ok, expected = agreed(values)
-        if ok:
-            check(name, value, expected)
-
     for key in ("path", "login_disconnects_answered", "world_disconnects_answered"):
-        exact(key, run.get(key), [r.get(key) for r in references])
+        check_agreed(check, key, run.get(key), [r.get(key) for r in references])
     for i, mine in enumerate(run["sessions"], 1):
         if any(len(r["sessions"]) < i for r in references):
             break
         theirs = [r["sessions"][i - 1] for r in references]
         prefix = f"session{i}"
         for key in ("target", "target_answered", "camped"):
-            exact(f"{prefix}.{key}", mine.get(key), [s.get(key) for s in theirs])
-        exact(f"{prefix}.zone_change.zone_id", (mine.get("zone_change") or {}).get("zone_id"),
-              [(s.get("zone_change") or {}).get("zone_id") for s in theirs])
-        # The server's reply in full (native: the destination zone, success 1, no position).
-        exact(f"{prefix}.zone_change_reply", mine.get("zone_change_reply"), [s.get("zone_change_reply") for s in theirs])
-        if mine.get("zone_change"):
-            reply = mine.get("zone_change_reply_s")
-            check(f"{prefix}.zone_change_reply_within_1s", reply is not None and reply <= ZONE_CHANGE_REPLY_S, True)
-        # Where the session starts: the start pose, then each zone point's y and z exactly where native agrees.
-        first = mine.get("first_position") or []
-        exact(f"{prefix}.first_position_yz", first[1:], [(s.get("first_position") or [])[1:] for s in theirs])
-        if i == 1:
-            exact(f"{prefix}.first_position_x", first[:1], [(s.get("first_position") or [])[:1] for s in theirs])
-        else:  # the zone points keep x: the session starts where the client crossed the line before it
-            last = run["sessions"][i - 2].get("last_position") or []
-            check(f"{prefix}.x_kept_within_1", bool(first and last) and abs(first[0] - last[0]) <= ZONE_X_KEPT, True)
+            check_agreed(check, f"{prefix}.{key}", mine.get(key), [s.get(key) for s in theirs])
+        previous = run["sessions"][i - 2] if i > 1 else None
+        zoning_session_checks(mine, theirs, previous, check, prefix)
     last = (run["sessions"] or [{}])[-1]
-    exact("logout_set", last.get("logout_set"), [(r["sessions"] or [{}])[-1].get("logout_set") for r in references])
+    check_agreed(check, "logout_set", last.get("logout_set"),
+                 [(r["sessions"] or [{}])[-1].get("logout_set") for r in references])
     camp = last.get("camp_to_logout_s")
     check("camp_to_logout_29.5_30.5s", camp is not None and CAMP_TO_LOGOUT[0] <= camp <= CAMP_TO_LOGOUT[1], True)
     back = last.get("return_s")
@@ -406,43 +433,91 @@ def compare_zoning(run: dict, references: list[dict]) -> list[dict]:
     return out + server_type_differences(run, references, ZONING_STREAMS)
 
 
-# ---- two clients (central-enys) ------------------------------------------------------------------------------------
-# A two-client stock-run: the first client enters the zone, then the second logs in (session.sh waits for the first's
-# zone entry before it launches); both target an NPC with F8 while both are in the zone, then both exit. Each client's
-# rows are split out of the one hold transcript (``split``) and compared with the same client's rows in two-client
-# native references (``compare_two``).
+# ---- two clients (central-enys), and in two zones (central-iezo) ------------------------------------------------
+
+def adjacent_world_owner(login: list[dict], worlds: list[tuple[float, float, str]]) -> str | None:
+    """Find the closest named world session just before or after a login session, by the client's own packets: the
+    server keeps a session alive with keepalives after its client has moved on (central-iezo reference 3c2ccc)."""
+    sent = [r["t"] for r in login if r["dir"] == "c2s"] or [login[0]["t"]]
+    first, last = sent[0], sent[-1]
+    gaps = []
+    for start, end, name in worlds:
+        gap = max(start - last, first - end)
+        if 0 <= gap <= LOGIN_WORLD_GAP_S:
+            gaps.append((gap, name))
+    return min(gaps, key=lambda pair: pair[0])[1] if gaps else None
+
 
 def split(rows: list[dict], names: dict[str, str], characters: list[str]) -> dict[str, list[dict]]:
-    """Each client's rows, by session (stream and client port). A zone session belongs to the character its
-    OP_ZoneEntry names. Login and world sessions carry no name in the clear, so they go by time: those that start
-    before the first client's first zone session are its own, the rest the second's (the second launches only after
-    the first is in the zone). Sessions without a checked CRC are the native seed clients' leftovers: in neither.
-    Each session ends at its client's last packet (Brian, 2026-12-03): what the server sends after that went to a
-    client that had exited, such as native's world-shutdown kick (OP_GMKick, OP_SimpleMessage) at the hold's stop."""
-    nm = lambda r: names.get(r.get("opcode"), r.get("opcode"))
-    sessions: dict[tuple, list[dict]] = {}
+    """Each client's rows, by session (stream, client port, restarted by a session request).
+
+    - A zone session (Qeynos2 or the Hills) belongs to the character its OP_ZoneEntry names.
+    - A world session belongs to the one character whose name (NUL-terminated) is in its bodies: native's
+      OP_SendCharInfo, OP_EnterWorld and OP_ZoneChange carry it. Zoning opens a world session per crossing.
+    - A login session belongs to the named world session it hands over to, or that hands over to it (the quit to
+      server select), within LOGIN_WORLD_GAP_S.
+    - Otherwise login and world sessions go by time: those that start before the first client's first zone
+      session are its own, the rest the second's (the second launches only after the first is in the zone).
+    Sessions without a checked CRC are the native seed clients' leftovers: in neither. Each session ends at its
+    client's last packet (Brian, 2026-12-03), plus DISCONNECT_REPLY_S for the server's answer to a final
+    session_disconnect: what the server sends later went to a client that had exited, such as native's
+    world-shutdown kick (OP_GMKick, OP_SimpleMessage) at the hold's stop.
+    """
+    sessions = []
+    active = {}
+    row_sessions = []
     for r in rows:
         if r.get("layer") in ("app", "session") and "stream" in r:
-            sessions.setdefault((r["stream"], r["client"]), []).append(r)
+            key = (r["stream"], r["client"])
+            if key not in active or r.get("kind") == "session_request":
+                active[key] = len(sessions)
+                sessions.append([])
+            session = active[key]
+            sessions[session].append(r)
+            row_sessions.append((r, session))
+    checked = {i: rs for i, rs in enumerate(sessions) if any(r.get("crc") is not None for r in rs)}
     owner = {}
-    for key, rs in sessions.items():
-        if key[0] != "zone" or not any(r.get("crc") is not None for r in rs):
+    for i, rs in checked.items():
+        if rs[0]["stream"] not in ZONE_STREAMS:
             continue
         for r in rs:
-            if r.get("layer") == "app" and r["dir"] == "c2s" and nm(r) == "OP_ZoneEntry":
+            if r["layer"] == "app" and r["dir"] == "c2s" and names.get(r["opcode"], r["opcode"]) == "OP_ZoneEntry":
                 name = bytes.fromhex(r.get("body") or "")[4:].split(b"\0")[0].decode("latin-1")
                 if name in characters:
-                    owner[key] = name
+                    owner[i] = name
                 break
-    first_zone = [rs[0]["t"] for key, rs in sessions.items() if owner.get(key) == characters[0]]
-    t1 = min(first_zone) if first_zone else float("inf")
-    for key, rs in sessions.items():
-        if key[0] != "zone" and any(r.get("crc") is not None for r in rs):
-            owner[key] = characters[0] if rs[0]["t"] < t1 else characters[1]
-    end = {key: max((r["t"] for r in rs if r["dir"] == "c2s"), default=float("-inf")) for key, rs in sessions.items()}
-    return {c: [r for r in rows if r.get("layer") in ("app", "session") and "stream" in r
-                and owner.get((r["stream"], r["client"])) == c and r["t"] <= end[(r["stream"], r["client"])]]
-            for c in characters}
+    first_zone = min((sessions[i][0]["t"] for i, name in owner.items() if name == characters[0]),
+                     default=float("inf"))
+    encoded_names = {name: name.encode("latin-1") + b"\0" for name in characters}
+    named_worlds = []
+    for i, rs in checked.items():
+        if rs[0]["stream"] == "world":
+            bodies = [bytes.fromhex(r.get("body") or "") for r in rs if r["layer"] == "app"]
+            matches = [name for name, encoded in encoded_names.items() if any(encoded in body for body in bodies)]
+            if len(matches) == 1:
+                owner[i] = matches[0]
+                end = max((r["t"] for r in rs if r["dir"] == "c2s"), default=rs[-1]["t"])
+                named_worlds.append((rs[0]["t"], end, matches[0]))
+    for i, rs in checked.items():
+        stream = rs[0]["stream"]
+        if i in owner or stream in ZONE_STREAMS:
+            continue
+        name = adjacent_world_owner(rs, named_worlds) if stream == "login" else None
+        owner[i] = name or (characters[0] if rs[0]["t"] < first_zone else characters[1])
+    ends = {i: max((r["t"] for r in sessions[i] if r["dir"] == "c2s"), default=float("-inf")) + DISCONNECT_REPLY_S
+            for i in owner}
+    clients = {name: [] for name in characters}
+    for r, i in row_sessions:
+        if i in owner and r["t"] <= ends[i]:
+            clients[owner[i]].append(r)
+    return clients
+
+
+def player_spawn_id(zone: list[dict], nm) -> int | None:
+    """Read the player's spawn ID from its own position updates."""
+    own = {O.decode_client_update(bytes.fromhex(r.get("body") or ""))["entity"]
+           for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate"}
+    return own.pop() if len(own) == 1 else None
 
 
 def client_facts(rows: list[dict], names: dict[str, str]) -> dict:
@@ -451,13 +526,11 @@ def client_facts(rows: list[dict], names: dict[str, str]) -> dict:
     nm = lambda r: names.get(r["opcode"], r["opcode"])
     app = [r for r in rows if r.get("layer") == "app"]
     zone = [r for r in app if r["stream"] == "zone"]
-    body = lambda r: bytes.fromhex(r.get("body") or "")
     out = {"server_types": {s: sorted({nm(r) for r in app if r["stream"] == s and r["dir"] == "s2c"
                                     and r.get("crc") is not None})
                             for s in ("login", "world", "zone")},
            "zone_sessions": len({r["client"] for r in zone})}
-    own = {O.decode_client_update(body(r))["entity"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate"}
-    out["player"] = own.pop() if len(own) == 1 else None
+    out["player"] = player_spawn_id(zone, nm)
     spawns = spawn_names(zone, nm)
     out["spawns"] = {str(k): v for k, v in sorted(spawns.items())}
     out.update(target_facts(zone, nm, spawns))
@@ -481,11 +554,16 @@ def two_facts(transcript: Path, names: dict[str, str], characters: list[str]) ->
     OP_ClientUpdates carry (so the spawn is the live client, not a stale one)."""
     rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
     clients = {c: client_facts(rs, names) for c, rs in split(rows, names, characters).items()}
+    mark_peer_visibility(clients, characters)
+    return {"characters": list(characters), "clients": clients}
+
+
+def mark_peer_visibility(clients: dict, characters: list[str]) -> None:
+    """Record each peer's spawn IDs and whether they include its live ID."""
     for me, peer in (characters, characters[::-1]):
         ids = [int(k) for k, v in clients[me]["spawns"].items() if v == peer]
         clients[me]["peer_spawn_ids"] = ids
         clients[me]["peer_seen"] = clients[peer]["player"] is not None and clients[peer]["player"] in ids
-    return {"characters": list(characters), "clients": clients}
 
 
 def compare_two(run: dict, references: list[dict]) -> list[dict]:
@@ -517,4 +595,84 @@ def compare_two(run: dict, references: list[dict]) -> list[dict]:
                 check(f"{stream}_server_types_missing", sorted(every - have), "sent")
             if have - anyone:
                 check(f"{stream}_server_types_extra", sorted(have - anyone), "not sent")
+    return out
+
+
+def two_zoning_facts(transcript: Path, names: dict[str, str], characters: list[str], fight_cap: float) -> dict:
+    """Read both clients' zone paths, Qeynos2 spawn IDs and camped routines."""
+    rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
+    nm = lambda r: names.get(r["opcode"], r["opcode"])
+    clients, rows_by_character = {}, {}
+    for character, own_rows in split(rows, names, characters).items():
+        app = [r for r in own_rows if r.get("layer") == "app"]
+        sessions = zone_sessions(own_rows, ZONE_STREAMS)
+        mine = stream_facts(own_rows, app, nm, ZONING_STREAMS)
+        mine["sessions"] = [zoning_session(zone, stream, port, nm) for (stream, port), zone in sessions]
+        mine["path"] = [session["stream"] for session in mine["sessions"]]
+        qeynos2 = next((zone for (stream, _), zone in sessions if stream == "zone"), [])
+        mine["player"] = player_spawn_id(qeynos2, nm)
+        mine["spawns"] = {str(k): v for k, v in sorted(spawn_names(qeynos2, nm).items())}
+        mine["round"] = None
+        for ((stream, port), zone), session in zip(reversed(sessions), reversed(mine["sessions"])):
+            if session["camped"]:
+                world = [r for r in app if r["stream"] == "world"]
+                mine["round"] = round_facts(zone + world, port, nm, fight_cap, stream=stream)
+                break
+        clients[character] = mine
+        rows_by_character[character] = sessions
+    mark_peer_visibility(clients, characters)
+    return {"characters": list(characters), "clients": clients, "stagger": stagger(rows_by_character, characters, nm)}
+
+
+def stagger(sessions: dict, characters: list[str], nm) -> dict:
+    """When the first client asked to cross (its first OP_ZoneChange) against the second client's fight, from its last
+    OP_AutoAttack on to its target's OP_Death: Brian asked for one client zoning while the other fights."""
+    crosser, fighter = (sessions[c] for c in characters)
+    cross = next((r["t"] for _, zone in crosser[:1] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ZoneChange"),
+                 None)
+    attack, kill = None, None
+    for _, zone in fighter[-1:]:
+        on = [r for r in zone if r["dir"] == "c2s" and nm(r) == "OP_AutoAttack" and r["body"][:2] == "01"]
+        if on:
+            attack = on[-1]["t"]
+            target = [r for r in zone if r["dir"] == "c2s" and nm(r) in ("OP_TargetMouse", "OP_TargetCommand")
+                      and r["t"] <= attack and r_entity(r)]
+            entity = r_entity(target[-1]) if target else None
+            deaths = [r["t"] for r in zone if r["dir"] == "s2c" and nm(r) == "OP_Death" and r["t"] >= attack
+                      and r_entity(r) == entity]
+            kill = deaths[0] if deaths else None
+    during = None not in (cross, attack, kill) and attack <= cross <= kill
+    return {"crossing_t": cross, "peer_attack_on_t": attack, "peer_kill_t": kill, "zoned_during_peer_fight": during}
+
+
+def compare_two_zoning(run: dict, references: list[dict]) -> list[dict]:
+    """Compare each client's path, peer, transfers and routine with native."""
+    if not references:
+        return [{"check": "references", "run": "two clients in two zones", "native": "no reference"}]
+    out = []
+    during = (run.get("stagger") or {}).get("zoned_during_peer_fight")
+    if during is not True:
+        out.append({"check": "stagger.zoned_during_peer_fight", "run": during, "native": True})
+    for character in run["characters"]:
+        mine = run["clients"][character]
+        theirs = [r["clients"][character] for r in references]
+
+        def check(name, value, expected):
+            if value != expected:
+                out.append({"check": f"{character}.{name}", "run": value, "native": expected})
+
+        for key in ("path", "login_disconnects_answered", "world_disconnects_answered"):
+            check_agreed(check, key, mine.get(key), [t.get(key) for t in theirs])
+        check("peer_seen", mine["peer_seen"], True)
+        if mine["round"] is None:
+            check("round", None, "present")
+        else:
+            round_checks(mine["round"], [t["round"] or {} for t in theirs], check)
+        for i, session in enumerate(mine["sessions"]):
+            if any(len(t["sessions"]) <= i for t in theirs):
+                break
+            previous = mine["sessions"][i - 1] if i else None
+            zoning_session_checks(session, [t["sessions"][i] for t in theirs], previous, check, f"session{i + 1}")
+        for diff in server_type_differences(mine, theirs, ZONING_STREAMS):
+            out.append({**diff, "check": f"{character}.{diff['check']}"})
     return out

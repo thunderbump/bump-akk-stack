@@ -440,8 +440,9 @@ home. `prepared.json` records it under `client2`. It is remade on every `stock-p
   logs `Zone Connect`.
 - **Tied to the fixture:** after a 1.2 s run and a 1.5 s walk, the click at (602, 500) lands on a_large_rat001.
   Any change to the seed, the rat or the window needs those numbers measured again from `07-before-click.png`.
-- **The fight**, in each round: after `/attack on`, each "too far away" line triggers a 0.3 s forward tap, at most
-  12. The fight ends on "You have slain", when the rat leaves the target window, or at `--fight-cap` (90 s).
+- **The fight**, in each round: after `/attack on`, each "too far away" line triggers a 0.3 s forward tap, and each
+  new "You cannot see your target" (a tap carried the client past the rat; central-iezo) a 0.3 s back-up tap, at
+  most 12 in all. The fight ends on "You have slain", when the rat leaves the target window, or at `--fight-cap` (90 s).
 - **Round 2 (`--relog`):** the client records `/loc` before the first camp and after logging back in
   (`summary.txt`), as evidence; the gate uses the client's own `OP_ClientUpdate` positions. The rat respawned 10 s
   after the first kill, at its spawn point beside the camp, and F8 targets it.
@@ -521,6 +522,9 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --zoni
 One client, one login, no `--relog`. The hold is `run --variant hold --sealed --zoning`. Native also runs Qeynos
 Hills (`qeytoqrg`, zone 4) as a static zone on UDP 7002, and the transcript records that port as stream `qeytoqrg`.
 `--maps` must hold both zones' `.map` and `.wtr` files (`fixture.PINNED_MAPS`, `fixture.ZONING_MAPS`).
+The Hills files in `~/.local/state/eqemu-rust-journey/maps` were copied by hand from the akk-stack server's maps
+install (`server/maps/base/qeytoqrg.map` and `server/maps/water/qeytoqrg.wtr`, git-ignored; Akkadius/eqemu-maps
+1.0.2).
 
 The flow, read from native's `zone_points`, the pinned maps and their water maps (`.wtr` zone-line regions), not
 guessed:
@@ -546,7 +550,7 @@ Qeynos2's own content filter is unchanged, so the other runs see the same zone.
   - exact, where every reference agrees: the path; per session, the client's `OP_ZoneChange` zone, the server's
     whole reply (destination zone, success 1, no position), the target's name and native's health reply, the camp;
     the start pose (session 1's first position) and each arrival's y and z (-220, 4 in the Hills; 1395, 4 back
-    in Qeynos2); the logout set; the login and world disconnects answered;
+    in Qeynos2); the start's z may be one 1/8 step lower (central-iezo); the logout set; the login and world disconnects answered;
   - bounded: the zone-change reply within 1 s (native 7-33 ms); each arrival's x within 1 unit of the x the client
     crossed at (native: the crossing x on the 1/8 grid, -628.125 after backing up from -628.2); camp to logout
     29.5-30.5 s; character select within 2 s of `OP_Logout`;
@@ -575,12 +579,20 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clie
   shared `barrier/` folder (`CHARACTER.zone`, `.target`, `.failed`); a client that fails touches `.failed`, so the
   other stops waiting.
 - **One transcript per client:** `transcript-Clientab.jsonl` and `transcript-Clientcd.jsonl` beside the report,
-  split from the hold's. A zone session belongs to the character its `OP_ZoneEntry` names. Login and world sessions
-  carry no name in the clear: those that start before the first client's zone session are the first client's, the
-  rest the second's (the second launches only after the first is in the zone). Rows without a checked CRC are the
-  native seeds' leftovers and in neither.
-  Each session ends at its client's last packet (Brian, 2026-12-03): what the server sends after that reached a
-  client that had exited, such as native's world-shutdown kick (`OP_GMKick`, `OP_SimpleMessage`) when the hold
+  split from the hold's (`stockcompare.split`, also used by the two-zone run below):
+  - a zone session (Qeynos2 or the Hills) belongs to the character its `OP_ZoneEntry` names;
+  - a world session belongs to the one character whose name its bodies carry (native's `OP_SendCharInfo`,
+    `OP_EnterWorld`, `OP_ZoneChange`). Zoning opens a world session for each crossing;
+  - a login session belongs to the named world session it hands over to, or that hands over to it when the client
+    quits to server select, within 2 s (native 0.2-0.7 s);
+  - otherwise, as before central-iezo: login and world sessions that start before the first client's zone session
+    are the first client's, the rest the second's (the second launches only after the first is in the zone).
+
+  Rows without a checked CRC are the native seeds' leftovers and in neither. All two-client transcripts recorded
+  before central-iezo (3 native references, 15 runs) split exactly as under the old rule.
+  Each session ends at its client's last packet (Brian, 2026-12-03), plus 0.1 s for native's answer to a final
+  `session_disconnect` (central-iezo's clients quit cleanly): what the server sends after that reached a client that
+  had exited, such as native's world-shutdown kick (`OP_GMKick`, `OP_SimpleMessage`) when the hold
   stops. References and runs are cut the same way.
 - **Status:** `PASS` when both sessions passed, the hold passed and each client was sent the other's spawn under
   the ID the other client's own `OP_ClientUpdate`s carry (`peer_seen`: the live client, not a stale spawn).
@@ -595,6 +607,59 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clie
   server refused it ("username and/or password were not valid"): the second client failed at
   `charselect`, the first at `peer_zone`, and the report listed both clients' peer and target checks and the second
   client's missing login, world and zone packet types.
+
+#### Two clients in two zones (central-iezo)
+
+`stock-run --clients 2 --zoning` plays the routine with the two players in different zones at the same time (Brian,
+2026-12-03: "do what we currently do in the current zone, just with the move to the zone, then proceed from the
+zone-in point"):
+
+```sh
+scripts/qeynos2-journey stock-run --native BUNDLE --clients 2 --zoning
+scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clients 2 --zoning
+```
+
+The hold is `run --variant hold --sealed --second-account --zoning`: both accounts, Qeynos2 and the Hills, a 6 GB unit.
+
+| Decision | Value | Why |
+| --- | --- | --- |
+| Who zones | Clientab crosses to the Hills; Clientcd stays in Qeynos2 at the seed pose. | Clientab already has the zoning start (central-5xob); Clientcd's run is the one-client run unchanged. |
+| Clientab's start | (-625, 1300, 3.125), heading 0. Native: both characters are created at the seed by the shared `start_zones` row; after both seed clients exit, the guest writes Clientab's `character_data` x, y, z and heading and checks them (`seed_character`, `zoning_start` evidence). Rust: the `state/clientab.pose` the zoning hold already writes. | Native's `start_zones` applies per class, race and deity, so it cannot start two identical monks in two places. The one-client `--zoning` hold keeps its `start_zones` row. |
+| Order | Clientab logs in and enters Qeynos2 first; Clientcd launches only then (`AFTER_PEER`), enters, and plays the routine. | Both players are in Qeynos2 together, so each is sent the other's spawn (`peer_seen`). |
+| Stagger | Clientab waits in Qeynos2 for Clientcd's `/attack on` (`barrier/Clientcd.attack`), then crosses (hold Up until the next `Zone Connect -- 0`, as in central-5xob). | Clientab zones while Clientcd fights; Clientab's routine in the Hills then overlaps Clientcd's kill, camp and quit. In native run 3 Clientab crossed 1.6 s after Clientcd's attack and was in the Hills 11 s before Clientcd's kill. |
+| Clientab's routine | From the zone-in point (-625, -220, 4), facing north: sit, stand, run 1.2 s, walk 1.5 s, F8, `/attack on` to the kill, camp, Quit to server select. | The one-client routine from the zone-in point. F8, because the click position is measured only for Qeynos2's rat001; the Hills rat is the zone's only NPC, 91 units ahead. |
+| Clientcd's routine | The one-client routine: sit, stand, run, walk, click a_large_rat001 at (602, 500), fight, camp, Quit. | Same seed, same rat, same layout files. |
+| Hills rat | Spawn 4451 only, path grid cleared, FleeingImmunity (central-5xob), and now damage 1/1 and 11 HP (`ZONING_FIXTURE`), in every zoning hold. The Rust export applies the same (bump-eqemu-rust central-4s69). | The Qeynos2 rat's rules. With the dump's 39 HP, the level 1 monk missed half its swings on the level 3 rat and left it at 3 HP after 65 s (native run 2, `20261203T234626Z`); the near-empty health bar read as a despawn and the client camped mid-fight. |
+| Fight end | The "target gone" check reads the health bar's first 6 pixels, not the whole bar, in every mode. | An 11 HP rat at 1 HP (9%) left the whole bar's mean below the threshold: Clientab took it for a despawn, camped mid-fight and the camp was abandoned (native run 5, `20261204T000743Z`). The first pixels stay red to the last hit point and read -0.03 to -0.06 with no target. |
+| Clicks | Hover 0.4 s and hold 0.3 s (was 0.25 s and 0.12 s), in every mode; the routine's target step is tried up to 3 times until the red target bar shows. | Two clients share the CPU: in zone Clientcd ran at 10-12 fps and its single rat click sent nothing (native run 1, `20261203T234136Z`); at 5 fps character select its Quit press went unanswered (run 2). |
+
+- **Status:** `PASS` when both sessions passed, the hold passed, each saw the other in Qeynos2 (`peer_seen`), the
+  paths are Clientab `zone, qeytoqrg` and Clientcd `zone`, Clientab's crossing got native's success reply to the
+  Hills, and each client's camped round killed its rat within the cap and logged out.
+- **Comparison** (`stockcompare.compare_two_zoning`), per client (`CHARACTER.check`), against
+  `stock-client/references-two-zoning/` (promoted by hand; a Rust run refuses to start without one):
+  - the round on the session the client camped from, under the one-client rules (`round_checks`): exact sequence,
+    target reply, attack on, death and death set, experience, logout set where every reference agrees; kill within
+    the cap, attack off within 1 s, camp to logout 29.5-30.5 s, character select within 2 s;
+  - each zone session under the zoning rules (`zoning_session_checks`): the start pose, the crossing's zone and whole
+    reply, the reply within 1 s, the Hills arrival's y and z, x kept within 1 unit;
+  - the path, `peer_seen`, the login and world disconnects answered, and server packet types per stream (login,
+    world, zone, qeytoqrg), without the timer types.
+  - the stagger, measured (`stagger`): Clientab's `OP_ZoneChange` request falls between Clientcd's last
+    `OP_AutoAttack` on and its target's `OP_Death`; the status requires it too.
+
+  Rules from native runs 3, 4 and 6 (`20261203T235456Z-3c2ccc`, `20261204T000145Z-4ae591`,
+  `20261204T002427Z-b25d0e`), which agreed on all of these. Each compared with the other two lists no differences:
+  - both clients: the whole sequence from the target to the logout set, the death set and its `OP_ExpUpdate`, the
+    start pose (-625, 1300, 3.125) and (-925, 1194, 3.125), login and world disconnects answered. The start's z
+    is the client's own first update and may be one 1/8 step lower: acceptance run 3 (`20261204T004314Z`) sent 3.0
+    for Clientcd, as did 5 of the 63 first updates at the seed in the hold transcripts of the native stock-runs on
+    disk on 2026-12-04 (`FIRST_Z_STEP`, also for `--zoning`'s start). Arrivals stay exact: all 22 were z 4.0;
+  - Clientab: the crossing reply in 21-33 ms, the Hills arrival at (-625, -220, 4); its kill brings level 2, so its
+    death set adds `OP_SkillUpdate`, `OP_LevelUpdate`, `OP_SpawnAppearance` and the tribute packets;
+  - the stagger: Clientab asked to cross 3.9-4.3 s after Clientcd's attack on and 8.1-13.8 s before its kill;
+  - bounded, as in the one-client run: kills 12-42 s, attack off 0.19-0.35 s, camp to logout 29.97-30.05 s,
+    character select 0.78-1.14 s after `OP_Logout`.
 
 ## Transcripts
 
