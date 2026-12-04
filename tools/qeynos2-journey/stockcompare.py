@@ -805,15 +805,20 @@ def shared_round(zone, world, nm, labels, player, peer):
         killer = int.from_bytes(body[4:8], "little")
         roles = {player: "self", peer: "peer", entity: "target"}
         who = "self" if killer == player else "peer" if killer == peer else f"entity {killer}"
-        burst = death_burst(zone, nm, d)
+        # The death set starts at OP_Death: with two attackers native sends the last swing round in the same tick,
+        # before it (Animation, PlayerStateAdd, TargetHoTT, HPUpdate, Damage; native run 3, 20261204T084505Z).
+        # Those are reported as death_tick, not compared.
+        tick = death_burst(zone, nm, d)
+        burst = tick[tick.index(death):]
         out.update(death_t=d, kill_s=round(d - on[-1], 2), final_blow=who, death_fields=format_death(body, entity, who),
+                   death_tick=[nm(r) for r in tick[:tick.index(death)]],
                    death_set=[nm(r) for r in burst], death_set_end_t=max(r["t"] for r in burst),
                    exp_update=next((r["body"] for r in burst if nm(r) == "OP_ExpUpdate"), None))
         off = next((r for r in fight if r["dir"] == "c2s" and nm(r) == "OP_AutoAttack" and r["t"] >= d
                     and r["body"].startswith("00")), None)
         out["attack_off_s"] = round(off["t"] - d, 3) if off else None
         out["after_death"] = [nm(r) for r in fight if r["dir"] == "s2c" and d <= r["t"] <= d + 2
-                              and nm(r) not in DEATH_TIMERS and r not in burst]
+                              and nm(r) not in DEATH_TIMERS and r not in tick]
         for r in fight:
             if r["dir"] != "s2c" or not on[-1] <= r["t"] <= d:
                 continue
@@ -944,7 +949,10 @@ def compare_shared(run, references):
         theirs = [r["clients"][c] for r in references]
         if theirs:
             spawn_checks(mine, theirs, client_check)
-            for diff in server_type_differences(mine, theirs, STOCK_STREAMS):
+            # Server types against every reference client: which combat packets a client gets follows the rolls
+            # (native run 3: Clientcd's only hit was the killing blow, so it got no OP_Damage, and no experience).
+            pooled = [v for r in references for v in r["clients"].values()]
+            for diff in server_type_differences(mine, pooled, STOCK_STREAMS):
                 client_check(diff["check"], diff["run"], diff["native"])
             for key in ("login_disconnects_answered", "world_disconnects_answered"):
                 check_agreed(client_check, key, mine[key], [v[key] for v in theirs])
