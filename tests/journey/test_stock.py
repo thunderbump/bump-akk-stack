@@ -79,7 +79,7 @@ class Compare(unittest.TestCase):
         self.assertEqual((one["target_answered"], one["death"], one["kill_s"], one["attack_off_s"]),
                          (True, True, 19.9, 0.1))
         self.assertEqual(one["facing"], dict(engagement=True, updates_before_engagement=0, turn_s=0.07,
-                                             final_heading_offset=0, hit_heading_matches=True, positions=[[-1, 0]],
+                                             final_heading_offset=0, hit_heading_matches=True, hits_facing=True, positions=[[-1, 0]],
                                              motion=[[0, 0, 0, 0, 0]], updates=1))
         self.assertEqual(SC.compare(native, [native]), [])
 
@@ -94,6 +94,12 @@ class Compare(unittest.TestCase):
         self.assertEqual(early["rounds"][0]["facing"]["updates_before_engagement"], 1)
         self.assertEqual({d["check"] for d in SC.compare(early, [native])},
                          {"facing.updates_before_engagement", "facing.hit_heading_matches"})
+        # A later swing that faces away, announced in its update too, then turned back before the death.
+        away = [app(14.0, "zone", "s2c", "OP_ClientUpdate", server_update(2, -1, 0, heading=1536)),
+                app(15.0, "zone", "s2c", "OP_Damage", struct.pack("<HH13xf9x", 0x4D, 2, 384.0).hex()),
+                app(16.0, "zone", "s2c", "OP_ClientUpdate", server_update(2, -1, 0, heading=512))]
+        turned = self.facts(sorted(rows + away, key=lambda r: r["t"]))
+        self.assertEqual({d["check"] for d in SC.compare(turned, [native])}, {"facing.hits_facing_within_2"})
 
     def test_a_server_without_the_death_set_is_listed_not_failed_by_hits(self):
         native = self.facts(session_rows(native=True))

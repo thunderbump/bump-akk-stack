@@ -121,9 +121,9 @@ def death_burst(zone, nm, d):
 
 def facing_facts(zone, nm, entity, start, end):
     """Follow the target's announced heading from zone entry through death."""
-    engagement = heading = player = None
+    engagement = heading = player = xy = None
     hits_match = True
-    updates = []
+    updates, hits = [], []  # hits: (t, the hit's heading offset from the bearing to the player)
     for row in zone:
         t, op = row["t"], nm(row)
         if (end is not None and t > end) or op not in ("OP_Damage", "OP_ClientUpdate"):
@@ -139,18 +139,16 @@ def facing_facts(zone, nm, entity, start, end):
                 hit = struct.unpack_from("<f", body, 17)[0] if len(body) >= 21 else math.nan
                 if not math.isfinite(hit) or int(hit * 4) != heading:
                     hits_match = False
+                hits.append((t, bearing_offset(hit, xy, player)))
         elif row["dir"] == "c2s":
             player = O.decode_client_update(body)["position"]
         elif len(body) == 24 and int.from_bytes(body[:2], "little") == entity:
             deltas, pose, rotation, animation = struct.unpack_from("<4I", body, 8)
             heading = (pose >> 19) & 0xfff
+            _, x, y = xy = server_update_xy(body)
             if t < start:
                 continue
-            _, x, y = server_update_xy(body)
-            offset = None
-            if player is not None:
-                bearing = math.atan2(player[0] - x, player[1] - y) * 256 / math.pi
-                offset = 256 - (bearing - heading / 4 + 256) % 512
+            offset = bearing_offset(heading / 4, xy, player)
             motion = (signed_bits(deltas >> 13, 13), signed_bits(animation >> 10, 13),
                       signed_bits(deltas, 13), signed_bits(rotation, 10), signed_bits(animation, 10))
             updates.append((t, offset, (x, y), motion))
@@ -161,10 +159,22 @@ def facing_facts(zone, nm, entity, start, end):
     turn = next((round(t - engagement, 3) for t, offset, _, _ in combat
                  if offset is not None and abs(offset) <= FACING_HEADING), None)
     final = combat[-1][1] if combat else None
+    # Once turned, every swing faces the player: native's swing in the turn's own tick still carries the old heading.
+    after = [o for t, o in hits if turn is not None and t > engagement + turn]
     return dict(engagement=True, updates_before_engagement=len(updates) - len(combat), turn_s=turn,
                 final_heading_offset=round(final, 2) if final is not None else None, hit_heading_matches=hits_match,
+                hits_facing=all(o is not None and abs(o) <= FACING_HEADING for o in after),
                 positions=[list(xy) for xy in sorted({xy for _, _, xy, _ in combat})],
                 motion=[list(m) for m in sorted({m for _, _, _, m in combat})], updates=len(combat))
+
+
+def bearing_offset(heading, xy, player):
+    """A heading's signed offset, in (-256, 256] of 512 units, from native's bearing at the NPC's x, y (from
+    server_update_xy) to the player's position; None while either is unknown."""
+    if xy is None or player is None:
+        return None
+    bearing = math.atan2(player[0] - xy[1], player[1] - xy[2]) * 256 / math.pi
+    return 256 - (bearing - heading + 256) % 512
 
 
 def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: float, labels: dict) -> dict:
@@ -464,6 +474,7 @@ def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
             check(name + "turn_within_1s", turn is not None and turn <= FACING_TURN_S, True)
             check(name + "final_heading_within_2", offset is not None and abs(offset) <= FACING_HEADING, True)
             check(name + "hit_heading_matches", facing.get("hit_heading_matches"), True)
+            check(name + "hits_facing_within_2", facing.get("hits_facing"), True)
             for key in ("updates_before_engagement", "positions", "motion"):
                 check_agreed(check, name + key, facing.get(key), [t.get("facing", {}).get(key) for t in theirs])
     if rounds > 1:
