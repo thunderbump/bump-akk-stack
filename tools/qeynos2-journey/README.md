@@ -440,8 +440,9 @@ home. `prepared.json` records it under `client2`. It is remade on every `stock-p
   logs `Zone Connect`.
 - **Tied to the fixture:** after a 1.2 s run and a 1.5 s walk, the click at (602, 500) lands on a_large_rat001.
   Any change to the seed, the rat or the window needs those numbers measured again from `07-before-click.png`.
-- **The fight**, in each round: after `/attack on`, each "too far away" line triggers a 0.3 s forward tap, at most
-  12. The fight ends on "You have slain", when the rat leaves the target window, or at `--fight-cap` (90 s).
+- **The fight**, in each round: after `/attack on`, each "too far away" line triggers a 0.3 s forward tap, and each
+  new "You cannot see your target" (a tap carried the client past the rat; central-iezo) a 0.3 s back-up tap, at
+  most 12 in all. The fight ends on "You have slain", when the rat leaves the target window, or at `--fight-cap` (90 s).
 - **Round 2 (`--relog`):** the client records `/loc` before the first camp and after logging back in
   (`summary.txt`), as evidence; the gate uses the client's own `OP_ClientUpdate` positions. The rat respawned 10 s
   after the first kill, at its spawn point beside the camp, and F8 targets it.
