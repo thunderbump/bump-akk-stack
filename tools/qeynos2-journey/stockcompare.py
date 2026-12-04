@@ -192,6 +192,9 @@ def kick_facts(requests, s2c, entity, player, body):
         packet = body(request)
         reply = next((r for r in s2c("OP_Damage") if t <= r["t"] <= t + KICK_REPLY_S
                       and len(body(r)) >= 13 and struct.unpack_from("<HHB", body(r)) == (entity, player, 30)), None)
+        # A killing Kick: native sends the final blow as OP_Death, killed by the player, with no OP_Damage.
+        death = None if reply else next((r for r in s2c("OP_Death") if t <= r["t"] <= t + KICK_REPLY_S
+                                         and len(body(r)) >= 28 and struct.unpack_from("<II", body(r)) == (entity, player)), None)
         kick = dict(request="target " + packet[4:].hex() if r_entity(request) == entity else packet.hex(),
                     interval_s=round(t - previous, 3) if previous is not None else None,
                     reply_s=None, damage=None, outcome=None, force=None, reply_tail=None, animation=[], health_reply=False)
@@ -208,6 +211,12 @@ def kick_facts(requests, s2c, entity, player, body):
                         health_reply=any(abs(r["t"] - at) <= KICK_BURST_S
                                          and int.from_bytes(body(r)[:2], "little") == entity
                                          for r in s2c("OP_MobHealth")))
+        if death:
+            at = death["t"]
+            kick.update(reply_s=round(at - t, 3), damage=struct.unpack_from("<i", body(death), 24)[0], outcome="kill",
+                        animation=sorted(body(r)[2:].hex() for r in s2c("OP_Animation")
+                                         if abs(r["t"] - at) <= KICK_BURST_S
+                                         and int.from_bytes(body(r)[:2], "little") == player))
         kicks.append(kick)
         previous = t
     return kicks
@@ -534,8 +543,9 @@ def combat_mode_checks(mine, theirs, check, prefix):
                                               or KICK_HIT_DAMAGE[0] <= k["damage"] <= KICK_HIT_DAMAGE[1] for k in kicks), True)
         # Native sends the target's health after every Kick hit and after no miss, and every reference Kick reply
         # carries the same bytes after the force (heading, pitch and the rest).
-        check(name + "health_after_hits", all(k["health_reply"] == (k["outcome"] == "hit") for k in kicks), True)
-        check_agreed(check, name + "reply_tails", sorted({k["reply_tail"] for k in kicks}),
+        check(name + "health_after_hits", all(k["health_reply"] == (k["outcome"] == "hit") for k in kicks
+                                              if k["outcome"] in ("hit", "miss")), True)
+        check_agreed(check, name + "reply_tails", sorted({k["reply_tail"] for k in kicks if k["reply_tail"]}),
                      [sorted({k["reply_tail"] for k in r}) for r in refs])
     if all("target_change" in ref for ref in theirs):
         name = prefix + "target_change."

@@ -101,6 +101,17 @@ class Compare(unittest.TestCase):
         big = dict(reply, body=struct.pack("<HHBIi17x", 2, 0x4d, 30, 0xffff, 9).hex())  # above native's 2.0 x base 3
         heavy = self.facts(sorted([big if r is reply else r for r in rows], key=lambda r: r["t"]))
         self.assertIn("kick.damage_within_1_6", {d["check"] for d in SC.compare(heavy, [native])})
+        # A second Kick left unanswered is listed, not a crash.
+        again = [app(11.5, "zone", "c2s", "OP_CombatAbility", request["body"])]
+        once = self.facts(sorted(rows + again, key=lambda r: r["t"]))
+        self.assertIn("kick.answered_within_1s", {d["check"] for d in SC.compare(once, [native])})
+        # A killing Kick: native's final blow is OP_Death killed by the player, with no OP_Damage.
+        death = next(r for r in rows if r.get("opcode") == OPS["OP_Death"])
+        killing = [app(21.5, "zone", "c2s", "OP_CombatAbility", request["body"]),
+                   dict(death, body=(struct.pack("<II", 2, 0x4d) + bytes(16) + struct.pack("<i", 4) + bytes(4)).hex())]
+        killed = self.facts(sorted([r for r in rows if r is not death] + killing, key=lambda r: r["t"]))
+        last = killed["rounds"][0]["kicks"][-1]
+        self.assertEqual((last["outcome"], last["damage"]), ("kill", 4))
 
     def test_target_change_requires_swings_after_switch_and_retarget(self):
         rows = session_rows(native=True)

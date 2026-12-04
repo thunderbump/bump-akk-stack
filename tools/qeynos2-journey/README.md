@@ -782,7 +782,7 @@ applies to both, as to every one-client round.
 | Start | The routine's run, walk and click on spawn 10865 (with sit and stand). | The measured click position; nothing new to calibrate. |
 | Kick | Hotbar button 3, the Kick skill already on Clientab's hotbar (`Clientab_nativeq2.ini` `Page1Button3=J30`, skill 30), as Brian used it in session G. | No new layout. |
 | Approach for Kick | By `/loc` to y >= 1268 in 0.2 s taps, without auto attack (the shared fight's `approach`). | The kicks are then the player's only damage until `/attack on`, and the "too far away" taps need auto attack. |
-| Two kicks | Kick once in reach, then press Kick once a second for 11 s; then `/attack on` to the kill. | The client sends the next Kick only when its own reuse time ends: 8.5-8.7 s after the first on native, so exactly one more goes out. Native's server timer is shorter (4 s: `KickReuseTime` 5 - 1, bf50825 `zone/special_attacks.cpp:516`), so it accepts it. The chat log lags by seconds, so presses follow a schedule, not the chat. |
+| Two kicks | Kick once in reach, then press Kick once a second for 11 s; then `/attack on` to the kill. | The client sends the next Kick only when its own reuse time ends: 8.69-8.74 s after the first on native, so exactly one more goes out. Native's server timer is shorter, so it accepts it: 2 s, `KickReuseTime` 5 - 1 halved by the haste modifier `10000 / (100 + GetHaste())`, where an unhasted client's `GetHaste()` is 100 (bf50825 `zone/special_attacks.cpp:412-420, 615-620`, `zone/mob.cpp:5425-5505`). The chat log lags by seconds, so presses follow a schedule, not the chat. |
 | No Kick refusal | None is played. | The stock client refuses a Kick out of reach ("Your target is too far away, get closer!") or within its reuse time itself and sends nothing (native exploration run 1, `20261204T115418Z`). Native's refusals (a silent return out of range, "Ability recovery time not yet met." within the timer; `special_attacks.cpp:403-410`) are unreachable from this client. |
 | Switch | `/tar a_large_rat001` (spawn 10863) at the first hit on 10865, read from the target bar: its right end (x 556-561) turns dark once the rat is below full health. | The next swing comes 3 s after the first, and two hits can kill the rat. The chat log lagged 1.7 s in exploration run 1 (`20261204T124934Z`), leaving 1.2 s; the bar is polled every 0.3 s. `/tar` by name, because 10863 is about 85 units behind the player, out of F8's choice and the click. |
 | While switched | 7 s with no input. | 10863 is out of reach, so native's swings show as "too far away" messages, one per 3 s round. |
@@ -801,8 +801,10 @@ applies to both, as to every one-client round.
   - the replies' bytes after the force (heading, pitch and the rest), where every reference Kick agrees (all zero);
     `OP_MobHealth` for the target within 5 ms of every hit and of no miss;
   - the one-client rules and the facing check, the fight starting at the first Kick: it engages the rat.
-  - Two kicks can rarely kill the 11 HP rat (6 + 5). The fight then starts at the first Kick, and the round has no
-    `/attack on`, so it lists the attack's differences: run it again.
+  - Two kicks can rarely kill the 11 HP rat (6 + 5). Native sends that final blow as `OP_Death` naming the player,
+    with no `OP_Damage`; it counts as the Kick's reply (outcome `kill`, its damage within the same bound). The fight
+    then starts at the first Kick, and the round has no `/attack on`, so it lists the attack's differences: run it
+    again.
   - Reported, not checked: the damage roll within that bound, the interval between kicks (native 8.69-8.74 s, the client's own reuse time), and the force. Native sets the force only on a hit that
     wins `Combat:MeleePushChance`, at 0.02; otherwise its static damage packet keeps the last force, 0.0 before any
     push and 0.1 after the rat's (bf50825 `zone/attack.cpp:4511-4553`; found by the bump-eqemu-rust kjew review).
