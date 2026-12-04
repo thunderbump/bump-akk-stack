@@ -9,8 +9,8 @@ more native reference runs under the rules agreed on 2026-12-02 (native runs 1-3
   (opcodes, in order); attack off after the kill; the camp-to-logout interval; the return to character select;
   the client's login and world session_disconnects answered.
 - a death within the fight cap, not a hit count (native's hits are random).
-- movement and the corpse's lifetime are reported, not checked: movement depends on the client's frame
-  timing, and an empty corpse decays after 1 s while one with loot stays (zone/corpse.cpp:172-173).
+- movement is reported because it depends on the client's frame timing. Each zone session checks NPC loot,
+  wear changes and corpse lifetimes against its rosters, including on the first native run.
 
 It also lists the server packet types every reference sent and the run did not, and the reverse, per stream,
 except timer-driven types (``TIMER_TYPES``). ``zoning_facts``/``compare_zoning`` do the same for the zoning run
@@ -28,9 +28,9 @@ from pathlib import Path
 
 from itertools import zip_longest
 
-from compare import spawn_position
+import loot
 import observer as O
-from fixture import HILLS_ZONE_NAME, ZONE_NAME
+from fixture import HILLS_ZONE_ID, HILLS_ZONE_NAME, ZONE_ID, ZONE_NAME
 
 CAMP_TO_LOGOUT = (29.5, 30.5)  # native 29.99-30.09 s (the client's 30 s countdown)
 TARGET_REPLY_S = 1.0  # native answered in 16-38 ms
@@ -85,11 +85,13 @@ def facts(transcript: Path, names: dict[str, str], fight_cap: float, roster: dic
     out["rounds"] = []
     sessions = zone_sessions(rows, ("zone",))
     first_players = first_player_ids(sessions, nm)
-    for (stream, port), zone in sessions:
+    for index, ((stream, port), zone) in enumerate(sessions, 1):
         if any(r["dir"] == "c2s" and nm(r) == "OP_Camp" for r in zone):
             labels, initial = session_spawns(zone, nm, roster, stream, first_players.get(stream))
             routine = round_facts(zone, world, port, nm, fight_cap, labels)
-            out["rounds"].append(dict(routine, entry_spawns=initial))
+            out["rounds"].append(dict(routine, entry_spawns=initial, loot=session_loot(zone, nm, roster, stream)))
+        else:
+            out.setdefault("other_session_loot", {})[index] = session_loot(zone, nm, roster, stream)
     # Log back in where the camp left off: the client's first position in a round against its last in the one before.
     out["relog_xy_offsets"] = [math.dist(a["last_position"][:2], b["first_position"][:2])  # unrounded: the gate
                                for a, b in zip(out["rounds"], out["rounds"][1:])
@@ -413,11 +415,13 @@ def session_spawns(zone, nm, roster, stream, first_player):
         end = body.index(b"\0")
         name = body[:end].decode("latin-1")
         labels[entity] = name
-        if end < 3 or not body[end - 3:end].isdigit():
+        if loot.CORPSE.fullmatch(name) or end < 3 or not body[end - 3:end].isdigit():
             continue
         base = name[:-3]
         try:
-            x, y, *_ = spawn_position(r)
+            _, _, _, equipment, full = loot.spawn_offsets(body)
+            position = equipment + (216 if full else 60)
+            x, y, _ = O._position(struct.unpack_from("<5I", body, position))
             matches = [s for s in rows if math.hypot(s["x"] - x, s["y"] - y) <= 1]
         except (IndexError, ValueError, struct.error):
             matches = []  # truncated position cannot identify a roster row
@@ -425,9 +429,52 @@ def session_spawns(zone, nm, roster, stream, first_player):
         labels[entity] = f"{base} (spawn2 {ids})" if matches else f"{base} (unmapped)"
         if entering and op == "OP_ZoneEntry" and first_player is not None and entity < first_player:
             allowed = sorted({(e["name"], e["level"]) for s in matches for e in s["entries"]})
+            if "loot" in roster:
+                try:
+                    spawn = loot.spawn_loot_fields(body)
+                    variable = any(n["texture"] == 255 for n in roster["loot"]["npcs"]
+                                   if n["name"] == base and n["level"] == spawn["level"])
+                    body = loot.masked_body(body, spawn, variable)
+                except (IndexError, ValueError, struct.error):
+                    pass  # session_loot reports malformed bodies
             initial.setdefault(entity, dict(base=base, allowed=allowed,
                                             body=(body[:end - 3] + b"000" + body[end:]).hex()))
     return labels, initial
+
+
+def session_loot(zone, nm, roster, stream):
+    """Read absolute loot evidence for the same session as the spawn roster."""
+    zone_name = ZONE_NAME if stream == "zone" else stream
+    return loot.session(zone, nm, roster["loot"], ZONE_ID if stream == "zone" else HILLS_ZONE_ID,
+                        roster[zone_name])
+
+
+def single_zone_loot(client, sessions, nm, roster):
+    """Keep each client connection separate, including an unexpected second connection."""
+    for index, ((stream, _), zone) in enumerate(sessions, 1):
+        evidence = session_loot(zone, nm, roster, stream)
+        if index == 1:
+            client["loot"] = evidence
+        else:
+            client.setdefault("other_session_loot", {})[index] = evidence
+
+
+def loot_differences(run, prefix=""):
+    """Report absolute violations with the same round, session and character names as reference checks."""
+    differences = []
+    for name, client in run.get("clients", {}).items():
+        differences.extend(loot_differences(client, prefix + name + "."))
+    for i, session in enumerate(run.get("sessions", []), 1):
+        differences.extend(loot_differences(session, prefix + f"session{i}."))
+    for i, round_ in enumerate(run.get("rounds", []), 1):
+        differences.extend(loot_differences(round_, prefix + (f"round{i}." if i > 1 else "")))
+    for index, evidence in run.get("other_session_loot", {}).items():
+        differences.extend(loot_differences(dict(loot=evidence), prefix + f"session{index}."))
+    for key, rows in run.get("loot", {}).get("violations", {}).items():
+        if rows:
+            differences.append(dict(check=prefix + key, run=dict(count=len(rows), examples=rows[:20]),
+                                    native="no violations"))
+    return differences
 
 
 def spawn_checks(mine, theirs, check, prefix=""):
@@ -574,12 +621,14 @@ def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
     """Differences between a run's facts and every reference's first ``rounds`` rounds (1, or 2 with stock-run
     --relog), as {check, run, native} rows. Round 2's checks are named ``round2.<check>``. References may play more
     rounds than the run; each must play at least ``rounds``."""
-    out = []
+    out = loot_differences(run)
 
     def check(name, value, expected):
         if value != expected:
             out.append({"check": name, "run": value, "native": expected})
 
+    if not references:
+        return out
     references = [dict(r, rounds=r["rounds"][:rounds]) for r in references if len(r.get("rounds", [])) >= rounds]
     if not references:
         return [{"check": "references", "run": f"{rounds} rounds asked", "native": "no reference plays them"}]
@@ -699,7 +748,8 @@ def zoning_facts(transcript: Path, names: dict[str, str], roster: dict) -> dict:
     out["sessions"] = []
     for (stream, port), zone in sessions:
         labels, initial = session_spawns(zone, nm, roster, stream, first_players.get(stream))
-        out["sessions"].append(zoning_session(zone, stream, port, nm, labels, initial))
+        out["sessions"].append(dict(zoning_session(zone, stream, port, nm, labels, initial),
+                                    loot=session_loot(zone, nm, roster, stream)))
     out["path"] = [s["stream"] for s in out["sessions"]]
     if sessions:
         out["sessions"][-1].update(camp_facts(app, sessions[-1][1], nm))
@@ -745,9 +795,9 @@ def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None,
 
 def compare_zoning(run: dict, references: list[dict]) -> list[dict]:
     """Compare the outbound, Hills and return sessions with native zoning references."""
+    out = loot_differences(run)
     if not references:
-        return [{"check": "references", "run": "zoning", "native": "no zoning reference"}]
-    out = []
+        return out
 
     def check(name, value, expected):
         if value != expected:
@@ -872,8 +922,10 @@ def client_facts(rows: list[dict], names: dict[str, str], roster: dict) -> dict:
                             for s in ("login", "world", "zone")},
            "zone_sessions": len({r["client"] for r in zone})}
     out["player"] = player_spawn_id(zone, nm)
-    first_players = first_player_ids(zone_sessions(rows, ("zone",)), nm)
+    sessions = zone_sessions(rows, ("zone",))
+    first_players = first_player_ids(sessions, nm)
     spawns, out["entry_spawns"] = session_spawns(zone, nm, roster, "zone", first_players.get("zone"))
+    single_zone_loot(out, sessions, nm, roster)
     out["spawns"] = {str(k): v for k, v in sorted(spawns.items())}
     out.update(target_facts(zone, nm, spawns))
     return out
@@ -912,9 +964,9 @@ def compare_two(run: dict, references: list[dict]) -> list[dict]:
     """Differences between a two-client run and two-client native references, per client (``CHARACTER.check``):
     one zone session; the other player's spawn seen as the live client; the target's name and native's health reply
     where every reference agrees; and the server packet types per stream as in ``compare``."""
+    out = loot_differences(run)
     if not references:
-        return [{"check": "references", "run": "two clients", "native": "no two-client reference"}]
-    out = []
+        return out
     for c in run["characters"]:
         mine = run["clients"][c]
         theirs = [r["clients"][c] for r in references]
@@ -957,6 +1009,7 @@ def two_zoning_facts(transcript: Path, names: dict[str, str], characters: list[s
         for (stream, port), zone in sessions:
             labels, initial = session_spawns(zone, nm, roster, stream, first_players.get(stream))
             session = zoning_session(zone, stream, port, nm, labels, initial)
+            session["loot"] = session_loot(zone, nm, roster, stream)
             if stream == "zone" and not mine["sessions"]:
                 mine["player"] = player_spawn_id(zone, nm)
                 mine["spawns"] = {str(k): v for k, v in sorted(labels.items())}
@@ -996,9 +1049,9 @@ def stagger(sessions: dict, characters: list[str], nm) -> dict:
 
 def compare_two_zoning(run: dict, references: list[dict]) -> list[dict]:
     """Compare each client's path, peer, transfers and routine with native."""
+    out = loot_differences(run)
     if not references:
-        return [{"check": "references", "run": "two clients in two zones", "native": "no reference"}]
-    out = []
+        return out
     during = (run.get("stagger") or {}).get("zoned_during_peer_fight")
     if during is not True:
         out.append({"check": "stagger.zoned_during_peer_fight", "run": during, "native": True})
@@ -1071,7 +1124,8 @@ def shared_round(zone, world, nm, labels, player, peer):
         out["target_clear_s"] = round(clear["t"] - d, 3) if clear else None
         # OP_HPUpdate is the player's own regeneration tick after the rat hit it (native 20261204T093637Z): a timer.
         out["after_death"] = [nm(r) for r in fight if r["dir"] == "s2c" and d + DEATH_SET_S < r["t"] <= d + 2
-                              and nm(r) not in DEATH_TIMERS and nm(r) != "OP_HPUpdate"]
+                              and nm(r) not in DEATH_TIMERS and nm(r) != "OP_HPUpdate"
+                              and not (nm(r) == "OP_DeleteSpawn" and r_entity(r) == entity)]
         # Swings from the target on, not this client's own attack on: the other's first swing can come first (native
         # run 5: Clientcd attacked 95 ms before Clientab, whose first hit killed).
         for r in fight:
@@ -1227,7 +1281,9 @@ def shared_facts(transcript, names, characters, fight_cap, roster):
         player = player_spawn_id(zone, nm)
         labels[c], initial = session_spawns(zone, nm, roster, "zone", player)
         clients[c] = dict(stream_facts(mine, app, nm, STOCK_STREAMS), player=player, zone_sessions=len(sessions),
-                          spawns={str(k): v for k, v in labels[c].items()}, entry_spawns=initial, solo=None)
+                          spawns={str(k): v for k, v in labels[c].items()}, entry_spawns=initial,
+                          solo=None)
+        single_zone_loot(clients[c], sessions, nm, roster)
     mark_peer_visibility(clients, characters)
     first, second = characters
     for c, peer in (characters, characters[::-1]):
@@ -1286,7 +1342,9 @@ def peer_damage_sent(shared):
 
 
 def compare_shared(run, references):
-    differences = []
+    differences = loot_differences(run)
+    if not references:
+        return differences
 
     def check(name, value, expected):
         if value != expected:

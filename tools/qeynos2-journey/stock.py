@@ -304,7 +304,14 @@ def read_roster(directory: Path) -> dict:
         raise H.UsageError(f"expected both zone lists in {path}")
     if any("level" not in entry for rows in roster.values() for row in rows for entry in row["entries"]):
         raise H.UsageError(f"missing NPC level in {path}")
-    return roster
+    path = directory / "loot-roster.json"
+    try:
+        loot = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise H.UsageError(f"cannot read loot roster {path}: {error}") from error
+    if not isinstance(loot, dict) or not all(isinstance(loot.get(k), list) for k in ("npcs", "tables", "drops", "global", "tints")):
+        raise H.UsageError(f"expected NPC, table, drop, global and tint lists in {path}")
+    return dict(roster, loot=loot)
 
 
 def stock_run(args) -> int:
@@ -343,7 +350,10 @@ def stock_run(args) -> int:
     found = sorted(p for p in reference_dir.glob("*") if (p / "transcript.jsonl").is_file())
     roster = read_roster(found[0]) if found else None
     for directory in found[1:]:
-        if read_roster(directory) != roster:
+        other = read_roster(directory)
+        if other["loot"] != roster["loot"]:
+            raise H.UsageError(f"loot-roster.json differs between {found[0]} and {directory}")
+        if other != roster:
             raise H.UsageError(f"spawn-roster.json differs between {found[0]} and {directory}")
     if shared:
         parsed = [(p, SC.shared_facts(p / "transcript.jsonl", names, characters, args.fight_cap, roster)) for p in found]
@@ -492,15 +502,13 @@ def stock_run(args) -> int:
                  else SC.two_zoning_facts(transcript, names, characters, args.fight_cap, roster) if two_zoning
                  else SC.two_facts(transcript, names, characters, roster))
         result["facts"] = facts
-        if references:
-            compare = SC.compare_shared if shared else SC.compare_two_zoning if two_zoning else SC.compare_two
-            result["differences"] = compare(facts, [f for _, f in eligible])
+        compare = SC.compare_shared if shared else SC.compare_two_zoning if two_zoning else SC.compare_two
+        result["differences"] = compare(facts, [f for _, f in eligible])
     elif transcript and transcript.is_file():
         facts = SC.zoning_facts(transcript, names, roster) if zoning else SC.facts(transcript, names, args.fight_cap, roster)
         result["facts"] = facts
-        if references:
-            refs = [f for _, f in eligible]
-            result["differences"] = SC.compare_zoning(facts, refs) if zoning else SC.compare(facts, refs, rounds=rounds)
+        refs = [f for _, f in eligible]
+        result["differences"] = SC.compare_zoning(facts, refs) if zoning else SC.compare(facts, refs, rounds=rounds)
     if two:
         # Both sessions reached every step, the hold passed, and each client was sent the other's live spawn.
         client_facts = (result.get("facts") or {}).get("clients") or {}
@@ -552,17 +560,17 @@ def report(result: dict) -> str:
              f"- Hold: `{result.get('hold_run')}` ({result.get('hold_status')}); client: `{line(result.get('client'))}`"
              + (f"; client 2: `{line(result.get('client2'))}`" if "client2" in result else ""),
              f"- Compared with {len(result['references'])} native reference runs." if result["references"] else
-             "- No native references: nothing compared (README, Scripted stock client).", "", "## Facts", ""]
+             "- No native references. Loot is checked against the rosters.", "", "## Facts", ""]
     for key, value in facts.items():
-        if key not in ("server_types", "rounds", "clients", "sessions"):
+        if key not in ("server_types", "rounds", "clients", "sessions", "other_session_loot"):
             lines.append(f"- {key}: `{json.dumps(value)}`")
     for character, client in (facts.get("clients") or {}).items():  # a two-client run
         lines += ["", f"### {character}", ""]
         lines += [f"- {key}: `{json.dumps(value)}`" for key, value in client.items()
-                  if key not in ("server_types", "sessions", "round", "shared", "entry_spawns", "spawns")]
+                  if key not in ("server_types", "sessions", "round", "shared", "entry_spawns", "spawns", "loot", "other_session_loot")]
         for i, session in enumerate(client.get("sessions") or [], 1):
             lines += ["", f"#### Session {i}", ""]
-            lines += [f"- {key}: `{json.dumps(value)}`" for key, value in session.items() if key != "entry_spawns"]
+            lines += [f"- {key}: `{json.dumps(value)}`" for key, value in session.items() if key not in ("entry_spawns", "loot")]
         if "shared" in client:
             lines += ["", "#### Shared fight", ""]
             lines += [f"- {key}: `{json.dumps(value)}`" for key, value in client["shared"].items()]
@@ -573,10 +581,10 @@ def report(result: dict) -> str:
                 lines.append("- No round captured.")
     for i, facts_round in enumerate(facts.get("rounds") or [], 1):
         lines += ["", f"### Round {i}", ""]
-        lines += [f"- {key}: `{json.dumps(value)}`" for key, value in facts_round.items() if key != "entry_spawns"]
+        lines += [f"- {key}: `{json.dumps(value)}`" for key, value in facts_round.items() if key not in ("entry_spawns", "loot")]
     for i, session in enumerate(facts.get("sessions") or [], 1):
         lines += ["", f"### Session {i} ({session['stream']})", ""]
-        lines += [f"- {key}: `{json.dumps(value)}`" for key, value in session.items() if key not in ("stream", "entry_spawns")]
+        lines += [f"- {key}: `{json.dumps(value)}`" for key, value in session.items() if key not in ("stream", "entry_spawns", "loot")]
     lines += ["", "## Differences from native", ""]
     diffs = result.get("differences")
     lines += [f"- {d['check']}: run `{json.dumps(d['run'])}`, native `{json.dumps(d['native'])}`" for d in diffs or []]

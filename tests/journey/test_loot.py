@@ -1,0 +1,165 @@
+"""Stock loot acceptance and red controls, with synthetic RoF2 packets."""
+import struct
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/qeynos2-journey"))
+import loot
+import stockcompare as sc
+
+
+def spawn(full=False, material=0, state=0, light=0, color=0, name="guard000", entity=42):
+    """Encode both layouts with a property and a last name to exercise variable offsets."""
+    head = name.encode() + b"\0" + struct.pack("<IBfB", entity, 3, 6., 1) + bytes(13)
+    appearance = bytearray(58)
+    struct.pack_into("<I", appearance, 36, 1 if full else 71)
+    appearance[56] = light
+    equip = bytearray(216 if full else 60)
+    if full:
+        struct.pack_into("<I", equip, 28, color)
+    struct.pack_into("<I", equip, 176 if full else 20, material)
+    return head + b"\1" + bytes(4) + appearance + b"Captain\0" + bytes(11) + struct.pack("<I", state) + bytes(20) + equip + bytes(20)
+
+
+def roster(full=False):
+    """Build a guaranteed primary weapon roll at the guard's level."""
+    npc = dict.fromkeys(loot.TEXTURES, 0) | dict(name="guard", level=3, race=1 if full else 71,
+        loottable_id=2, skip_global_loot=0, light=0, armortint_id=0, armortint_red=0, armortint_green=0,
+        armortint_blue=0, bodytype=1, **{"class": 1})
+    expansion = dict(min_expansion=-1, max_expansion=-1)
+    table = dict(expansion, id=2, mincash=0, maxcash=0, avgcoin=0)
+    drop = dict(expansion, drop_min_expansion=-1, drop_max_expansion=-1, item_name="Sword", slots=1 << 13,
+        idfile="IT123", damage=2, itemtype=0, color=20, material=0, elitematerial=0, light=12, nopet=0,
+        equip_item=1, loottable_id=2, lootdrop_id=3, multiplier=1, item_multiplier=1, mindrop=0, droplimit=0,
+        chance=100, probability=100, npc_min_level=3, npc_max_level=3)
+    return dict(npcs=[npc], tables=[table], drops=[drop], tints=[], **{"global": []})
+
+
+def packet(op, body, t=0):
+    """Present one captured server packet to the session comparison."""
+    return dict(dir="s2c", opcode=op, body=body.hex(), t=t)
+
+
+ZONE = [dict(entries=[dict(name="guard", level=3)], x=0, y=0, id=1)]
+
+
+def check(rows, db):
+    """Return this session's failed checks."""
+    facts = loot.session(rows, lambda r: r["opcode"], db, 2, ZONE)
+    return {k for k, v in facts["violations"].items() if v}
+
+
+class Loot(unittest.TestCase):
+    def test_layout_and_mask(self):
+        for full in (False, True):
+            raw = spawn(full, 123, 65, 12, 20)
+            s = loot.spawn_loot_fields(raw)
+            self.assertEqual((s["name"], s["id"], s["level"], s["race"], s["full"]),
+                             ("guard000", 42, 3, 1 if full else 71, full))
+            self.assertEqual([s["values"][k] for k in ("light", "state", "material7")], [12, 65, 123])
+            self.assertEqual(s["offsets"]["material7"], raw.index(bytes([123])))
+            masked = loot.spawn_loot_fields(loot.masked_body(raw, s, False))
+            self.assertEqual(masked["values"]["state"], 1)
+            self.assertEqual(masked["values"]["material7"], 0)
+
+    def test_spawn_rules_include_respawns(self):
+        db = roster()
+        def failed(**changes):
+            return check([packet("OP_NewSpawn", spawn(**(dict(material=123, state=64, light=12) | changes)))], db)
+        self.assertEqual(failed(), set())
+        self.assertIn("loot_allowed", failed(material=77))
+        self.assertIn("loot_consistent", failed(material=0))
+        self.assertIn("loot_consistent", failed(light=0))
+        self.assertIn("loot_consistent", failed(state=0))
+        self.assertEqual(check([packet("OP_ZoneEntry", spawn())], db), {"loot_guaranteed"})
+
+    def test_wear_slots_and_tints(self):
+        db = roster(True)
+        row = packet("OP_ZoneEntry", spawn(True, 123, 64, 12, 20))
+        def wear(material, color):
+            return packet("OP_WearChange", struct.pack("<H6IB", 42, material, 0, 0, 0, 0, color, 7))
+        self.assertEqual(check([row, wear(123, 20)], db), set())
+        for rows in ([row], [row, wear(124, 20)], [row, wear(123, 0)]):
+            self.assertIn("wear_changes", check(rows, db))
+
+    def test_corpse_fate_and_corpse_spawn(self):
+        db = roster()
+        row = packet("OP_ZoneEntry", spawn(material=123, state=64, light=12))
+        death = packet("OP_Death", struct.pack("<I", 42), 2)
+        delete = packet("OP_DeleteSpawn", struct.pack("<I", 42), 3)
+        self.assertEqual(check([row, death], db), set())
+        self.assertIn("corpse", check([row, death, delete], db))
+        corpse = packet("OP_ZoneEntry", spawn(name="guard`s_corpse142", entity=142))
+        self.assertEqual(check([corpse], db), set())
+        _, initial = sc.session_spawns([corpse], lambda r: r["opcode"], dict(qeynos2=ZONE, loot=db), "zone", 200)
+        self.assertFalse(initial)
+        db["drops"].clear()
+        row = packet("OP_ZoneEntry", spawn())
+        self.assertIn("corpse_spawns", check([corpse], db))
+        self.assertIn("corpse", check([row, death], db))
+        self.assertEqual(check([row, death, delete], db), set())
+        self.assertIn("corpse", check([row, death, dict(delete, t=8)], db))
+
+    def test_global_loot_requires_passing_rules_and_can_be_skipped(self):
+        db = roster()
+        npc = db["npcs"][0]
+        npc["loottable_id"] = 0
+        rule = dict(id=5, loottable_id=2, enabled=1, min_level=3, max_level=4, race="71|72", zone="2|4",
+                    bodytype="", rare=0, raid=0, hot_zone=0, min_expansion=-1, max_expansion=9, **{"class": ""})
+        db["global"].append(rule)
+        self.assertTrue(loot.Roll(npc, db, 2).guaranteed)
+        self.assertFalse(loot.Roll(npc, db, 3).nonempty)
+        rule["rare"] = 1
+        with self.assertRaisesRegex(ValueError, "global_loot 5.*rare"):
+            loot.Roll(npc, db, 2)
+        npc["skip_global_loot"] = 1
+        self.assertFalse(loot.Roll(npc, db, 2).nonempty)
+
+    def test_inactive_drops_and_carried_light(self):
+        db = roster()
+        row = packet("OP_NewSpawn", spawn(light=12))
+        db["drops"][0]["equip_item"] = 0
+        self.assertEqual(check([row], db), set())
+        for field, value in (("npc_min_level", 4), ("chance", 0), ("drop_content_flags", "season"),
+                             ("probability", 0), ("min_expansion", 10)):
+            with self.subTest(field=field):
+                changed = dict(db, drops=[db["drops"][0] | {field: value}])
+                self.assertEqual(check([row], changed), {"loot_allowed"})
+
+    def test_wear_uses_item_material_with_fixed_spawn_texture(self):
+        db = roster(True)
+        db["drops"][0].update(slots=1 << 17, material=4, damage=0)
+        raw = bytearray(spawn(full=True, light=12))
+        # The first tint is 36 bytes before the first texture, following the state and tint indices.
+        equip = len(raw) - 20 - 216
+        struct.pack_into("<I", raw, equip + 4, 20)
+        rows = [packet("OP_ZoneEntry", raw),
+                packet("OP_WearChange", struct.pack("<H6IB", 42, 4, 0, 0, 0, 0, 20, 1))]
+        self.assertEqual(check(rows, db), set())
+        rows[1] = packet("OP_WearChange", struct.pack("<H6IB", 42, 0, 0, 0, 0, 0, 20, 1))
+        self.assertEqual(check(rows, db), {"wear_changes"})
+
+    def test_absolute_report_without_references(self):
+        session = dict(loot=loot.session([packet("OP_ZoneEntry", spawn())], lambda r: r["opcode"], roster(), 2, ZONE))
+        self.assertEqual([d["check"] for d in sc.compare(dict(rounds=[{}, session]), [], rounds=2)],
+                         ["round2.loot_guaranteed"])
+        run = dict(clients={"Clientab": dict(sessions=[session])})
+        self.assertEqual([d["check"] for d in sc.compare_two_zoning(run, [])], ["Clientab.session1.loot_guaranteed"])
+
+    def test_exact_body_preserves_fixed_armor_and_hero_model(self):
+        db = dict(qeynos2=ZONE, loot=roster(True))
+        def facts(raw):
+            row = packet("OP_ZoneEntry", raw)
+            return dict(entry_spawns=sc.session_spawns([row], lambda r: r["opcode"], db, "zone", 100)[1])
+        base = facts(spawn(full=True))
+        raw = bytearray(spawn(True, 123, 64, 12, 20))
+        diffs = []
+        sc.spawn_checks(facts(raw), [base], lambda k, *_: diffs.append(k))
+        self.assertFalse(diffs)
+        equip = len(raw) - 20 - 216
+        for offset in (equip + 36, equip + 36 + 12):
+            changed = raw.copy()
+            changed[offset] = 1
+            sc.spawn_checks(facts(changed), [base], lambda k, *_: diffs.append(k))
+        self.assertEqual(diffs, ["spawn_bodies", "spawn_bodies"])

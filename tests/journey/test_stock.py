@@ -27,8 +27,16 @@ NAMES.update({"0x0010": "OP_CombatAbility", "0x0011": "OP_Animation", "0x0012": 
 OPS = {v: k for k, v in NAMES.items()}
 
 
-ROSTER = {"qeynos2": [dict(id=10865, x=0, y=0, entries=[dict(name="a_large_rat", chance=100, level=1)])],
+SPAWNS = {"qeynos2": [dict(id=10865, x=0, y=0, entries=[dict(name="a_large_rat", chance=100, level=1)])],
           "qeytoqrg": [dict(id=4451, x=0, y=0, entries=[dict(name="a_large_rat", chance=100, level=1)])]}
+
+
+SPAWNS["qeytoqrg"][0]["entries"].append(dict(name="fixture_rat", chance=100, level=1))
+NPC = dict.fromkeys(SC.loot.TEXTURES, 0) | dict(level=1, race=36, loottable_id=1, light=0,
+    armortint_id=0, armortint_red=0, armortint_green=0, armortint_blue=0, skip_global_loot=1)
+LOOT = dict(npcs=[dict(NPC, name=n) for n in ("fixture_rat", "a_large_rat")], drops=[], tints=[], tables=[
+    dict(id=1, mincash=0, maxcash=1, avgcoin=0, min_expansion=-1, max_expansion=-1)], **{"global": []})
+ROSTER = dict(SPAWNS, loot=LOOT)
 
 
 def app(t, stream, direction, name, body="", client=1):
@@ -294,11 +302,12 @@ def zone_entry(name: str) -> str:
 
 
 def spawn(name: str, entity: int) -> str:
-    body = bytearray(name.encode() + bytes(266))
+    player = name.startswith("Client")
+    body = bytearray(name.encode() + bytes(422 if player else 266))
     n = len(name)
     struct.pack_into("<I", body, n + 1, entity)
     body[n + 5] = 1
-    body[n + 10] = 1
+    body[n + 10] = 0 if player else 1
     body[n + 24] = 1  # one body type
     struct.pack_into("<I", body, n + 65, 36)  # NPC race with weapon-only equipment
     return body.hex()
@@ -508,8 +517,7 @@ class TwoClients(unittest.TestCase):
                          {"Clientab.peer_seen", "Clientcd.spawn_ids", "Clientcd.zone_sessions", "Clientcd.peer_seen", "Clientcd.target",
                           "Clientcd.target_answered", "Clientcd.world_server_types_missing",
                           "Clientcd.zone_server_types_missing"})
-        self.assertEqual(SC.compare_two(rust, []), [{"check": "references", "run": "two clients",
-                                                      "native": "no two-client reference"}])
+        self.assertEqual(SC.compare_two(rust, []), [])
 
     def test_zoning_world_and_quit_login_follow_the_character(self):
         rows = two_client_rows() + [
@@ -807,8 +815,7 @@ class TwoZoning(unittest.TestCase):
         self.assertEqual((first["round"]["zone_session"], second["round"]["zone_session"]), (33, 23))
         self.assertEqual((first["round"]["return_s"], second["round"]["return_s"]), (0.7, 0.7))
         self.assertEqual(SC.compare_two_zoning(native, [native]), [])
-        self.assertEqual(SC.compare_two_zoning(native, []),
-                         [{"check": "references", "run": "two clients in two zones", "native": "no reference"}])
+        self.assertEqual(SC.compare_two_zoning(native, []), [])
 
     def test_return_profile_fields_compare_independently(self):
         """HP and endurance must be what the Hills last sent; the level is compared on its own."""
@@ -984,7 +991,8 @@ class Copy(unittest.TestCase):
             root = Path(tmp) / "stock-client"
             (root / "references-zoning/incomplete").mkdir(parents=True)
             (root / "references-zoning/incomplete/transcript.jsonl").write_text("")
-            (root / "references-zoning/incomplete/spawn-roster.json").write_text(json.dumps(ROSTER))
+            (root / "references-zoning/incomplete/spawn-roster.json").write_text(json.dumps(SPAWNS))
+            (root / "references-zoning/incomplete/loot-roster.json").write_text(json.dumps(LOOT))
             (root / "prepared.json").write_text("{}")
             (root / "patch_RoF2.conf").write_text("")
             args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--server", "/s", "--zoning"])
@@ -1130,7 +1138,8 @@ class TwoZoningRun(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("")
         if "references-two-zoning" in path.parts:
-            path.with_name("spawn-roster.json").write_text(json.dumps(ROSTER))
+            path.with_name("spawn-roster.json").write_text(json.dumps(SPAWNS))
+            path.with_name("loot-roster.json").write_text(json.dumps(LOOT))
         return path
 
     def test_missing_or_conflicting_reference_roster_names_the_file(self):
@@ -1145,8 +1154,18 @@ class TwoZoningRun(unittest.TestCase):
         path.unlink()
         with self.assertRaisesRegex(host.UsageError, "b/spawn-roster.json"):
             stock.stock_run(self.args)
-        path.write_text(json.dumps(dict(ROSTER, qeynos2=[])))
+        path.write_text(json.dumps(dict(SPAWNS, qeynos2=[])))
         with self.assertRaisesRegex(host.UsageError, f"differs between {first.parent} and {second.parent}"):
+            stock.stock_run(self.args)
+
+    def test_missing_or_conflicting_loot_roster_names_the_file(self):
+        self.transcript(self.root / "references-two-zoning/a/transcript.jsonl")
+        path = self.transcript(self.root / "references-two-zoning/b/transcript.jsonl").with_name("loot-roster.json")
+        path.unlink()
+        with self.assertRaisesRegex(host.UsageError, "cannot read loot roster.*b/loot-roster.json"):
+            stock.stock_run(self.args)
+        path.write_text(json.dumps(dict(LOOT, npcs=[])))
+        with self.assertRaisesRegex(host.UsageError, "loot-roster.json differs between"):
             stock.stock_run(self.args)
 
     def test_rust_refuses_a_reference_without_both_paths(self):
