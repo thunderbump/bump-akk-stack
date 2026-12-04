@@ -300,7 +300,11 @@ approach(){
 # it closes in by /loc without auto attack, so the kicks are the player's only damage until /attack on.
 kick(){ T kick_$1; xdotool key --delay 80 3; }
 kick_round(){
-  approach 1268 1265.8 0.2
+  # Kick reaches 14.0 units, y 1265.4 on x -925, and from y 1274.1 the client cannot see the rat and refuses every
+  # Kick itself (Rust run 20261204T151904Z: a fourth 0.2 s tap moved 6.75 units, from 1267.4). So 0.2 s taps to
+  # y 1262, then 0.05 s taps (at most 3.2 units each, as the shared fight's) to 1266: the player ends in 1266-1269.2.
+  approach 1262 1262 0.2
+  approach 1266 1266 0.05
   kick 1
   # The client sends the next Kick once its reuse time is over (8.5 s after the first in the exploration run), and
   # the chat log lags by seconds, so press once a second for 11 s: exactly one more Kick goes out.
