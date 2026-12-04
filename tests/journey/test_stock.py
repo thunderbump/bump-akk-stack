@@ -550,6 +550,29 @@ class SharedFight(unittest.TestCase):
         checks = [(d["check"], d["run"]) for d in SC.compare_shared(run, [ref])]
         self.assertIn(("Clientab.zone_server_types_missing", ["OP_MobRename"]), checks)
 
+    def test_review_mutations_are_caught(self):
+        """Review round 1 (PR #97): conflicting killers, what the death set clears, and what the swing was."""
+        def facts(clear="05000000", action="05"):
+            return self.facts(extra=[(83, "s2c", "OP_XTargetResponse", "05000000", 13),
+                                     (83, "s2c", "OP_XTargetResponse", clear, 23),
+                                     (82, "s2c", "OP_Animation", f"4d00{action}0a", 23),
+                                     (82, "s2c", "OP_Animation", "4e00050a", 13)])
+        ref = facts()
+        checks = lambda run: [d["check"] for d in SC.compare_shared(run, [ref])]
+        self.assertEqual(checks(facts()), [])
+        both = facts()
+        both["clients"]["Clientcd"]["shared"]["final_blow"] = "self"  # each client claims the kill
+        self.assertIn("final_blows", checks(both))
+        self.assertIn("Clientcd.death_set_payloads_without_exp", checks(facts(clear="05000000ff")))
+        self.assertIn("Clientcd.peer_animation_actions", checks(facts(action="0f")))
+
+    def test_a_reply_logged_before_its_target_at_the_same_time_counts(self):
+        """Rows sharing a timestamp are not in causal order (Rust 20261204T102014Z)."""
+        f = self.facts(extra=[(80.0, "s2c", "OP_MobHealth", "4f0064", 23)])
+        rows_first = [r for r in f["clients"]["Clientcd"]["shared"]["sequence"] if "target reply" in r]
+        self.assertTrue(f["clients"]["Clientcd"]["shared"]["target_answered"])
+        self.assertEqual(len(rows_first), 1)
+
     def test_requires_two_clients_and_excludes_zoning_and_relog(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "stock-client"

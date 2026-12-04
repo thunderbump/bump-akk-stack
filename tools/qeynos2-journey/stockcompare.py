@@ -790,14 +790,16 @@ def shared_round(zone, world, nm, labels, player, peer):
     targets = [r for r in zone if r["dir"] == "c2s" and nm(r) in ("OP_TargetMouse", "OP_TargetCommand") and r_entity(r)]
     target = targets[-1] if targets else None
     entity = r_entity(target) if target else None
-    fight = zone[zone.index(target):] if target else []
+    # By time, not row order: rows sharing a timestamp are not in causal order (Rust 20261204T102014Z logged the
+    # server's OP_MobHealth reply, and its ack of the target, before the target at the same t).
+    fight = [r for r in zone if r["t"] >= target["t"]] if target else []
     on = [r["t"] for r in fight if r["dir"] == "c2s" and nm(r) == "OP_AutoAttack" and r["body"].startswith("01")]
     death = next((r for r in fight if on and r["t"] >= on[-1] and r["dir"] == "s2c"
                   and nm(r) == "OP_Death" and r_entity(r) == entity), None)
     out = target_facts(fight, nm, labels)
     out.update(target_id=entity, attack_on=len(on), attack_on_t=on[-1] if on else None, kill_s=None,
                death=bool(death), death_t=None, final_blow=None, death_fields=None, death_set=[], exp_update=None,
-               after_death=[], attack_off_s=None, damage={}, animation={})
+               after_death=[], attack_off_s=None, target_clear_s=None, damage={}, animation={}, animation_actions={})
     out.update(camp_facts(world, zone, nm))
     if death:
         d = death["t"]
@@ -816,10 +818,15 @@ def shared_round(zone, world, nm, labels, player, peer):
         out.update(death_t=d, kill_s=round(d - on[-1], 2), final_blow=who, death_fields=format_death(body, entity, who),
                    death_tick=[nm(r) for r in tick[:tick.index(death)]],
                    death_set=[nm(r) for r in burst], death_set_end_t=max(r["t"] for r in burst),
+                   death_set_payloads=sorted([nm(r), r.get("body") or ""] for r in burst if nm(r) in ID_FREE_PAYLOADS),
                    exp_update=next((r["body"] for r in burst if nm(r) == "OP_ExpUpdate"), None))
         off = next((r for r in fight if r["dir"] == "c2s" and nm(r) == "OP_AutoAttack" and r["t"] >= d
                     and r["body"].startswith("00")), None)
         out["attack_off_s"] = round(off["t"] - d, 3) if off else None
+        # The client drops its target itself: its OP_TargetMouse to 0 (native 0.18-0.43 s after OP_Death).
+        clear = next((r for r in fight if r["dir"] == "c2s" and nm(r) == "OP_TargetMouse" and r["t"] >= d
+                      and not r_entity(r)), None)
+        out["target_clear_s"] = round(clear["t"] - d, 3) if clear else None
         # OP_HPUpdate is the player's own regeneration tick after the rat hit it (native 20261204T093637Z): a timer.
         out["after_death"] = [nm(r) for r in fight if r["dir"] == "s2c" and d + DEATH_SET_S < r["t"] <= d + 2
                               and nm(r) not in DEATH_TIMERS and nm(r) != "OP_HPUpdate"]
@@ -833,8 +840,13 @@ def shared_round(zone, world, nm, labels, player, peer):
             if nm(r) == "OP_Damage" and len(payload) >= 4:
                 source = roles.get(int.from_bytes(payload[2:4], "little"), "other")
                 counts, key = out["damage"], f"{source}->{first}"
-            elif nm(r) == "OP_Animation" and len(payload) >= 2:
-                counts, key = out["animation"], first  # Animation_Struct carries only the source
+            elif nm(r) == "OP_Animation" and len(payload) >= 3:
+                # Animation_Struct (rof2_structs.h:1454): the source and its action, 05 a monk's swing, 08 the rat's
+                actions = out["animation_actions"].setdefault(first, [])
+                if f"{payload[2]:02x}" not in actions:
+                    actions.append(f"{payload[2]:02x}")
+                    actions.sort()
+                counts, key = out["animation"], first
             else:
                 continue
             counts[key] = counts.get(key, 0) + 1
@@ -936,6 +948,9 @@ def shared_facts(transcript, names, characters, fight_cap, roster):
 # The death set's experience packets: native sends them to the top damager only (OP_SimpleMessage is its
 # "You gain experience" line).
 EXP_PACKETS = ("OP_SimpleMessage", "OP_ExpUpdate")
+# Death-set packets whose bodies carry no spawn ID, so they compare across servers byte for byte: the rest state, the
+# extended-target clear, the id-0 OP_DeleteSpawn and the experience message.
+ID_FREE_PAYLOADS = ("OP_RestState", "OP_XTargetResponse", "OP_DeleteSpawn", "OP_SimpleMessage")
 CHANCE_TYPES = {"OP_Damage", "OP_SimpleMessage", "OP_AggroMeterUpdate"}
 
 
@@ -946,6 +961,14 @@ def death_set_without_exp(shared):
 
 def exp_packets(shared):
     return sorted(op for op in shared["death_set"] if op in EXP_PACKETS)
+
+
+def payloads_without_exp(shared):
+    return [p for p in shared.get("death_set_payloads", []) if p[0] not in EXP_PACKETS]
+
+
+def exp_payloads(shared):
+    return [p for p in shared.get("death_set_payloads", []) if p[0] in EXP_PACKETS]
 
 
 def peer_damage_sent(shared):
@@ -976,6 +999,9 @@ def compare_shared(run, references):
     gets_exp = lambda s: s["exp_update"] is not None
     check_agreed(check, "experience_recipients", sum(gets_exp(v["shared"]) for v in run["clients"].values()),
                  [sum(gets_exp(v["shared"]) for v in r["clients"].values()) for r in references])
+    # Both clients are sent the same OP_Death: one sees the final blow as its own, the other as the other player's.
+    blows = lambda f: sorted(str(v["shared"]["final_blow"]) for v in f["clients"].values())
+    check_agreed(check, "final_blows", blows(run), [blows(r) for r in references])
     for c in run["characters"]:
         mine = run["clients"][c]
         shared = mine["shared"]
@@ -1008,19 +1034,22 @@ def compare_shared(run, references):
         # apart from the experience packets (native runs 2-4).
         for key, value in (("target", None), ("target_answered", None), ("attack_on", None), ("death", None),
                            ("death_set_without_exp", death_set_without_exp), ("after_death", None),
-                           ("logout_set", None), ("peer_damage_sent", peer_damage_sent)):
+                           ("logout_set", None), ("peer_damage_sent", peer_damage_sent),
+                           ("death_set_payloads_without_exp", payloads_without_exp),
+                           # what the other player's swings looked like: its animation actions (native: 05)
+                           ("peer_animation_actions", lambda v: v.get("animation_actions", {}).get("peer", []))):
             get = value or (lambda v, key=key: v.get(key))
             check_agreed(client_check, key, get(shared), [get(v) for v in every])
         # The other player where it is: its last relayed position within a unit of its own (native: 0.0-0.1).
         check_agreed(client_check, "peer_position_current",
                      shared.get("peer_position_offset") is not None and shared["peer_position_offset"] <= 1.0,
                      [v.get("peer_position_offset") is not None and v["peer_position_offset"] <= 1.0 for v in every])
+        if all(v.get("target_clear_s") is not None for v in every):
+            clear = shared.get("target_clear_s")
+            client_check("target_clear_within_1s", clear is not None and clear <= ATTACK_OFF_S, True)
         if all(v["attack_off_s"] is not None for v in every):
             off = shared["attack_off_s"]
             client_check("attack_off_within_1s", off is not None and off <= ATTACK_OFF_S, True)
-        # Native sends the other player's swings as OP_Animation only, no OP_Damage (native runs 1-4).
-        if all(v["animation"].get("peer", 0) > 0 for v in every):
-            client_check("peer_swings_seen", shared["animation"].get("peer", 0) > 0, True)
         # The final blow: the death's fields and the sequence name the killer as self or peer.
         role = shared["final_blow"]
         blow = [v for v in every if v["final_blow"] == role]
@@ -1035,7 +1064,8 @@ def compare_shared(run, references):
         if not exp:
             client_check("experience_pool", gets_exp(shared), "no reference with this role")
         else:
-            check_agreed(client_check, "exp_packets", exp_packets(shared), [exp_packets(v) for v in exp])
+            for key, get in (("exp_packets", exp_packets), ("exp_payloads", exp_payloads)):
+                check_agreed(client_check, key, get(shared), [get(v) for v in exp])
         same = [v["shared"]["exp_update"] for v in theirs if gets_exp(v["shared"]) == gets_exp(shared)]
         if same:
             check_agreed(client_check, "exp_update", shared["exp_update"], same)
