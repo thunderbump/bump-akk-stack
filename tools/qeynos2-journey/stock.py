@@ -319,6 +319,10 @@ def stock_run(args) -> int:
     if shared and (not two or zoning or args.relog):
         raise H.UsageError("--shared-fight requires --clients 2 and cannot be used with --zoning or --relog")
     two_zoning = two and zoning
+    kick, retarget = getattr(args, "kick", False), getattr(args, "target_change", False)
+    if (kick or retarget) and (two or zoning or args.relog or (kick and retarget)):
+        raise H.UsageError("--kick and --target-change are one-client modes: not together, nor with --clients 2, "
+                           "--zoning or --relog")
     if zoning and args.relog:
         raise H.UsageError("--zoning cannot be used with --relog")
     if two and args.relog:
@@ -333,6 +337,8 @@ def stock_run(args) -> int:
     suffix = ("-two" if two else "") + ("-zoning" if zoning else "")
     if shared:
         suffix = "-two-shared"
+    if kick or retarget:
+        suffix = "-kick" if kick else "-target-change"
     reference_dir = root / f"references{suffix}"
     found = sorted(p for p in reference_dir.glob("*") if (p / "transcript.jsonl").is_file())
     roster = read_roster(found[0]) if found else None
@@ -433,6 +439,8 @@ def stock_run(args) -> int:
                     argv += ["--env", f"ENTER_DELAY={os.environ['ENTER_DELAY']}"]
             if two_zoning:
                 argv += ["--env", "TWO_ZONES=1"]
+            if kick or retarget:
+                argv += ["--env", "KICK=1" if kick else "TARGET_CHANGE=1"]
             if zoning and n == 1:
                 argv += ["--env", "ZONING=1"]
             argv += ["--entrypoint", "/stock/session.sh", args.image]

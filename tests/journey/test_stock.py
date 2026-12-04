@@ -21,6 +21,8 @@ import stockcompare as SC  # noqa: E402
 NAMES = {"0x000d": "OP_ZoneEntry", "0x000c": "OP_ExpUpdate", "0x000b": "OP_ClientUpdate", "0x0001": "OP_TargetMouse", "0x0002": "OP_MobHealth", "0x0003": "OP_AutoAttack", "0x0004": "OP_Death",
          "0x0005": "OP_DeleteSpawn", "0x0006": "OP_Camp", "0x0007": "OP_Logout", "0x0008": "OP_CancelTrade",
          "0x0009": "OP_WorldClientReady", "0x000a": "OP_Damage", "0x000e": "OP_ZoneChange", "0x000f": "OP_SendCharInfo"}
+NAMES.update({"0x0010": "OP_CombatAbility", "0x0011": "OP_Animation", "0x0012": "OP_TargetCommand",
+              "0x0013": "OP_SimpleMessage"})
 OPS = {v: k for k, v in NAMES.items()}
 
 
@@ -82,6 +84,62 @@ class Compare(unittest.TestCase):
                                              final_heading_offset=0, hit_heading_matches=True, hits_facing=True, positions=[[-1, 0]],
                                              motion=[[0, 0, 0, 0, 0]], updates=1))
         self.assertEqual(SC.compare(native, [native]), [])
+
+    def test_kick_reply(self):
+        rows = session_rows(native=True)
+        request = app(10.5, "zone", "c2s", "OP_CombatAbility", struct.pack("<III", 2, 100, 30).hex())
+        reply = app(10.52, "zone", "s2c", "OP_Damage", struct.pack("<HHBIi17x", 2, 0x4d, 30, 0xffff, 3).hex())
+        rows += [request, reply, app(10.52, "zone", "s2c", "OP_Animation", "4d00010a"),
+                 app(10.52, "zone", "s2c", "OP_MobHealth", "02005a")]
+        native = self.facts(sorted(rows, key=lambda r: r["t"]))
+        self.assertEqual(native["rounds"][0]["kicks"], [dict(request="target 640000001e000000", reply_s=0.02,
+                         damage=3, outcome="hit", force=0.0, reply_tail="00" * 13, animation=["010a"], health_reply=True,
+                         interval_s=None)])
+        self.assertEqual(SC.compare(native, [native]), [])
+        missing = self.facts(sorted((r for r in rows if r != reply), key=lambda r: r["t"]))
+        self.assertIn("kick.answered_within_1s", {d["check"] for d in SC.compare(missing, [native])})
+        big = dict(reply, body=struct.pack("<HHBIi17x", 2, 0x4d, 30, 0xffff, 9).hex())  # above native's 2.0 x base 3
+        heavy = self.facts(sorted([big if r is reply else r for r in rows], key=lambda r: r["t"]))
+        self.assertIn("kick.damage_within_1_6", {d["check"] for d in SC.compare(heavy, [native])})
+        # A second Kick left unanswered is listed, not a crash.
+        again = [app(11.5, "zone", "c2s", "OP_CombatAbility", request["body"])]
+        once = self.facts(sorted(rows + again, key=lambda r: r["t"]))
+        self.assertIn("kick.answered_within_1s", {d["check"] for d in SC.compare(once, [native])})
+        # A killing Kick: native's final blow is OP_Death killed by the player, with no OP_Damage.
+        death = next(r for r in rows if r.get("opcode") == OPS["OP_Death"])
+        killing = [app(21.5, "zone", "c2s", "OP_CombatAbility", request["body"]),
+                   dict(death, body=(struct.pack("<II", 2, 0x4d) + bytes(16) + struct.pack("<i", 4) + bytes(4)).hex())]
+        killed = self.facts(sorted([r for r in rows if r is not death] + killing, key=lambda r: r["t"]))
+        last = killed["rounds"][0]["kicks"][-1]
+        self.assertEqual((last["outcome"], last["damage"]), ("kill", 4))
+        self.assertIsInstance(SC.compare(native, [killed]), list)  # a killing Kick in a reference: compared, no crash
+
+    def test_target_change_requires_swings_after_switch_and_retarget(self):
+        rows = session_rows(native=True)
+        for r in rows:
+            if r.get("opcode") == OPS["OP_Death"]:
+                r["body"] += "4d000000"
+        rows += [app(10.5, "zone", "c2s", "OP_TargetCommand", "03000000"),
+                 app(10.6, "zone", "s2c", "OP_TargetCommand", "03000000"),
+                 app(10.7, "zone", "c2s", "OP_TargetMouse", "03000000"),
+                 app(10.8, "zone", "s2c", "OP_MobHealth", "030064"),
+                 app(16, "zone", "c2s", "OP_TargetMouse", "00000000"),
+                 app(21, "zone", "c2s", "OP_TargetMouse", "02000000"),
+                 app(21.1, "zone", "s2c", "OP_MobHealth", "020050")]
+        swings = [app(t, "zone", "s2c", "OP_SimpleMessage", "7c0000002f01000000000000") for t in (12, 15)]
+        native = self.facts(sorted(rows + swings, key=lambda r: r["t"]))
+        change = native["rounds"][0]["target_change"]
+        self.assertEqual((change["switch_swing_s"], change["switch_swings"], change["swings_while_cleared"]),
+                         (1.5, 2, 0))
+        self.assertEqual(SC.compare(native, [native]), [])
+        stopped = self.facts(sorted((r for r in rows if r.get("opcode") != OPS["OP_Death"]), key=lambda r: r["t"]))
+        checks = {d["check"] for d in SC.compare(stopped, [native]) if d["check"].startswith("target_change.")}
+        self.assertEqual(checks, {"target_change.switch_swing_within_3.5s", "target_change.switch_swings_at_least_2",
+                                  "target_change.retarget_swing_within_3.5s"})
+        # A swing that still lands on the first rat while the other is targeted.
+        wrong = app(13, "zone", "s2c", "OP_Damage", struct.pack("<HHB", 2, 0x4d, 0).hex() + "00" * 27)
+        kept = self.facts(sorted(rows + swings + [wrong], key=lambda r: r["t"]))
+        self.assertIn("target_change.other_swings_while_switched", {d["check"] for d in SC.compare(kept, [native])})
 
     def test_facing_requires_a_turn_and_matching_hit_headings(self):
         rows = session_rows(native=True)

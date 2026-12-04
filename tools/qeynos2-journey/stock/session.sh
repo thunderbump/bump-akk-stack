@@ -17,6 +17,8 @@
 # crosses into the Hills, targets with F8, fights and camps there.
 # SHARED_FIGHT=1 has Clientcd enter during the solo kill's respawn, then both fight the respawn and camp.
 # ENTER_DELAY is the interval from the solo chat timestamp to the Enter World click (default 7.0 s).
+# KICK=1 (stock-run --kick) kicks the rat twice before /attack on; TARGET_CHANGE=1 (stock-run --target-change)
+# switches to the other rat at the first hit, clears the target, then targets the rat again (central-k2i1).
 # Writes /out/network-before.txt, network-after.txt, timeline.txt, summary.txt (key=value; the last line is
 # result=pass, result=fail step=NAME, or, when eqgame.exe had already exited at the failed step NAME,
 # result=fail step=client_exited exit_status=N at=NAME), screenshots, chatlog.txt, dbg.txt.
@@ -216,7 +218,7 @@ target_rat target
 fight(){
   r=$1; slain_before=$(chat | grep -c "You have slain")
   if [ "$r" = shared ]; then peer_before=$(chat | grep -c "has been slain by"); fi
-  T attack_on_$r; cmd "/attack on"
+  if [ "$2" != noattack ]; then T attack_on_$r; cmd "/attack on"; fi
   if [ "${TWO_ZONES:-0}" = 1 ] && [ "${ZONING:-0}" != 1 ]; then touch /barrier/$CHAR.attack; fi
   taps=0; seen=$(chat | grep -c "too far away"); behind=$(chat | grep -c "cannot see your target")
   start=$(date +%s); kill=missing
@@ -292,7 +294,68 @@ approach(){
 # 3.2 units; some move nothing) while below 1269.5, so it ends in 1269.5-1272.7. Clientcd, about 30 away after its
 # walk, takes 0.2 s taps to y >= 1268 or until Clientab holds it 3.1-3.5 units behind (native runs 2-6), so at
 # 1266.0 or more, and fails below 1265.8 (13.6 units).
-if [ "$shared" = 1 ]; then
+# Kick (stock-run --kick, central-k2i1): hotbar button 3 is Kick (Clientab_nativeq2.ini Page1Button3=J30, skill 30).
+# The client itself refuses a Kick out of range ("Your target is too far away, get closer!") or inside its own reuse
+# time, and sends nothing (native exploration run 20261204T115418Z), so the flow kicks only in range. After the walk
+# it closes in by /loc without auto attack, so the kicks are the player's only damage until /attack on.
+kick(){ T kick_$1; xdotool key --delay 80 3; }
+kick_round(){
+  approach 1268 1265.8 0.2
+  kick 1
+  # The client sends the next Kick once its reuse time is over (8.5 s after the first in the exploration run), and
+  # the chat log lags by seconds, so press once a second for 11 s: exactly one more Kick goes out.
+  for i in $(seq 11); do sleep 1; kick press_$i; done
+  sleep 2; shot kicks
+  [ "$(chat | grep -c "You have slain")" -ge 1 ] || fight 1
+}
+# Target change (stock-run --target-change, central-k2i1): after the first hit on spawn 10865, target spawn 10863
+# (a_large_rat001) without a new /attack on, clear the target, then target 10865 again with F8 (the nearest NPC).
+# The chat log lags by seconds (1.7 s in native exploration run 20261204T124934Z) and the next swing comes 3 s after
+# the first, so the first hit is read from the target bar: its right end turns dark once the rat is below full health.
+first_hit(){
+  T attack_on_swing; cmd "/attack on"
+  taps=0; seen=$(chat | grep -c "too far away"); next=0; start=$(date +%s)
+  while [ $(( $(date +%s) - start )) -lt $CAP ]; do
+    xwd -root -silent | convert xwd:- /tmp/h.png
+    [ "$(convert /tmp/h.png -crop 6x4+556+510 -format "%[fx:(mean.r-mean.b)<0.05?1:0]" info:)" = 1 ] && break
+    far=$(chat | grep -c "too far away")
+    if [ $far -gt $seen ] && [ $taps -lt 12 ] && [ "$(date +%s)" -ge $next ]; then
+      taps=$((taps + 1)); T tap_swing_${taps}_down; xdotool keydown Up; sleep 0.3; xdotool keyup Up
+      seen=$far; next=$(( $(date +%s) + 3 ))
+    fi
+    sleep 0.3
+  done
+  T first_hit_seen; shot first-hit
+  S "first_hit_taps=$taps"
+  [ $(( $(date +%s) - start )) -lt $CAP ] || fail first_hit
+}
+fastcmd(){ xdotool key --delay 40 Return; sleep 0.2; xdotool type --delay 40 "$1"; sleep 0.1; xdotool key --delay 40 Return; }
+# full_bar: the target bar's right end is red, so the target is at full health (spawn 10863, not the hit 10865).
+full_bar(){ xwd -root -silent | convert xwd:- /tmp/f.png
+  [ "$(convert /tmp/f.png -crop 6x4+556+510 -format "%[fx:(mean.r-mean.b)>0.25?1:0]" info:)" = 1 ]; }
+change_round(){
+  first_hit
+  # Typed at 25 ms a key, the name lost a character once ("I don't see anyone by that name", native run
+  # 20261204T141156Z): retry once while the bar still shows the hit rat.
+  for try in 1 2; do
+    T target_other_$try; fastcmd "/tar a_large_rat001"; sleep 1; xdotool mousemove 700 250; sleep 0.3
+    full_bar && break
+  done
+  # A server that ignores /tar (no OP_TargetCommand echo) leaves the client on 10865: carry on, so the comparison
+  # lists the switch's differences.
+  full_bar && switched=1 || switched=0
+  shot 10-other; S "target_other_tries=$try target_other_switched=$switched"
+  sleep 7
+  T target_clear; xdotool key --delay 80 Escape; sleep 1; shot 11-cleared; sleep 5
+  T target_again; xdotool key --delay 80 F8; sleep 1; xdotool mousemove 700 250; sleep 0.3; shot 12-again
+  fight 1 noattack
+}
+
+if [ "${KICK:-0}" = 1 ]; then
+  kick_round
+elif [ "${TARGET_CHANGE:-0}" = 1 ]; then
+  change_round
+elif [ "$shared" = 1 ]; then
   if [ "$AFTER_PEER" = 0 ]; then
     peerwait charselect 600 || fail peer_charselect
     fight solo

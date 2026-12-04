@@ -1105,6 +1105,11 @@ def parser() -> argparse.ArgumentParser:
                       help="cross into Qeynos Hills, target the fixture mob and cross back to camp. With --clients 2, "
                            "Clientab fights and camps in the Hills while Clientcd does so in Qeynos2. "
                            "Incompatible with --relog.")
+    srun.add_argument("--kick", action="store_true",
+                      help="one client: close in on the rat, Kick it twice (the client's own reuse apart), then kill it (central-k2i1)")
+    srun.add_argument("--target-change", action="store_true",
+                      help="one client: mid-fight, target the other rat, clear the target and re-target, without a new "
+                           "/attack on (central-k2i1)")
     srun.set_defaults(func=stock.command_stock_run)
     prep = sub.add_parser("prepare-image", help="load the runtime image into the harness data root")
     prep.add_argument("--archive", required=True)

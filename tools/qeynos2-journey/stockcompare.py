@@ -33,6 +33,13 @@ from fixture import HILLS_ZONE_NAME, ZONE_NAME
 
 CAMP_TO_LOGOUT = (29.5, 30.5)  # native 29.99-30.09 s (the client's 30 s countdown)
 TARGET_REPLY_S = 1.0  # native answered in 16-38 ms
+KICK_REPLY_S = 1.0
+KICK_BURST_S = 0.005
+TARGET_SWING_S = 3.5  # one 3 s swing round plus slack
+MIN_SWITCH_SWINGS = 2
+# A Kick hit at level 1: Kick's base damage 3 (Combat:KickBaseDamage) times native's mitigation roll, 0.1-2.0, rounded,
+# at least 1 (bf50825 zone/attack.cpp:1037-1107, MeleeMitigation); native 1-6. A miss is 0.
+KICK_HIT_DAMAGE = (1, 6)
 FACING_TURN_S = 1.0
 FACING_HEADING = 2.0  # 512 units per circle
 ATTACK_OFF_S = 1.0  # native 47-191 ms after OP_Death
@@ -177,6 +184,76 @@ def bearing_offset(heading, xy, player):
     return 256 - (bearing - heading + 256) % 512
 
 
+def kick_facts(requests, s2c, entity, player, body):
+    kicks = []
+    previous = None
+    for request in requests:
+        t = request["t"]
+        packet = body(request)
+        reply = next((r for r in s2c("OP_Damage") if t <= r["t"] <= t + KICK_REPLY_S
+                      and len(body(r)) >= 13 and struct.unpack_from("<HHB", body(r)) == (entity, player, 30)), None)
+        # A killing Kick: native sends the final blow as OP_Death, killed by the player, with no OP_Damage.
+        death = None if reply else next((r for r in s2c("OP_Death") if t <= r["t"] <= t + KICK_REPLY_S
+                                         and len(body(r)) >= 28 and struct.unpack_from("<II", body(r)) == (entity, player)), None)
+        kick = dict(request="target " + packet[4:].hex() if r_entity(request) == entity else packet.hex(),
+                    interval_s=round(t - previous, 3) if previous is not None else None,
+                    reply_s=None, damage=None, outcome=None, force=None, reply_tail=None, animation=[], health_reply=False)
+        if reply:
+            at = reply["t"]
+            damage = struct.unpack_from("<i", body(reply), 9)[0]
+            kick.update(reply_s=round(at - t, 3), damage=damage, outcome="hit" if damage > 0 else "miss",
+                        # The force (body[13:17]) is a roll: native sets it only on a hit that wins Combat:MeleePushChance,
+                        # otherwise its static packet keeps the last force (bf50825 zone/attack.cpp:4511-4553). Reported.
+                        force=round(struct.unpack_from("<f", body(reply), 13)[0], 3), reply_tail=body(reply)[17:].hex(),
+                        animation=sorted(body(r)[2:].hex() for r in s2c("OP_Animation")
+                                         if abs(r["t"] - at) <= KICK_BURST_S
+                                         and int.from_bytes(body(r)[:2], "little") == player),
+                        health_reply=any(abs(r["t"] - at) <= KICK_BURST_S
+                                         and int.from_bytes(body(r)[:2], "little") == entity
+                                         for r in s2c("OP_MobHealth")))
+        if death:
+            at = death["t"]
+            kick.update(reply_s=round(at - t, 3), damage=struct.unpack_from("<i", body(death), 24)[0], outcome="kill",
+                        animation=sorted(body(r)[2:].hex() for r in s2c("OP_Animation")
+                                         if abs(r["t"] - at) <= KICK_BURST_S
+                                         and int.from_bytes(body(r)[:2], "little") == player))
+        kicks.append(kick)
+        previous = t
+    return kicks
+
+
+def target_change_facts(switch, target, on, c2s, s2c, player, labels, body):
+    other, entity = r_entity(switch), r_entity(target)
+    start, back = switch["t"], target["t"]
+    clear = next((r["t"] for r in c2s("OP_TargetMouse") if start < r["t"] < back and r_entity(r) == 0), None)
+    command = next((r for r in c2s("OP_TargetCommand") if start <= r["t"] < back and r_entity(r) == other), None)
+    echo = any(command["t"] <= r["t"] <= command["t"] + TARGET_REPLY_S and body(r) == body(command)
+               for r in s2c("OP_TargetCommand")) if command else None
+    health = any(start <= r["t"] <= start + TARGET_REPLY_S and int.from_bytes(body(r)[:2], "little") == other
+                 for r in s2c("OP_MobHealth"))
+    # "Your target is too far away, get closer!": SimpleMessage_Struct string TARGET_TOO_FAR (124), colour
+    # Chat::TooFarAway (303) (bf50825 common/patches/rof2_structs.h:3677).
+    too_far = [r["t"] for r in s2c("OP_SimpleMessage") if body(r)[:8] == struct.pack("<II", 124, 303)]
+    hits = [(r["t"], int.from_bytes(body(r)[:2], "little")) for r in s2c("OP_Damage")
+            if len(body(r)) >= 4 and int.from_bytes(body(r)[2:4], "little") == player]
+    until = clear if clear is not None else back
+    switched = [t for t in too_far + [t for t, victim in hits if victim == other] if start <= t < until]
+    # A swing still landing on the first rat while the other is targeted is not native's (native: none).
+    wrong = sum(start < t < until and victim != other for t, victim in hits)
+    while_clear = sum(clear <= t < back for t in too_far + [t for t, _ in hits]) if clear is not None else None
+    death = next((r for r in s2c("OP_Death") if r["t"] >= back and r_entity(r) == entity), None)
+    end = death["t"] if death else math.inf
+    resumed = [t for t, victim in hits if victim == entity and back <= t <= end]
+    if death and int.from_bytes(body(death)[4:8], "little") == player:
+        resumed.append(end)
+    return dict(switch_to=labels.get(other, f"entity {other}"), switch_answered=health, switch_echo=echo,
+                switch_swing_s=min(switched) - start if switched else None, switch_swings=len(switched),
+                other_swings_while_switched=wrong,
+                cleared=clear is not None, swings_while_cleared=while_clear,
+                retarget_swing_s=min(resumed) - back if resumed else None,
+                attack_on_after_switch=sum(start <= r["t"] <= end for r in on))
+
+
 def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: float, labels: dict) -> dict:
     """One zone session that camped: its target, attack, kill, attack off, camp and logout, and the return."""
     out = {"zone_session": port}
@@ -195,11 +272,21 @@ def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: f
         out["target_answered"] = bool(replies)
     on = [r for r in c2s("OP_AutoAttack") if body(r)[:1] == b"\x01"]
     out["attack_on"] = len(on)
-    if on and entity is not None:
-        start = on[-1]["t"]
+    abilities = c2s("OP_CombatAbility")
+    if abilities:
+        requests = [r for r in abilities if targets and r["t"] >= targets[0]["t"]]
+        out["kicks"] = kick_facts(requests, s2c, entity, player_spawn_id(zone, nm), body)
+    switch = next((r for r in targets if on and r["t"] >= on[0]["t"] and r_entity(r) != entity), None)
+    if switch:
+        out["target_change"] = target_change_facts(switch, target, on, c2s, s2c, player_spawn_id(zone, nm), labels, body)
+    # The fight starts at the attack on; with none, at a Kick (two Kicks can rarely kill the rat in stock-run --kick).
+    kicks_at = [r["t"] for r in abilities if r_entity(r) == entity]
+    if (on or kicks_at) and entity is not None:
+        start = on[-1]["t"] if on else kicks_at[0]
         deaths = [r for r in s2c("OP_Death") if int.from_bytes(body(r)[:2], "little") == entity and r["t"] >= start]
         gone = [r for r in s2c("OP_DeleteSpawn") if int.from_bytes(body(r)[:2], "little") == entity and r["t"] >= start]
-        out["facing"] = facing_facts(zone, nm, entity, start, deaths[0]["t"] if deaths else None)
+        # Facing's fight starts at the earliest Kick, if before the attack on (stock-run --kick kicks first).
+        out["facing"] = facing_facts(zone, nm, entity, min([start] + kicks_at), deaths[0]["t"] if deaths else None)
         out["death"] = bool(deaths)
         end = deaths[0]["t"] if deaths else (gone[0]["t"] if gone else None)
         out["kill_s"] = round(end - start, 2) if end is not None else None
@@ -443,6 +530,35 @@ def round_checks(mine: dict, theirs: list[dict], check, prefix: str = "") -> Non
     check(prefix + "character_select_within_2s", back is not None and back <= RETURN_S, True)
 
 
+def combat_mode_checks(mine, theirs, check, prefix):
+    if all("kicks" in ref for ref in theirs):
+        name = prefix + "kick."
+        kicks = mine.get("kicks", [])
+        refs = [ref["kicks"] for ref in theirs]
+        check_agreed(check, name + "count", len(kicks), [len(r) for r in refs])
+        for field, key in (("request", "requests"), ("animation", "animation")):
+            check_agreed(check, name + key, [k[field] for k in kicks], [[k[field] for k in r] for r in refs])
+        check(name + "answered_within_1s", bool(kicks) and all(k["reply_s"] is not None for k in kicks), True)
+        check(name + "damage_within_1_6", all(k["damage"] is None or k["damage"] == 0
+                                              or KICK_HIT_DAMAGE[0] <= k["damage"] <= KICK_HIT_DAMAGE[1] for k in kicks), True)
+        # Native sends the target's health after every Kick hit and after no miss, and every reference Kick reply
+        # carries the same bytes after the force (heading, pitch and the rest).
+        check(name + "health_after_hits", all(k["health_reply"] == (k["outcome"] == "hit") for k in kicks
+                                              if k["outcome"] in ("hit", "miss")), True)
+        check_agreed(check, name + "reply_tails", sorted({k["reply_tail"] for k in kicks if k["reply_tail"]}),
+                     [sorted({k["reply_tail"] for k in r if k["reply_tail"]}) for r in refs])
+    if all("target_change" in ref for ref in theirs):
+        name = prefix + "target_change."
+        change = mine.get("target_change", {})
+        for key in ("switch_to", "switch_answered", "switch_echo", "other_swings_while_switched", "cleared",
+                    "swings_while_cleared", "attack_on_after_switch"):
+            check_agreed(check, name + key, change.get(key), [r["target_change"][key] for r in theirs])
+        for event in ("switch_swing", "retarget_swing"):
+            delay = change.get(event + "_s")
+            check(name + event + "_within_3.5s", delay is not None and delay <= TARGET_SWING_S, True)
+        check(name + "switch_swings_at_least_2", change.get("switch_swings", 0) >= MIN_SWITCH_SWINGS, True)
+
+
 def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
     """Differences between a run's facts and every reference's first ``rounds`` rounds (1, or 2 with stock-run
     --relog), as {check, run, native} rows. Round 2's checks are named ``round2.<check>``. References may play more
@@ -467,6 +583,7 @@ def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
             prefix = f"round{i + 1}." if i else ""
             spawn_checks(mine, theirs, check, prefix)
             round_checks(mine, theirs, check, prefix)
+            combat_mode_checks(mine, theirs, check, prefix)
             facing = mine.get("facing", {})
             name = prefix + "facing."
             check(name + "engaged", facing.get("engagement"), True)
