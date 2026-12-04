@@ -192,7 +192,8 @@ fight(){
   r=$1; slain_before=$(chat | grep -c "You have slain")
   T attack_on_$r; cmd "/attack on"
   if [ "${TWO_ZONES:-0}" = 1 ] && [ "${ZONING:-0}" != 1 ]; then touch /barrier/$CHAR.attack; fi
-  taps=0; seen=$(chat | grep -c "too far away"); start=$(date +%s); kill=missing
+  taps=0; seen=$(chat | grep -c "too far away"); behind=$(chat | grep -c "cannot see your target")
+  start=$(date +%s); kill=missing
   while [ $(( $(date +%s) - start )) -lt $CAP ]; do
     [ "$(chat | grep -c "You have slain")" -gt $slain_before ] && { kill=seen; break; }
     # A server that sends no death message: the rat just leaves the target window. Give the message 2 s, then move on.
@@ -209,7 +210,13 @@ fight(){
     far=$(chat | grep -c "too far away")
     if [ $far -gt $seen ] && [ $taps -lt 12 ]; then
       seen=$far; taps=$((taps+1)); T tap${r}_${taps}_down; xdotool keydown Up; sleep 0.3; xdotool keyup Up; T tap${r}_${taps}_up
-      sleep 3.5; seen=$(chat | grep -c "too far away")
+      sleep 3.5; seen=$(chat | grep -c "too far away"); behind=$(chat | grep -c "cannot see your target")
+    # A tap that carried the client past the rat leaves it behind ("You cannot see your target"): two clients on the
+    # CPU render at 5-12 fps, so a 0.3 s press moves at least a 200 ms frame (central-iezo final runs 1 and 2). Back
+    # up past it, so it is in front again; the same cap of 12 taps.
+    elif [ "$(chat | grep -c "cannot see your target")" -gt $behind ] && [ $taps -lt 12 ]; then
+      taps=$((taps+1)); T back${r}_${taps}_down; xdotool keydown Down; sleep 0.3; xdotool keyup Down; T back${r}_${taps}_up
+      sleep 3.5; seen=$(chat | grep -c "too far away"); behind=$(chat | grep -c "cannot see your target")
     else sleep 1; fi
   done
   T fight_end_${r}_kill_$kill; shot fight-end-$r

@@ -680,6 +680,41 @@ tail(){
                 if code == 3:
                     self.assertIn("result=fail step=network", (Path(tmp) / "summary.txt").read_text())
 
+    def test_the_fight_backs_up_past_a_rat_it_overshot(self):
+        """session.sh's fight(), its tools stubbed: a forward tap that leaves the rat behind ("You cannot see your
+        target") is followed by a back-up tap; a fight that never overshoots taps only forward."""
+        script = (Path(stock.STOCK_DIR) / "session.sh").read_text()
+        start = script.index("fight(){")
+        fight = script[start:script.index("\n}\n", start) + 3]
+        for overshoot, keys in ((True, ["keydown Up", "keyup Up", "keydown Down", "keyup Down"]),
+                                (False, ["keydown Up", "keyup Up"])):
+            with self.subTest(overshoot=overshoot), tempfile.TemporaryDirectory() as tmp:
+                # The chat log grows as the stubbed client acts; the clock advances one second per date call. An
+                # overshot rat is behind: the client logs "You cannot see your target." every second until it backs up.
+                after_up = f"touch {tmp}/behind" if overshoot else "echo 'You have slain a large rat!' >> $LOG"
+                shell = f"""
+CAP=90; CHAR=Clientab; LOG={tmp}/chat; : > $LOG; echo 0 > {tmp}/clock
+chat(){{ cat $LOG; }}; T(){{ :; }}; shot(){{ :; }}; sleep(){{ :; }}; xwd(){{ :; }}; convert(){{ echo 0; }}
+S(){{ echo "$1" >> {tmp}/summary.txt; }}
+date(){{
+  n=$(cat {tmp}/clock); echo $((n+1)) > {tmp}/clock
+  [ $n = 2 ] && echo "Your target is too far away, get closer!" >> $LOG
+  [ -e {tmp}/behind ] && echo "You cannot see your target." >> $LOG
+  echo $n
+}}
+cmd(){{ :; }}
+xdotool(){{
+  echo "$1 $2" >> {tmp}/keys
+  [ "$1 $2" = "keyup Up" ] && {after_up}
+  [ "$1 $2" = "keyup Down" ] && rm {tmp}/behind && echo "You have slain a large rat!" >> $LOG
+  return 0
+}}
+{fight}fight 1
+"""
+                self.assertEqual(subprocess.run(["sh", "-c", shell]).returncode, 0)
+                self.assertEqual((Path(tmp) / "keys").read_text().split("\n")[:-1], keys)
+                self.assertEqual(stock.summary(Path(tmp) / "summary.txt")["kill1"], "seen")
+
     def test_a_client_that_exited_is_reported_with_its_exit_status(self):
         """session.sh's fail(), run with its tools stubbed: a dead client is named, a live one fails at its step."""
         script = (Path(stock.STOCK_DIR) / "session.sh").read_text()
