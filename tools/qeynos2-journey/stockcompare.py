@@ -100,6 +100,7 @@ def stream_facts(rows: list[dict], app: list[dict], nm, streams: tuple[str, ...]
     return out
 
 
+MID_ENTRY_AFTER_READY_S = 1.0
 DEATH_TIMERS = ("OP_ClientUpdate", "OP_AggroMeterTargetInfo", "OP_AggroMeterUpdate")
 
 
@@ -846,7 +847,9 @@ def mid_entry(first, second, world, clients, nm):
     enter = request(world, "OP_EnterWorld")
     t = respawn["t"] if respawn else None
     reached = None not in (ze, t, ready) and ze < t < ready
-    end = clients[1]["shared"]["death_t"]
+    # The entry only: from OP_ZoneEntry to a second after OP_ClientReady, where native flushes what it held back
+    # (native run 1, 20261204T083151Z: the respawn's OP_ZoneEntry 20 ms after ClientReady). Later fight packets vary.
+    end = ready + MID_ENTRY_AFTER_READY_S if ready is not None else None
     delivered = []
     if respawn and None not in (ze, ready, end):
         entity = spawn_entity(respawn)
@@ -940,4 +943,7 @@ def compare_shared(run, references):
             client_check("attack_off_within_1s", off is not None and off <= ATTACK_OFF_S, True)
         if all(v["damage"].get("peer->target", 0) > 0 for v in pool):
             client_check("peer_attacks_seen", shared["damage"].get("peer->target", 0) > 0, True)
+        # Native sends the other player's swings as OP_Animation only, no OP_Damage (native run 1, 20261204T083151Z).
+        if all(v["animation"].get("peer", 0) > 0 for v in pool):
+            client_check("peer_swings_seen", shared["animation"].get("peer", 0) > 0, True)
     return differences

@@ -264,6 +264,21 @@ if [ "$shared" = 1 ]; then
     fight solo
     wait_after_slain "$(cat /barrier/$CHAR.slain)" 12 respawn
     target_rat target_respawn
+  else
+    # Close in before the shared attack, so both clients swing from the start: Clientab stands about 6 units from
+    # the rat after its solo kill, while the walk leaves Clientcd about 30 away (native run 1, 20261204T083151Z, it
+    # was still approaching when Clientab killed). Tap forward until /loc reads y >= SHARED_Y (the rat is at y 1279;
+    # a 0.3 s tap moves 9-12 units), at most 4 taps.
+    taps=0
+    while :; do
+      cmd "/loc"; sleep 1.5
+      y=$(chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is \([-0-9.]*\),.*/\1/')
+      [ "$(awk "BEGIN{print ($y >= ${SHARED_Y:-1265})}")" = 1 ] || [ $taps = 4 ] && break
+      taps=$((taps + 1)); T approach_${taps}_down; xdotool keydown Up; sleep 0.3; xdotool keyup Up; T approach_${taps}_up
+      sleep 1
+    done
+    S "approach_y=$y approach_taps=$taps"
+    [ "$(awk "BEGIN{print ($y >= ${SHARED_Y:-1265})}")" = 1 ] || fail approach
   fi
   touch /barrier/$CHAR.target
   peerwait target 300 || fail peer_target

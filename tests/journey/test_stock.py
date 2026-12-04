@@ -493,8 +493,8 @@ class SharedFight(unittest.TestCase):
         self.assertTrue(f["shared_kill"])
         self.assertTrue(f["mid_entry"]["reached"])
         self.assertEqual(f["mid_entry"]["phase"], "before_req_client_spawn")
-        self.assertEqual(f["mid_entry"]["delivered"], [["OP_NewSpawn", "before_ready", -3],
-                                                      ["OP_Death", "after_ready", 18]])
+        # The entry only: the shared death, 18 s after ClientReady, is past the window.
+        self.assertEqual(f["mid_entry"]["delivered"], [["OP_NewSpawn", "before_ready", -3]])
         self.assertFalse(self.facts(respawn_t=65)["mid_entry"]["reached"])
         a, b = (f["clients"][c]["shared"] for c in f["characters"])
         self.assertEqual((a["final_blow"], b["final_blow"]), ("self", "peer"))
