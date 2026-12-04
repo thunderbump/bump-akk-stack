@@ -388,10 +388,12 @@ def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None,
         reply = mine.get("zone_change_reply_s")
         check(f"{prefix}.zone_change_reply_within_1s", reply is not None and reply <= ZONE_CHANGE_REPLY_S, True)
     first = mine.get("first_position") or []
-    # y exactly where every reference agrees; z within one 1/8 step of it (FIRST_Z_STEP).
+    # y and z exactly where every reference agrees, except a start pose's z, which may be one 1/8 step lower
+    # (FIRST_Z_STEP). Arrivals stay exact: native's were all z 4.0.
     ok, expected = agreed([(s.get("first_position") or [])[1:] for s in theirs])
+    step = FIRST_Z_STEP if previous is None else 0.0
     if ok and not (len(first) == 3 and len(expected) == 2 and first[1] == expected[0]
-                   and abs(first[2] - expected[1]) <= FIRST_Z_STEP):
+                   and expected[1] - step <= first[2] <= expected[1]):
         check(f"{prefix}.first_position_yz", first[1:], expected)
     if previous is None:
         check_agreed(check, f"{prefix}.first_position_x", first[:1], [(s.get("first_position") or [])[:1] for s in theirs])

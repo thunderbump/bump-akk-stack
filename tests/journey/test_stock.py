@@ -409,6 +409,15 @@ class StartPose(unittest.TestCase):
         self.assertEqual(checks([-925.0, 1194.0, 3.0]), [])
         self.assertEqual(checks([-925.0, 1194.0, 2.875]), ["s.first_position_yz"])
         self.assertEqual(checks([-925.0, 1194.125, 3.125]), ["s.first_position_yz"])
+        self.assertEqual(checks([-925.0, 1194.0, 3.25]), ["s.first_position_yz"])  # never higher
+
+    def test_an_arrival_stays_exact(self):
+        """Native's Hills and Qeynos2 arrivals were all z 4.0."""
+        out = []
+        SC.zoning_session_checks({"first_position": [-625.0, -220.0, 3.875]},
+                                 [{"first_position": [-625.0, -220.0, 4.0]}], {"last_position": [-625.0, 1400.0, 4.0]},
+                                 lambda name, value, expected: out.append(name) if value != expected else None, "s")
+        self.assertEqual(out, ["s.first_position_yz"])
 
 
 def two_zoning_rows() -> list[dict]:
