@@ -198,7 +198,9 @@ fight(){
     # A server that sends no death message: the rat just leaves the target window. Give the message 2 s, then move on.
     if [ $(( $(date +%s) - start )) -gt 4 ]; then
       xwd -root -silent | convert xwd:- /tmp/t.png
-      gone=$(convert /tmp/t.png -crop 150x4+412+510 -format "%[fx:(mean.r-mean.b)<0.05?1:0]" info:)
+      # The bar's first 6 pixels: they stay red down to the last hit point (an 11 HP rat at 1 HP is 9%), while the
+      # whole bar's mean read a 1 HP rat as gone (central-iezo native run 5, 20261204T000743Z).
+      gone=$(convert /tmp/t.png -crop 6x4+412+510 -format "%[fx:(mean.r-mean.b)<0.05?1:0]" info:)
       if [ "$gone" = 1 ]; then
         sleep 2; [ "$(chat | grep -c "You have slain")" -gt $slain_before ] && kill=seen || kill=target_gone_no_slain_message
         break
