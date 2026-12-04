@@ -220,9 +220,9 @@ PARITY_SWITCHES = ("no_day_night_spawns", "no_npc_movement", "no_aggro", "no_npc
                    "no_loot", "no_npc_quests")
 
 # What a stock-client hold's NPCs do, the same on both servers (Brian, 2026-12-02, for the scripted client);
-# hold manifests copy it. Both zones carry their full spawn content (central-w70t). native.content_sql gives every
-# spawn pathgrid 0 (no spawn has a roam box) and every NPC type aggro radius 0, and npc_type 2011 FleeingImmunity
-# (special ability 21). The Rust server mirrors that fixture (bump-eqemu-rust central-oftr). Positions are the
+# hold manifests copy it. Both zones carry their full spawn content (central-w70t). The parity switches give every
+# spawn pathgrid 0 (no spawn has a roam box) and every NPC type an aggro and assist radius of 1 and no NPC-to-NPC
+# aggro, and native.content_sql gives npc_type 2011 FleeingImmunity (special ability 21). The Rust server mirrors that fixture (bump-eqemu-rust central-oftr). Positions are the
 # spawn points: a native rat settles to the ground (z 9.0 to 4.375) and turns to face its attacker in combat.
 # Names and entities are native's: spawngroup 7678 also spawns 10862 and 10864, which come first.
 HOLD_FIXTURE = {
