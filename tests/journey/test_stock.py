@@ -87,10 +87,10 @@ class Compare(unittest.TestCase):
 
     def test_kick_reply(self):
         rows = session_rows(native=True)
-        request = app(1.5, "zone", "c2s", "OP_CombatAbility", struct.pack("<III", 2, 100, 30).hex())
-        reply = app(1.52, "zone", "s2c", "OP_Damage", struct.pack("<HHBIi17x", 2, 0x4d, 30, 0xffff, 3).hex())
-        rows += [request, reply, app(1.52, "zone", "s2c", "OP_Animation", "4d00010a"),
-                 app(1.52, "zone", "s2c", "OP_MobHealth", "02005a")]
+        request = app(10.5, "zone", "c2s", "OP_CombatAbility", struct.pack("<III", 2, 100, 30).hex())
+        reply = app(10.52, "zone", "s2c", "OP_Damage", struct.pack("<HHBIi17x", 2, 0x4d, 30, 0xffff, 3).hex())
+        rows += [request, reply, app(10.52, "zone", "s2c", "OP_Animation", "4d00010a"),
+                 app(10.52, "zone", "s2c", "OP_MobHealth", "02005a")]
         native = self.facts(sorted(rows, key=lambda r: r["t"]))
         self.assertEqual(native["rounds"][0]["kicks"], [dict(request="target 640000001e000000", reply_s=0.02,
                          damage=3, outcome="hit", reply_tail="00" * 17, animation=["010a"], health_reply=True,

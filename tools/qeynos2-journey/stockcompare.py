@@ -264,7 +264,9 @@ def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: f
         start = on[-1]["t"]
         deaths = [r for r in s2c("OP_Death") if int.from_bytes(body(r)[:2], "little") == entity and r["t"] >= start]
         gone = [r for r in s2c("OP_DeleteSpawn") if int.from_bytes(body(r)[:2], "little") == entity and r["t"] >= start]
-        out["facing"] = facing_facts(zone, nm, entity, start, deaths[0]["t"] if deaths else None)
+        # The fight starts at the attack on, or at an earlier Kick (stock-run --kick kicks before /attack on).
+        kicked = [r["t"] for r in abilities if r_entity(r) == entity and r["t"] < start]
+        out["facing"] = facing_facts(zone, nm, entity, min([start] + kicked), deaths[0]["t"] if deaths else None)
         out["death"] = bool(deaths)
         end = deaths[0]["t"] if deaths else (gone[0]["t"] if gone else None)
         out["kill_s"] = round(end - start, 2) if end is not None else None
