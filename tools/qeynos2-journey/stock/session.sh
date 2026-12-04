@@ -14,8 +14,10 @@
 # NPC with F8, wait for each other's target, and exit (no fight, no camp).
 # TWO_ZONES=1 (stock-run --clients 2 --zoning) gives ZONING=1 only to Clientab. Clientcd fights in
 # Qeynos2 and touches /barrier/Clientcd.attack after /attack on. Clientab waits for that marker, then
-# crosses into the Hills, targets with F8, fights and camps there.
-# SHARED_FIGHT=1 has Clientcd enter during the solo kill's respawn, then both fight the respawn and camp.
+# crosses into the Hills, targets with F8 and fights; once Clientcd is back at character select after its camp
+# (/barrier/Clientcd.camped), it backs up into Qeynos2 (BACK_CAP s, default 40) and camps there.
+# SHARED_FIGHT=1 has Clientcd enter during the solo kill's respawn, then both fight the respawn and camp: Clientcd
+# first (/barrier/Clientcd.camp), Clientab CAMP_STAGGER s later (default 5).
 # ENTER_DELAY is the interval from the solo chat timestamp to the Enter World click (default 7.0 s).
 # KICK=1 (stock-run --kick) kicks the rat twice before /attack on; TARGET_CHANGE=1 (stock-run --target-change)
 # switches to the other rat at the first hit, clears the target, then targets the rat again (central-k2i1).
@@ -91,7 +93,10 @@ camp(){
   T camp_$r; cmd "/camp"
   waitfor dbg "completed camping" $r 60 || fail camp_$r
   waitfor dbg "Starting char select" $((r + 1)) 60 || fail charselect_after_camp_$r
-  T charselect_after_camp_$r; sleep 8; shot charselect-after-camp-$r
+  T charselect_after_camp_$r
+  # Two zones: Clientab crosses back to Qeynos2 only once Clientcd has left it (central-4ahh).
+  if [ "${TWO_ZONES:-0}" = 1 ] && [ "${ZONING:-0}" != 1 ]; then touch /barrier/$CHAR.camped; fi
+  sleep 8; shot charselect-after-camp-$r
 }
 
 # leave: Quit at character select returns the client to server select. A client that crashed while loading character
@@ -375,6 +380,20 @@ elif [ "$shared" = 1 ]; then
   fight shared
 else
   fight 1
+fi
+# Two zones (central-4ahh, for central-lhyc): Clientab, level 2 after its Hills kill, backs up over the Hills line
+# into Qeynos2 once Clientcd is back at character select, so the return meets no other player, and camps there.
+if [ "${TWO_ZONES:-0}" = 1 ] && [ "${ZONING:-0}" = 1 ]; then
+  T wait_peer_camped; peerwait camped 600 || fail peer_camped
+  T cross_back; CROSS_CAP=${BACK_CAP:-40} cross Down cross_back
+  waitfor chat "You have entered" 3 150 || fail zonein_back
+  T zonein_back_logged; sleep 10; shot 09-back
+fi
+# Shared fight (central-4ahh, for central-vvlo): Clientcd camps first; Clientab camps CAMP_STAGGER s later, so Clientab
+# is still in the zone when Clientcd's camp completes, and Clientcd when Clientab sits to camp.
+if [ "$shared" = 1 ]; then
+  if [ "$AFTER_PEER" = 1 ]; then touch /barrier/$CHAR.camp
+  else T wait_peer_camp; peerwait camp 120 || fail peer_camp; sleep "${CAMP_STAGGER:-5}"; fi
 fi
 camp 1
 [ "${RELOG:-0}" = 1 ] || leave

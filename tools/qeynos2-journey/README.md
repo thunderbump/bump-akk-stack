@@ -578,6 +578,15 @@ Spawn 4326 (a field or giant field rat, by roll) is 87 units from the arrival, 4
     whole reply (destination zone, success 1, no position), the target's name and native's health reply, the camp;
     the start pose (session 1's first position) and each arrival's y and z (-220, 4 in the Hills; 1395, 4 back
     in Qeynos2); the start's z may be one 1/8 step lower (central-iezo); the logout set; the login and world disconnects answered;
+  - the entry profile per session (central-4ahh, for central-lhyc): `OP_PlayerProfile`'s level (byte 22), `cur_hp`
+    (byte 948) and endurance (the u32 12 bytes before the 64-byte name's length field), from bf50825
+    `common/patches/rof2.cpp` `ENCODE(OP_PlayerProfile)`. The level exact where every reference agrees, and the max
+    HP of the first own `OP_HPUpdate` after `OP_ClientReady` (`ready_max_hp`: 31 at level 1, 58 at level 2). HP and
+    endurance after a crossing are what the previous session last told the client in its own `OP_HPUpdate` and
+    `OP_EnduranceUpdate` (`profile_hp_carried`, `profile_endurance_carried`), because the fight's damage is a roll;
+    on the first entry, exact where every reference agrees (31 HP, endurance 0). In the exploration run
+    (`20261204T190405Z`) the return carried 35 of 58 HP and 43 endurance, the Hills' last values. Each is its own
+    check, so a varying HP never hides the level;
   - bounded: the zone-change reply within 1 s (native 7-33 ms); each arrival's x within 1 unit of the x the client
     crossed at (native: the crossing x on the 1/8 grid, -628.125 after backing up from -628.2); camp to logout
     29.5-30.5 s; character select within 2 s of `OP_Logout`;
@@ -654,22 +663,26 @@ The hold is `run --variant hold --sealed --second-account --zoning`: both accoun
 | Clientab's start | (-625, 1300, 3.125), heading 0. Native: both characters are created at the seed by the shared `start_zones` row; after both seed clients exit, the guest writes Clientab's `character_data` x, y, z and heading and checks them (`seed_character`, `zoning_start` evidence). Rust: the `state/clientab.pose` the zoning hold already writes. | Native's `start_zones` applies per class, race and deity, so it cannot start two identical monks in two places. The one-client `--zoning` hold keeps its `start_zones` row. |
 | Order | Clientab logs in and enters Qeynos2 first; Clientcd launches only then (`AFTER_PEER`), enters, and plays the routine. | Both players are in Qeynos2 together, so each is sent the other's spawn (`peer_seen`). |
 | Stagger | Clientab waits in Qeynos2 for Clientcd's `/attack on` (`barrier/Clientcd.attack`), then crosses (hold Up until the next `Zone Connect -- 0`, as in central-5xob). | Clientab zones while Clientcd fights; Clientab's routine in the Hills then overlaps Clientcd's kill, camp and quit. In native run 3 Clientab crossed 1.6 s after Clientcd's attack and was in the Hills 11 s before Clientcd's kill. |
-| Clientab's routine | From the zone-in point (-625, -220, 4), facing north: sit, stand, run 1.2 s, walk 1.5 s, F8, `/attack on` to the kill, camp, Quit to server select. | The one-client routine from the zone-in point. F8, because the click position is measured only for Qeynos2's spawn 10865; the Hills rat is 91 units ahead (F8 picks it in the populated Hills too). |
+| Clientab's routine | From the zone-in point (-625, -220, 4), facing north: sit, stand, run 1.2 s, walk 1.5 s, F8, `/attack on` to the kill; then the return below; camp in Qeynos2, Quit to server select. | The one-client routine from the zone-in point. F8, because the click position is measured only for Qeynos2's spawn 10865; the Hills rat is 91 units ahead (F8 picks it in the populated Hills too). |
 | Clientcd's routine | The one-client routine: sit, stand, run, walk, click spawn 10865 at (602, 500), fight, camp, Quit. | Same seed, same rat, same layout files. |
 | Hills rat | Spawn 4451 (only spawn until central-w70t), held still, FleeingImmunity (central-5xob), and now damage 1/1 and 11 HP (`ZONING_FIXTURE`), in every zoning hold. The Rust export applies the same (bump-eqemu-rust central-4s69). | The Qeynos2 rat's rules. With the dump's 39 HP, the level 1 monk missed half its swings on the level 3 rat and left it at 3 HP after 65 s (native run 2, `20261203T234626Z`); the near-empty health bar read as a despawn and the client camped mid-fight. |
+| Return after the level-up (central-4ahh, for central-lhyc) | The kill brings Clientab to level 2. It then waits until Clientcd is back at character select after its camp (`barrier/Clientcd.camped`), backs up south over the Hills line (hold Down until the next `Zone Connect -- 0`, `BACK_CAP` 40 s) and arrives in Qeynos2 at (x kept, 1395, 4), as `--zoning`'s return. It camps there. | Brian asked for a step after the level-up that zones back or relogs. Zoning back reaches the same zone-entry profile with no third character select for the client, where the known lavapipe crash happens, and takes about 20 s instead of a 30 s camp and a log-in. Waiting for Clientcd keeps the return from meeting the other player, so Qeynos2's second session is the same in every run. In the exploration run (`20261204T190405Z`) the return took about 20 s from about 80 units north of the arrival. |
 | Fight end | The "target gone" check reads the health bar's first 6 pixels, not the whole bar, in every mode. | An 11 HP rat at 1 HP (9%) left the whole bar's mean below the threshold: Clientab took it for a despawn, camped mid-fight and the camp was abandoned (native run 5, `20261204T000743Z`). The first pixels stay red to the last hit point and read -0.03 to -0.06 with no target. |
 | Clicks | Hover 0.4 s and hold 0.3 s (was 0.25 s and 0.12 s), in every mode; the routine's target step is tried up to 3 times until the red target bar shows. | Two clients share the CPU: in zone Clientcd ran at 10-12 fps and its single rat click sent nothing (native run 1, `20261203T234136Z`); at 5 fps character select its Quit press went unanswered (run 2). |
 
 - **Status:** `PASS` when both sessions passed, the hold passed, each saw the other in Qeynos2 (`peer_seen`), the
-  paths are Clientab `zone, qeytoqrg` and Clientcd `zone`, Clientab's crossing got native's success reply to the
-  Hills, and each client's camped round killed its rat within the cap and logged out.
+  paths are Clientab `zone, qeytoqrg, zone` and Clientcd `zone`, Clientab's crossings got native's success replies to
+  the Hills and back to Qeynos2, and each client's round killed its rat within the cap and logged out.
 - **Comparison** (`stockcompare.compare_two_zoning`), per client (`CHARACTER.check`), against
   `stock-client/references-two-zoning/` (promoted by hand; a Rust run refuses to start without one):
-  - the round on the session the client camped from, under the one-client rules (`round_checks`): exact sequence,
+  - the round under the one-client rules (`round_checks`): Clientab's fight in the Hills with its camp, logout and
+    return from the last Qeynos2 session (the sequence runs from the Hills target to that logout); exact sequence,
     target reply, attack on, death and death set, experience, logout set where every reference agrees; kill within
     the cap, attack off within 1 s, camp to logout 29.5-30.5 s, character select within 2 s;
   - each zone session under the zoning rules (`zoning_session_checks`): the start pose, the crossing's zone and whole
-    reply, the reply within 1 s, the Hills arrival's y and z, x kept within 1 unit;
+    reply, the reply within 1 s, each arrival's y and z, x kept within 1 unit, and the entry profile's level, HP
+    and endurance. Clientab's third session (Qeynos2, after the level-up) carries the earned level: the check for
+    central-lhyc;
   - the path, `peer_seen`, the login and world disconnects answered, and server packet types per stream (login,
     world, zone, qeytoqrg), without the timer types.
   - the stagger, measured (`stagger`): Clientab's `OP_ZoneChange` request falls between Clientcd's last
@@ -687,6 +700,11 @@ The hold is `run --variant hold --sealed --second-account --zoning`: both accoun
   - the stagger: Clientab asked to cross 3.9-4.3 s after Clientcd's attack on and 8.1-13.8 s before its kill;
   - bounded, as in the one-client run: kills 12-42 s, attack off 0.19-0.35 s, camp to logout 29.97-30.05 s,
     character select 0.78-1.14 s after `OP_Logout`.
+
+  With the return after the level-up (central-4ahh), the references are the native runs `20261204T195940Z-84552b`,
+  `201218Z-fa03a7` and `202448Z-029f17`; each compared with the other two lists no differences, and so does a fourth
+  native run (`20261204T190405Z`). In all four, Clientab's third session entered at level 2, with the HP and endurance
+  the Hills had last sent (35/43, 33/42, 31/42, 33/42) and max HP 58 at its ready.
 
 #### Two clients, one fight (central-0kxp)
 
@@ -713,7 +731,7 @@ the three references, which play it as below):
 | Positions | Both close in on the rat at (-928, 1279) by `/loc` before the shared attack, at most 8 taps each. Clientab, after F8 on the respawn (12 s after the kill second), takes 0.05 s taps while below y 1269.5, so it ends in 1269.5-1272.7. Clientcd waits for that, then takes 0.2 s taps to y >= 1268 or until Clientab holds it (a tap that moves under 0.5 units), and fails below 1265.8 (13.6 units). If its first tap moves 0.5-4 units it is still walking, so it toggles run once (held 0.3 s). | Both must swing from the start: in native run 1 Clientcd was still approaching when Clientab killed, so it never swung and only Clientab could land the kill. Melee reach is 14.0 units on both servers (bf50825 `zone/aggro.cpp:1113` `CombatRange`: the larger size, the rat's 7, squared times 4), y 1265.4 on x -925. From y 1276 the rat is too far to the side ("You cannot see your target", native run 6); 1272.8 hit (native run 1). Players do not walk through each other: on one line the second stops 3.1-3.5 units behind where it was last told the first is (native runs 2-6), and Clientab's solo kill leaves it at y 1266.6-1272.8, so Clientab must step into 1269.5-1273 for Clientcd to reach. A 0.05 s tap is at most one frame, 3.2 units. In Rust `20261204T091227Z` the run toggle after Clientcd's walk went unregistered and its taps walked 1.3-4.7 units; only the first tap is checked, since later ones can be partly blocked. |
 | Who attacks when | Each touches `barrier/CHARACTER.target`, waits for the other's, then `/attack on`: both start together. | Either can land the final blow, and each sees the other swing. |
 | Fight end | "You have slain", or "has been slain by" (the other player's kill: "a large rat has been slain by Clientab!"), or the target-gone check. Neither client sends `/attack off` after a kill: the client stops its own auto attack. | |
-| End | Each camps, then Quits to server select. | The one-client routine's end. |
+| End | Clientcd camps when its fight ends and touches `barrier/Clientcd.camp`; Clientab camps 5 s after that marker (`CAMP_STAGGER`). Each then Quits to server select. (central-4ahh, for central-vvlo.) | The one-client routine's end, staggered. Clientab is then still in the zone when Clientcd's camp completes, and Clientcd is still there when Clientab sits to camp. Without the stagger both camped within 0.8 s of each other (13 native runs), so which client was still connected at the other's logout, and got its `OP_DeleteSpawn`, varied by tens of milliseconds. |
 
 How native shares out the kill (bf50825 `zone/attack.cpp`, `NPC::Death`): `OP_Death` goes to every client and names
 the final blow as `killer_id`; the experience goes to the top damager on the hate list (`GetDamageTopOnHateList`,
@@ -721,9 +739,13 @@ the final blow's damage included), so the two can differ (native run 3: Clientcd
 experience); every client on the hate list gets its own rest state and extended-target clear (`RemoveFromTargets`).
 Native sends no client an `OP_Damage` of the other player's: each sees the other's swings as `OP_Animation`.
 
-The references (below) have each client land the final blow, and the experience go to the other player in two of
-the three. Each compared with the other two lists no differences; so do native runs 2-5 of the earlier flows
-(`references-retired/0kxp-early-flow/` holds runs 2-4). Run 6 lists Clientab's missing swing: its approach overshot.
+The central-0kxp references had each client land the final blow, and the experience go to the other player in two
+of the three. Each compared with the other two listed no differences; so did native runs 2-5 of the earlier flows
+(`references-retired/0kxp-early-flow/` holds runs 2-4). Run 6 listed Clientab's missing swing: its approach overshot.
+Since central-4ahh the references play the staggered camps (`20261204T195401Z-9e831f`, `201912Z-1a3699`,
+`203201Z-3ba4ee`); each compared with the other two lists no differences. Of the four native runs of that flow, one
+(`20261204T200628Z`) missed the mid-entry window, and so cannot be a reference. Its camps matched the
+references. The central-0kxp references are in `references-retired/pre-4ahh-shared/`.
 
 - **Status:** `PASS` when both sessions passed, the hold passed, each saw the other (`peer_seen`) in one zone session,
   both were sent the shared target's `OP_Death` within the fight cap of the later attack on, the mid-entry case was
@@ -759,7 +781,26 @@ the three. Each compared with the other two lists no differences; so do native r
     last two share a tick, in either order): two `OP_ClientUpdate`s about 3.2 s before it, then `OP_ClientUpdate`
     and the held `OP_ZoneEntry` 20-40 ms after it;
   - per character: the zone-entry spawn list, `peer_seen`, the login and world disconnects answered;
-  - bounded: the kill within the cap, camp to logout 29.5-30.5 s, character select within 2 s.
+  - bounded: the kill within the cap, camp to logout 29.5-30.5 s, character select within 2 s;
+  - the other player's camp (`peer_camp`, central-4ahh, for central-vvlo), per character: the id-masked bodies of
+    the `OP_SpawnAppearance`s naming the camper from its sit (its own type 14, value 110, just before `OP_Camp`) to
+    its `OP_Logout`, and of the `OP_DeleteSpawn`s naming it after its `OP_Camp`, each exact where every reference
+    agrees (with the stagger: both get the sit twice, `0e006e000000`; Clientab also gets `000001`); each sit relay
+    within 0.5 s of the sit (native 0.01-0.04 s, 13 shared runs); a delete 0-0.5 s after the camper's `OP_Logout`
+    (native 0.01-0.05 s). Native relays the sit in `Handle_OP_SpawnAppearance` (bf50825
+    `zone/client_packet.cpp:14815`, `:14848`) and sends the delete when the camp completes (`zone/mob.cpp:5555`);
+  - the standing re-send (`standing_resend`, central-4ahh, for central-lzdq), per character. Native sends a player
+    that is not moving to the clients near it every 10 s: `OP_ClientUpdate` with zero deltas and animation 0
+    (bf50825 `zone/client_process.cpp:115`, `Client::BroadcastPositionUpdate` in `zone/client.cpp:13155`); a
+    client's own update is relayed only when its position, deltas or animation change (`Handle_OP_ClientUpdate`).
+    A window is a stretch in which the other player's own updates stay at one position, while this client is in the
+    zone (from its `OP_ClientReady` to its last packet), at least 20 s long. Checks: at least one window; the
+    longest silence in each (from its start, between the updates about the other player, to its end) at most
+    10.3 s; the gaps between updates more than 2.5 s after the stop, apart from the first (it may start at this
+    client's own entry update), 9.9-10.2 s; those updates motionless and within 1 unit (x, y, z) of the other's own position.
+    Calibrated on the 31 native two-client runs on disk on 2026-12-04 (`--clients 2` and shared fight, 62 windows):
+    longest silence 8.75-10.04 s, gaps 9.99-10.04 s, and 0-4 relays in the first 2.5 s after a stop. The zone's
+    `client_update_range` limit is not reached: the players stand within 50 units of each other.
 - **Reported, not checked:** the hit and swing counts; the same-tick packets before `OP_Death` (`death_tick`: with two
   attackers native sends the last swing round in the death's tick, such as `OP_Animation`, `OP_PlayerStateAdd`,
   `OP_TargetHoTT`, `OP_HPUpdate` and the rat's `OP_Damage`; native run 3); the solo kill's death set.
@@ -906,8 +947,12 @@ tick in one death set, now left out:
 | `references/` (one client and `--relog`) | `20261204T044234Z-e926fa`, `050127Z-0482ba`, `052024Z-2ffe12` |
 | `references-zoning/` | `20261204T043851Z-9cb724`, `045746Z-c05a1d`, `051642Z-0958e7` |
 | `references-two/` | `20261204T044725Z-bc7436`, `050632Z-ea1180`, `052521Z-d563f3` |
-| `references-two-zoning/` | `20261204T045133Z-ad56ad`, `051039Z-075043`, `052929Z-04c566` |
-| `references-two-shared/` (central-0kxp) | `20261204T094934Z-f16eac`, `095502Z-182f7e`, `100057Z-40d255` |
+| `references-two-zoning/` (central-4ahh: the return after the level-up) | `20261204T195940Z-84552b`, `201218Z-fa03a7`, `202448Z-029f17` |
+| `references-two-shared/` (central-4ahh: the staggered camps) | `20261204T195401Z-9e831f`, `201912Z-1a3699`, `203201Z-3ba4ee` |
+
+The two-zone and shared-fight flows changed in central-4ahh, so those references were re-recorded with the flows
+of Stack `8d2ea32`. Their earlier references are in `references-retired/pre-4ahh-two-zoning/` (central-w70t's) and
+`references-retired/pre-4ahh-shared/` (central-0kxp's).
 
 Earlier fixture versions, each found by a native run: v1 left loot worn (spawn bytes varied with the roll); v2 left
 loot carried (a light source changed the light byte); v3 left aggro on (an aggro radius of 0 loads as 70: a Hills

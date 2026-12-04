@@ -16,7 +16,8 @@ It also lists the server packet types every reference sent and the run did not, 
 except timer-driven types (``TIMER_TYPES``). ``zoning_facts``/``compare_zoning`` do the same for the zoning run
 (central-5xob), ``two_facts``/``compare_two`` for two clients (central-enys), and ``two_zoning_facts``/
 ``compare_two_zoning`` for two clients in two zones (central-iezo): each client's rows split out (``split``), its
-path and zone transfers, and the routine on the session it camped from.
+path, zone transfers and entry profiles, and its routine: the fight with the camp, which for Clientab is in a later
+session (central-4ahh).
 """
 import json
 import math
@@ -151,14 +152,12 @@ def facing_facts(zone, nm, entity, start, end):
         elif row["dir"] == "c2s":
             player = O.decode_client_update(body)["position"]
         elif len(body) == 24 and int.from_bytes(body[:2], "little") == entity:
-            deltas, pose, rotation, animation = struct.unpack_from("<4I", body, 8)
-            heading = (pose >> 19) & 0xfff
-            _, x, y = xy = server_update_xy(body)
+            heading = (int.from_bytes(body[12:16], "little") >> 19) & 0xfff
+            _, x, y, motion = server_update_xy(body)
+            xy = (x, y)
             if t < start:
                 continue
             offset = bearing_offset(heading / 4, xy, player)
-            motion = (signed_bits(deltas >> 13, 13), signed_bits(animation >> 10, 13),
-                      signed_bits(deltas, 13), signed_bits(rotation, 10), signed_bits(animation, 10))
             updates.append((t, offset, (x, y), motion))
 
     if engagement is None:
@@ -181,7 +180,7 @@ def bearing_offset(heading, xy, player):
     server_update_xy) to the player's position; None while either is unknown."""
     if xy is None or player is None:
         return None
-    bearing = math.atan2(player[0] - xy[1], player[1] - xy[2]) * 256 / math.pi
+    bearing = math.atan2(player[0] - xy[0], player[1] - xy[1]) * 256 / math.pi
     return 256 - (bearing - heading + 256) % 512
 
 
@@ -258,8 +257,8 @@ def target_change_facts(switch, target, on, c2s, s2c, player, labels, body):
                 attack_on_after_switch=sum(start <= r["t"] <= end for r in on))
 
 
-def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: float, labels: dict) -> dict:
-    """One zone session that camped: its target, attack, kill, attack off, camp and logout, and the return."""
+def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: float, labels: dict, camp_zone=None) -> dict:
+    """The fight and camp routine. Clientab can camp in a separate session after its Hills fight."""
     out = {"zone_session": port}
     c2s = lambda n: [r for r in zone if r["dir"] == "c2s" and nm(r) == n]
     s2c = lambda n: [r for r in zone if r["dir"] == "s2c" and nm(r) == n]
@@ -312,9 +311,14 @@ def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: f
             out["hits_by_target"] = sum(1 for b in dmg if int.from_bytes(b[2:4], "little") == entity)
             off = [r for r in c2s("OP_AutoAttack") if body(r)[:1] == b"\x00" and r["t"] >= end]
             out["attack_off_s"] = round(off[0]["t"] - end, 3) if off else None
-    logout = c2s("OP_Logout")
-    out.update(camp_facts(world, zone, nm))
-    out["sequence"] = sequence(zone, nm, target, out, logout[-1]["t"] if logout else None)
+    camp_zone = zone if camp_zone is None else camp_zone
+    logout = [r for r in camp_zone if r["dir"] == "c2s" and nm(r) == "OP_Logout"]
+    out.update(camp_facts(world, camp_zone, nm))
+    events = zone
+    if zone is not camp_zone:
+        camp_ops = ("OP_Camp", "OP_Logout")
+        events = [r for r in zone if nm(r) not in camp_ops] + [r for r in camp_zone if nm(r) in camp_ops]
+    out["sequence"] = sequence(events, nm, target, out, logout[-1]["t"] if logout else None)
     updates = [O.decode_client_update(body(r)) | {"t": r["t"]} for r in c2s("OP_ClientUpdate")]
     if updates:
         out["first_position"], out["last_position"] = updates[0]["position"], updates[-1]["position"]
@@ -618,6 +622,33 @@ def zone_change(row: dict) -> dict | None:
             "unknown": [unknown068, unknown072, unknown096]}
 
 
+def entry_profile(zone, nm):
+    """Read RoF2 level and HP from the fixed prefix, and endurance just before the length-prefixed name
+    (bf50825 common/patches/rof2.cpp ENCODE(OP_PlayerProfile))."""
+    body = next((bytes.fromhex(r["body"]) for r in zone if r["dir"] == "s2c" and nm(r) == "OP_PlayerProfile"), b"")
+    name = next((bytes.fromhex(r["body"])[4:].split(b"\0")[0] for r in zone
+                 if r["dir"] == "c2s" and nm(r) == "OP_ZoneEntry"), b"")
+    name_length = body.find(struct.pack("<I", 64) + name + b"\0") if name else -1
+    return dict(level=body[22] if len(body) > 22 else None,
+                cur_hp=struct.unpack_from("<I", body, 948)[0] if len(body) >= 952 else None,
+                endurance=struct.unpack_from("<I", body, name_length - 12)[0] if name_length >= 12 else None)
+
+
+def vitals(zone, nm):
+    """The player's HP and endurance as this session told the client: the max HP of the first own OP_HPUpdate after
+    OP_ClientReady, and the last own OP_HPUpdate's and OP_EnduranceUpdate's current values (RoF2 SpawnHPUpdate_Struct,
+    bf50825 common/patches/rof2_structs.h:1679: spawn id, cur_hp, max_hp; EnduranceUpdate: cur_end first)."""
+    player = player_spawn_id(zone, nm)
+    ready = next((r["t"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientReady"), None)
+    hp = [(r["t"], struct.unpack_from("<hIi", bytes.fromhex(r["body"]))) for r in zone if r["dir"] == "s2c"
+          and nm(r) == "OP_HPUpdate" and len(r.get("body") or "") >= 20]
+    hp = [(t, cur, top) for t, (who, cur, top) in hp if who == player]
+    end = [struct.unpack_from("<I", bytes.fromhex(r["body"]))[0] for r in zone if r["dir"] == "s2c"
+           and nm(r) == "OP_EnduranceUpdate" and len(r.get("body") or "") >= 8]
+    return dict(ready_max_hp=next((top for t, _, top in hp if ready is not None and t >= ready), None),
+                last_hp=hp[-1][1] if hp else None, last_endurance=end[-1] if end else None)
+
+
 def zoning_session(zone: list[dict], stream: str, port: int, nm, labels: dict, initial: dict) -> dict:
     changes = [r for r in zone if nm(r) == "OP_ZoneChange"]
     request = next((r for r in reversed(changes) if r["dir"] == "c2s"), None)
@@ -625,7 +656,7 @@ def zoning_session(zone: list[dict], stream: str, port: int, nm, labels: dict, i
     updates = [O.decode_client_update(bytes.fromhex(r["body"]))["position"]
                for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate"]
     return {
-        "entry_spawns": initial, "stream": stream, "client": port,
+        "profile": entry_profile(zone, nm), "vitals": vitals(zone, nm), "entry_spawns": initial, "stream": stream, "client": port,
         "zone_change": zone_change(request) if request else None,
         "zone_change_reply": zone_change(reply) if reply else None,
         "zone_change_reply_s": round(reply["t"] - request["t"], 4) if reply else None,
@@ -677,6 +708,18 @@ def zoning_facts(transcript: Path, names: dict[str, str], roster: dict) -> dict:
 
 def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None, check, prefix: str) -> None:
     """Check a zone transfer and the position where the session started."""
+    # The entry profile (central-lhyc): the level where native agrees; HP and endurance as the previous session
+    # last told the client (native saves them at the zone change; the fight's damage is a roll), or, on the first
+    # entry, where native agrees. The max HP at OP_ClientReady shows the level's HP too.
+    profile = mine.get("profile", {})
+    check_agreed(check, f"{prefix}.profile_level", profile.get("level"), [s.get("profile", {}).get("level") for s in theirs])
+    check_agreed(check, f"{prefix}.ready_max_hp", mine.get("vitals", {}).get("ready_max_hp"),
+                 [s.get("vitals", {}).get("ready_max_hp") for s in theirs])
+    for field, label, carried in (("cur_hp", "hp", "last_hp"), ("endurance", "endurance", "last_endurance")):
+        if previous is None:
+            check_agreed(check, f"{prefix}.profile_{label}", profile.get(field), [s.get("profile", {}).get(field) for s in theirs])
+        else:
+            check(f"{prefix}.profile_{label}_carried", profile.get(field), previous.get("vitals", {}).get(carried))
     spawn_checks(mine, theirs, check, prefix + ".")
     check_agreed(check, f"{prefix}.zone_change.zone_id", (mine.get("zone_change") or {}).get("zone_id"),
                  [(s.get("zone_change") or {}).get("zone_id") for s in theirs])
@@ -910,14 +953,18 @@ def two_zoning_facts(transcript: Path, names: dict[str, str], characters: list[s
         mine = stream_facts(own_rows, app, nm, ZONING_STREAMS)
         mine.update(sessions=[], spawns={}, player=None, round=None)
         world = [r for r in app if r["stream"] == "world"]
+        fight = None
         for (stream, port), zone in sessions:
             labels, initial = session_spawns(zone, nm, roster, stream, first_players.get(stream))
             session = zoning_session(zone, stream, port, nm, labels, initial)
             if stream == "zone" and not mine["sessions"]:
                 mine["player"] = player_spawn_id(zone, nm)
                 mine["spawns"] = {str(k): v for k, v in sorted(labels.items())}
-            if session["camped"]:
-                mine["round"] = round_facts(zone, world, port, nm, fight_cap, labels)
+            if stream == HILLS_ZONE_NAME or character == characters[1]:
+                fight = (zone, port, labels)
+            if session["camped"] and fight:
+                fight_zone, fight_port, fight_labels = fight
+                mine["round"] = round_facts(fight_zone, world, fight_port, nm, fight_cap, fight_labels, camp_zone=zone)
             mine["sessions"].append(session)
         mine["path"] = [session["stream"] for session in mine["sessions"]]
         clients[character] = mine
@@ -1087,21 +1134,80 @@ def signed_bits(word, width):
     return (word & (sign - 1)) - (word & sign)
 
 
-def server_update_xy(body: bytes) -> tuple[int, float, float]:
-    """A server OP_ClientUpdate (RoF2 PlayerPositionUpdateServer_Struct, bf50825 common/patches/rof2_structs.h:1625):
-    the spawn ID and the 19-bit signed x and y, in eighths."""
-    u32 = lambda at: int.from_bytes(body[at:at + 4], "little")
-    return int.from_bytes(body[:2], "little"), signed_bits(u32(12), 19) / 8, signed_bits(u32(4) >> 12, 19) / 8
+def server_update_xy(body: bytes):
+    """Decode ID, x/y in eighths and raw signed (dx, dy, dz, delta heading, animation).
+    Layout from bf50825 common/patches/rof2_structs.h:1625 PlayerPositionUpdateServer_Struct."""
+    y, deltas, x, rotation, animation = struct.unpack_from("<5I", body, 4)
+    motion = (signed_bits(deltas >> 13, 13), signed_bits(animation >> 10, 13),
+              signed_bits(deltas, 13), signed_bits(rotation, 10), signed_bits(animation, 10))
+    return int.from_bytes(body[:2], "little"), signed_bits(x, 19) / 8, signed_bits(y >> 12, 19) / 8, motion
 
 
-def peer_position_offset(zone, peer_zone, nm, peer, until):
+def peer_relays(zone, nm, peer):
+    """Collect the position (x, y, z) and motion updates sent about this peer; z is the 19-bit field after the delta
+    heading (rof2_structs.h:1625)."""
+    seen = [(r["t"], bytes.fromhex(r["body"])) for r in zone if r["dir"] == "s2c"
+            and nm(r) == "OP_ClientUpdate" and len(r.get("body") or "") >= 48]
+    out = []
+    for t, body in seen:
+        who, x, y, motion = server_update_xy(body)
+        if who == peer:
+            out.append((t, (x, y, signed_bits(int.from_bytes(body[16:20], "little") >> 10, 19) / 8), motion))
+    return out
+
+
+def standing_resend(zone, peer_zone, nm, relays):
+    """Measure resends while the peer stands still (bf50825 zone/client_process.cpp:115 and
+    zone/client.cpp BroadcastPositionUpdate; Handle_OP_ClientUpdate relays changes immediately)."""
+    ready = next((r["t"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientReady"), None)
+    if ready is None or not peer_zone:
+        return []
+    end = next((r["t"] for r in peer_zone if r["dir"] == "c2s" and nm(r) == "OP_Logout"), peer_zone[-1]["t"])
+    stretches = []
+    for r in peer_zone:
+        if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate":
+            pos = O.decode_client_update(bytes.fromhex(r["body"]))["position"]
+            if not stretches or pos != stretches[-1][1]:
+                stretches.append((r["t"], pos))
+    windows = []
+    for (start, pos), (stop, _) in zip(stretches, stretches[1:] + [(end, None)]):
+        lo, hi = max(start, ready), min(stop, end, zone[-1]["t"])
+        if hi - lo < 20:
+            continue
+        seen = [r for r in relays if lo <= r[0] <= hi]
+        marks = [lo] + [t for t, _, _ in seen] + [hi]
+        late = [(t, xy, m) for t, xy, m in seen if t >= start + 2.5]
+        windows.append(dict(max_silence_s=round(max(b - a for a, b in zip(marks, marks[1:])), 4),
+                            resend_gaps_s=[round(b[0] - a[0], 4) for a, b in zip(late[1:], late[2:])],
+                            motion_zero=all(not any(m) for _, _, m in late),
+                            position_within_1=all(math.dist(xyz, pos) <= 1 for _, xyz, _ in late)))
+    return windows
+
+
+def peer_camp(zone, peer_zone, nm, peer):
+    """Observe the camper's sit relays and despawn (bf50825 zone/client_packet.cpp:14815,14848
+    and zone/mob.cpp:5555). Mask only the two-byte spawn ID."""
+    camp = next((r["t"] for r in reversed(peer_zone) if r["dir"] == "c2s" and nm(r) == "OP_Camp"), None)
+    logout = next((r["t"] for r in reversed(peer_zone) if r["dir"] == "c2s" and nm(r) == "OP_Logout"), None)
+    sit_body = struct.pack("<HHI", peer, 14, 110).hex() if peer is not None else None
+    sit = next((r["t"] for r in reversed(peer_zone) if camp is not None and r["t"] <= camp and r["dir"] == "c2s"
+                and nm(r) == "OP_SpawnAppearance" and r["body"] == sit_body), None)
+    seen = [r for r in zone if r["dir"] == "s2c" and nm(r) in ("OP_SpawnAppearance", "OP_DeleteSpawn")
+            and len(r["body"]) >= 4 and int.from_bytes(bytes.fromhex(r["body"][:4]), "little") == peer]
+    sits = [r for r in seen if nm(r) == "OP_SpawnAppearance" and sit is not None and logout is not None
+            and sit <= r["t"] <= logout]
+    deletes = [r for r in seen if nm(r) == "OP_DeleteSpawn" and camp is not None and r["t"] >= camp]
+    return dict(sit_relays=[r["body"][4:] for r in sits], sit_relay_s=max((round(r["t"] - sit, 4) for r in sits), default=None),
+                deletes=[r["body"][4:] for r in deletes],
+                delete_after_logout_s=round(deletes[0]["t"] - logout, 4) if deletes and logout is not None else None)
+
+
+def peer_position_offset(zone, peer_zone, nm, relays, until):
     """How far the other player's last position this client was sent (before ``until``) is from where the other player
     last said it was: native relays each move (native run 6, 20261204T093637Z: 24 updates), so a client stopping behind
     the other is held where the other really is. Also the number of such updates after this client's ClientReady."""
     ready = next((r["t"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientReady"), None)
-    seen = [(r["t"], server_update_xy(bytes.fromhex(r["body"]))) for r in zone if r["dir"] == "s2c"
-            and nm(r) == "OP_ClientUpdate" and len(r.get("body") or "") >= 48 and r["t"] <= until]
-    seen = [(t, xy) for t, (who, *xy) in seen if who == peer]
+    seen = [(t, xyz[:2]) for t, xyz, _ in relays if t <= until]
     own = [O.decode_client_update(bytes.fromhex(r["body"]))["position"] for r in peer_zone
            if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate" and r["t"] <= until]
     offset = round(math.dist(seen[-1][1], own[-1][:2]), 2) if seen and own else None
@@ -1134,7 +1240,11 @@ def shared_facts(transcript, names, characters, fight_cap, roster):
     for c, peer in (characters, characters[::-1]):
         mine = clients[c]["shared"]
         until = mine["attack_on_t"] or max((r["t"] for r in zones[c] if r["dir"] == "c2s"), default=0)
-        mine.update(peer_position_offset(zones[c], zones[peer], nm, clients[peer]["player"], until))
+        peer_id = clients[peer]["player"]
+        relays = peer_relays(zones[c], nm, peer_id)
+        mine.update(peer_position_offset(zones[c], zones[peer], nm, relays, until))
+        clients[c]["standing_resend"] = standing_resend(zones[c], zones[peer], nm, relays)
+        clients[c]["peer_camp"] = peer_camp(zones[c], zones[peer], nm, peer_id)
     a, b = (clients[c]["shared"] for c in characters)
     same = a["target_id"] is not None and a["target_id"] == b["target_id"]
     attacks = [a["attack_on_t"], b["attack_on_t"]]
@@ -1225,6 +1335,21 @@ def compare_shared(run, references):
             for key in ("login_disconnects_answered", "world_disconnects_answered"):
                 check_agreed(client_check, key, mine[key], [v[key] for v in theirs])
         client_check("peer_seen", mine["peer_seen"], True)
+        peer = mine["peer_camp"]
+        for key in ("sit_relays", "deletes"):
+            check_agreed(client_check, "peer_camp." + key, peer[key], [v["peer_camp"][key] for v in theirs])
+        if peer["sit_relays"]:
+            client_check("peer_camp.sit_relay_s", peer["sit_relay_s"] <= 0.5, True)
+        if peer["deletes"]:
+            delay = peer["delete_after_logout_s"]
+            client_check("peer_camp.delete_after_logout_s", delay is not None and 0 <= delay <= 0.5, True)
+        windows = mine["standing_resend"]
+        client_check("standing_resend.windows", bool(windows), True)
+        client_check("standing_resend.max_silence_s", all(w["max_silence_s"] <= 10.3 for w in windows), True)
+        client_check("standing_resend.resend_gaps_s", all(9.9 <= gap <= 10.2 for w in windows
+                                                          for gap in w["resend_gaps_s"]), True)
+        for key in ("motion_zero", "position_within_1"):
+            client_check("standing_resend." + key, all(w[key] for w in windows), True)
         client_check("kill_within_cap", run["kill_within_cap"], True)
         camp, back = shared.get("camp_to_logout_s"), shared.get("return_s")
         client_check("camp_to_logout_29.5_30.5s", camp is not None and CAMP_TO_LOGOUT[0] <= camp <= CAMP_TO_LOGOUT[1], True)

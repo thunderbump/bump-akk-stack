@@ -10,7 +10,8 @@ namespace, runs ``stock/session.sh``, stops the hold, and compares the transcrip
 ``stock-run --clients 2`` (central-enys) plays two clients on two accounts in one hold: the second client has its
 own instance under ``STATE_ROOT/stock-client/client2/`` (``instance``), which stock-prepare makes from the first.
 With ``--zoning`` (central-iezo), Clientab crosses into Qeynos Hills during Clientcd's fight in Qeynos2. Each
-client plays one fight and camps in its own zone. Both refuse to start outside a loopback-only namespace, run
+client plays one fight; Clientcd camps in Qeynos2, and Clientab returns to Qeynos2 after its level-up and camps there
+(central-4ahh). Both refuse to start outside a loopback-only namespace, run
 eqgame.exe directly without LaunchPad.exe, and use software rendering in user space with their prepared binaries.
 """
 from __future__ import annotations
@@ -275,15 +276,14 @@ def command_stock_run(args) -> int:
 
 def two_zoning_path(clients: dict, characters: list[str]) -> bool:
     paths = [clients.get(c, {}).get("path") for c in characters]
-    return paths == [["zone", F.HILLS_ZONE_NAME], ["zone"]]
+    return paths == [["zone", F.HILLS_ZONE_NAME, "zone"], ["zone"]]
 
 
 def two_zoning_complete(clients: dict, characters: list[str]) -> bool:
     if not two_zoning_path(clients, characters):
         return False
-    first = (clients[characters[0]].get("sessions") or [{}])[0]
-    reply = first.get("zone_change_reply") or {}
-    if (reply.get("zone_id"), reply.get("success")) != (F.HILLS_ZONE_ID, 1):
+    replies = [s.get("zone_change_reply") or {} for s in clients[characters[0]].get("sessions", [])[:2]]
+    if [(r.get("zone_id"), r.get("success")) for r in replies] != [(F.HILLS_ZONE_ID, 1), (F.ZONE_ID, 1)]:
         return False
     for character in characters:
         client = clients[character]
