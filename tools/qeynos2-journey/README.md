@@ -1012,8 +1012,8 @@ beside it (exploration runs `224855Z`, `231012Z`); the corpse in a later spawn l
 **References** (Stack c5f4cb5, no_loot off), recorded in three rounds over the seven folders on 2026-12-04/05.
 Each was checked before promotion: PASS, the capture dropped nothing, no loot violation, and (shared fight) the
 shared kill and the mid-entry case reached. Each compared with the other two lists no differences. Across them native's
-kills left 15 corpses kept and 12 deleted, 7 corpses in later spawn lists and 329 NPC wear changes, so every loot
-check meets both outcomes. The pre-loot references are in
+kills left 15 corpses kept and 12 deleted, 7 corpses in later spawn lists and 329 NPC wear changes: the `corpse` check
+met both outcomes. The pre-loot references are in
 `references-retired/pre-trsp/`.
 
 | Folder | Runs |
