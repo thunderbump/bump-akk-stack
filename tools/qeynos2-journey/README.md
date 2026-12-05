@@ -219,7 +219,8 @@ the binary.
 
 The pinned native server is the reference for the Rust port (central-yzof).
 Reviewed, pinned, non-candidate native binaries may run in this container.
-Candidate native builds run only in the disposable worker.
+Build candidate native binaries with the pinned native release's recipe and builder image, then record their hashes in `fixture.NATIVE_RELEASES` on the PR branch that moves the pin.
+Run `prepare-native`, `run --native` and `stock-run --native` from that branch and review the proof runs with the pin in the same PR.
 
 ```sh
 scripts/qeynos2-journey prepare-native \
