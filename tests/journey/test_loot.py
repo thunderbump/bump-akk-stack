@@ -211,6 +211,14 @@ class Loot(unittest.TestCase):
         db["drops"][1]["lootdrop_id"] = 4  # from another lootdrop: both hands can hold one each
         self.assertEqual(check([body(123, 123)], db), set())
 
+    def test_multiplier_adds_separate_corpse_entries(self):
+        db = roster()
+        db["drops"][0]["item_multiplier"] = 2
+        roll = loot.Roll(db["npcs"][0], db, 2)
+        item = dict(id=7, count=1, charges=0)
+        self.assertTrue(loot.possible_items(roll, [item, item]))
+        self.assertFalse(loot.possible_items(roll, [dict(item, count=2)]))
+
     def test_corpse_exchange_and_red_controls(self):
         def item(kind, slot, serial=13):
             head = bytearray(77)

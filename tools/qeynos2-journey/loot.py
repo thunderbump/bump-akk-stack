@@ -421,7 +421,8 @@ def possible_items(roll, items):
     counts = Counter()
     for item in items:
         # Stackables without MaxCharges serialize zero charges and use stacksize for quantity.
-        if item["charges"] and item["charges"] not in roll.charges[item["id"]]:
+        if (item["count"] not in roll.charges[item["id"]] or
+                (item["charges"] and item["charges"] not in roll.charges[item["id"]])):
             return False
         counts[item["id"]] += item["count"]
     used = Counter()
