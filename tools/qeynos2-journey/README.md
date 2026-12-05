@@ -388,10 +388,10 @@ server's NPCs never path or flee.
 `stock-run` is the stock RoF2 client in one command. It does four things:
 1. starts a sealed hold, native or a Rust build;
 2. joins one client container to the hold's namespace;
-3. plays a fixed session: log in, sit, stand, run, walk, click a_large_rat003 (spawn 10865), `/attack on`, kill, camp, back to
+3. plays a fixed session: log in, sit, stand, run, walk, click a_large_rat003 (spawn 10865), `/attack on`, kill, loot the corpse, camp, back to
    character select, then leave for server select. With `--relog` it first plays a second round, the log-back-in
    path (central-expg, Brian's session G): Enter World again at the camp position, target the respawned spawn 10865
-   with F8 (nearest NPC, which sends `OP_TargetMouse` as a click does), kill it, camp again;
+   with F8 (nearest NPC, which sends `OP_TargetMouse` as a click does), kill it, loot its corpse, camp again;
 4. compares the transcript with native.
 
 The session was handed off by the stock-client automation thread (Brian approved, 2026-12-02).
@@ -534,7 +534,8 @@ compared with the references' same round: one round by default, two with `--relo
   mid-turn update as the rat settles in z, and sends same-heading pairs every swing round. See native `bf50825`,
   `RotateToCommand` in `zone/mob_movement_manager.cpp` and `FloatToEQ12` in `common/misc_functions.cpp`.
 - **Server packet types** that every reference sent and the run did not, per stream, and the reverse. Timer-driven
-  types (`OP_Stamina`) depend on the session's length and are left out.
+  types such as `OP_Stamina` depend on session length. The comparison omits those types and the loot-exchange
+  packets checked by the [looting rules](#looting-central-6zzx).
 - **Reported, not checked:**
   - the hit counts: native's are random;
   - the movement sampling: it follows the client's 20-26 fps;
@@ -980,8 +981,7 @@ until it took a large buffer and began failing on any kernel drop (`transcript.p
 #### Loot (central-trsp)
 
 Native rolls loot in every hold (Brian, 2026-12-04: parity is the objective; the no-loot switch was for testing, and
-testing gets rethought as features are ported). The `no_loot` switch is off; the other switches stay on. Players
-looting corpses is out of scope (a separate decision for Brian). The rules below come from bf50825's source and three
+testing gets rethought as features are ported). The `no_loot` switch is off; the other switches stay on. The initial checks covered the roll at spawn and the lifetime of an untouched corpse. The rules below come from bf50825's source and three
 native exploration runs with no_loot off (`20261204T224855Z` `--relog`, with native's Loot log on to see the rolled
 items; `230321Z` `--clients 2 --zoning`; `231012Z` `--clients 2 --shared-fight`).
 
@@ -1009,8 +1009,8 @@ lootdrops and items, and armour tint sets, as the native guest reads them after 
 | `loot_consistent` | The primary PlayerState bit is set exactly when the primary shows an item with damage (the secondary bit also needs the dual-wield roll, so a clear one is always allowed); the light is at least that of an equipped light-giving item shown; an item takes the first empty slot, primary before secondary, so a secondary weapon that also fits the primary needs the primary taken, and two weapons need two picks: two lootdrops, two picks of a limited lootdrop or two entries of an unlimited one (`zone/loot.cpp:117-246, 390-436`; a Hills will-o-wisp's three lightstones share one model in a one-pick lootdrop). | The appearance and light agree with one roll. |
 | `loot_guaranteed` | An NPC type whose tables always roll an item that can only go to a displayed slot (a table entry of probability 100 whose lootdrop has droplimit 0 and mindrop 0 and an entry of chance 100, or whose lootdrop always picks, through a mindrop or an entry of chance 100 under a droplimit, among displayed items only) shows loot. | A server that rolls nothing passes the two checks above; the guards' swords cannot be missing. Roll probabilities are not bounded: a stock run sees too few rolls to tell a wrong chance from luck. |
 | `wear_changes` | Each NPC `OP_WearChange` matches an allowed item's material and colour for its slot and the spawn's tint or weapon; each loot tint or weapon a player-race spawn shows has one. | The zone-in appearance packets follow the roll. |
-| `corpse` | A corpse deleted within 1.5 s of `OP_Death` is empty: the NPC showed no loot and its tables allow an empty roll. One not deleted in the session holds loot, so its tables must allow an item or coin. A delete later than 1.5 s within the session is a violation. In the shared fight both clients see the same fate (`corpse_agreed`). | Corpse contents, as far as a stock run sees them without looting. Native's twelve empty deletes in the references came at 1.002-1.034 s; 1.5 s leaves room for a slow zone tick, and a corpse with loot stays 450 s. For the rats the flows kill, both fates are allowed (no visible loot, an optional roll), so this check mostly bounds the delete; `corpse_carried` ties the fate to what later clients see. |
-| `corpse_carried` | Across the run's sessions and clients: a corpse in a zone-in spawn list (by the client's `OP_ClientReady` + 2 s) is one a client saw kept in that zone, by entity and the dead NPC's name; a kept corpse is in every later zone-in to that zone within 400 s of its death; a corpse spawn later in a session is a violation. | A kept corpse stays in the zone (`--relog` round 2, the two-zone return and the shared fight's late entry meet it); an empty one is gone. |
+| `corpse` | A corpse deleted within 1.5 s of `OP_Death` is empty: the NPC showed no loot and its tables allow an empty roll. One not deleted in the session holds loot, so its tables must allow an item or coin. A later delete follows the player emptying the corpse (central-6zzx). In the shared fight both clients see the same fate (`corpse_agreed`). | Corpse contents, as far as a stock run sees them without looting. Native's twelve empty deletes in the references came at 1.002-1.034 s; 1.5 s leaves room for a slow zone tick, and a corpse with loot stays 450 s. For the rats the flows kill, both fates are allowed (no visible loot, an optional roll), so this check mostly bounds the delete; `corpse_carried` ties the fate to what later clients see. |
+| `corpse_carried` | Across the run's sessions and clients: a corpse in a zone-in spawn list (by the client's `OP_ClientReady` + 2 s) is one a client saw kept in that zone, by entity and the dead NPC's name; a kept corpse is in each zone-in to that zone within 400 s of death until looting removes it; a corpse spawn later in a session is a violation. | A kept corpse stays in the zone (`--relog` round 2, the two-zone return and the shared fight's late entry meet it); an empty one is gone. |
 | `corpse_spawns` | A corpse in a zone-in spawn list: its suffix is its spawn ID, its name is a zone NPC, whose tables allow loot. It is left out of `spawn_ids`, `spawn_names` and `spawn_bodies`. Its position is not checked. | A lingering corpse joins later spawn lists (`--relog` round 2, the two-zone return, the shared fight's late entry). Its position follows the NPC's settle in z, not loot. |
 
 These are absolute: they run on every run, a native run without references included. `spawn_bodies` compares the
@@ -1018,7 +1018,7 @@ other bytes as before, with the loot fields masked. The shared fight's `after_de
 `OP_DeleteSpawn`: whether it comes is the `corpse` check's. No other check followed the roll in the explorations: the
 death set, `OP_MobRename` and the experience are unchanged, and `corpse_removed_s` stays report-only.
 
-The flows are unchanged. F8 in `--relog` round 2 and in the shared fight picks the respawned rat, not the corpse
+In the central-trsp references, F8 in `--relog` round 2 and in the shared fight picks the respawned rat, not the corpse
 beside it (exploration runs `224855Z`, `231012Z`); the corpse in a later spawn list is handled as above.
 
 **References** (Stack c5f4cb5, no_loot off), recorded in three rounds over the seven folders on 2026-12-04/05.
@@ -1037,6 +1037,43 @@ kills left 15 corpses kept and 12 deleted, 7 corpses in later spawn lists and 32
 | `references-two-shared/` | `20261204T234044Z-ca2912`, `20261205T001413Z-b7814f`, `004749Z-5fcade` |
 | `references-kick/` | `20261204T234624Z-b8b27c`, `20261205T002000Z-eae2b8`, `005328Z-c4afda` |
 | `references-target-change/` | `20261204T235024Z-e4fbb2`, `20261205T002407Z-c17e13`, `005732Z-c6a081` |
+
+#### Looting (central-6zzx)
+
+The default run, both relog rounds, Kick and target change loot each rat. In two-zone fights,
+Clientcd loots in Qeynos2 and Clientab in the Hills. In the shared fight Clientab loots its solo
+kill before targeting the respawn. Both clients leave the shared corpse alone. Native gives loot
+rights to the top damage dealer, and the nearest-corpse key could select either corpse if the solo
+one remained. Single-client zoning and the plain two-client run make no kills.
+
+The session waits until the slain chat timestamp plus 2.5 seconds. Chat timestamps have whole-second
+precision, so even a kill late in the second gets the 1.5 seconds allowed for empty-corpse decay.
+The stock client clears its target on death. F8 selects live NPCs and the corpse name fails with
+`/tar`. Each run binds Target nearest corpse to the ISO keyboard's extra key (X keycode 94,
+DirectInput 86) in the restored game copy. F12 also toggles mouse control. A mouse-control chat
+message fails the session. Clientcd's shared entry still uses the original slain timestamp plus
+7 seconds, and Clientab targets the respawn at plus 12 seconds.
+
+After targeting, `/loot` either logs “You must first target a corpse to loot!” or opens the loot
+and inventory windows. The session clicks Loot All at (63, 432). Native probe 5 closed both windows
+after the last item. While Inventory stays visible it clicks Loot All again, up to 3 clicks in all
+(`loot_all_triesN`): with two clients on the CPU, Clientcd's only click went unregistered in native
+exploration `20261205T054123Z` and took nothing. If Inventory is still visible it clicks Done and closes
+Inventory if still open. The timeline records the key, command, clicks and finish. The summary records `loot1=empty`
+or the number of “You have looted” lines, with `loot2` for relog and `lootsolo` for the shared fight.
+
+| Check | Rule | Why |
+| --- | --- | --- |
+| `loot_opened` | Each killer opens its kept corpse once. Empty corpses and the shared kill receive no request. Native responds with MoneyOnCorpse(1), the offers, the request echo and MoneyOnCorpse(6). Coin falls within the NPC table's cash range. | The open names the corpse and brackets its contents. Bytes 1–3 of the money packet vary. |
+| `loot_items` | Corpse slots start at 23. Every item ID and quantity must fit one roll of the dead NPC's active lootdrops, including Hills global loot. A kept corpse has an item or coin. | One pick can produce repeated copies of one item. Two different items cannot consume that same pick. |
+| `loot_taken` | Each takeable slot receives its auto-loot request, echo, item delivery to a worn or general slot, formatted message 467 and item link. A corpse wear update can follow the landing. An already-held lore item stays on the corpse, which survives Done. If the client requests the duplicate, native sends message 371, echoes the request and closes the window, so that offer and every later one stay on the corpse; Loot All still requests every later slot (required), and native answers each with only the echo and LootComplete (reference `20261205T072723Z`). The end request receives LootComplete, then deletion of the emptied corpse, within 0.5 s of the request. | Probe 5 took two items in the first round and one in the second. Both end replies arrived within 28 ms and both deletes within 61 ms. A stack landing includes the previous quantity. |
+| `loot_carried` | The next zone inventory contains the prior inventory plus the items taken by ID and quantity, across relog or Clientab's return from the Hills. | The next connection reads what the server saved. |
+| `loot_item_body` | For a matching ID, packet type, slot and quantity, compare the serialized item when matching references agree. Mask both serial fields. Compare the exchange order for matching offers. | Rolls, destination slots and serials can differ between runs. |
+
+Per-corpse facts list offered and landed item IDs, roster names, quantities and slots. Live NPC
+appearance checks end at death. Corpse wear, the final loot target and the delete following
+LootComplete belong to the loot exchange. A later client can see the corpse if it enters before
+deletion. The nonempty corpse in the earlier open-only probe stayed after Done.
 
 ## Transcripts
 

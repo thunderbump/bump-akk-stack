@@ -951,6 +951,12 @@ class Copy(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in (root / "game").iterdir()), ["Logs", "eqclient.ini", "eqgame.exe"])
             self.assertEqual((root / "game/eqclient.ini").read_text(), "Log=TRUE")
             self.assertEqual(list((root / "game/Logs").iterdir()), [])
+            (root / "pristine/eqclient.ini").write_bytes(b"[KeyMaps]\r\nOther=1\r\n")
+            for _ in range(2):
+                stock.reset_game(root, loot=True)
+                self.assertEqual((root / "game/eqclient.ini").read_bytes(),
+                                 b"[KeyMaps]\r\nKEYMAPPING_TARGETCORPSE_1=86\r\nOther=1\r\n")
+
 
     def test_prepare_refuses_a_state_inside_the_source_before_writing(self):
         with tempfile.TemporaryDirectory() as tmp:

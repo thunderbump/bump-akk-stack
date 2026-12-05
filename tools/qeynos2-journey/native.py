@@ -165,7 +165,7 @@ LOOT_SQL = {
               "e.item_id,e.item_charges,e.equip_item,e.chance,e.multiplier,e.npc_min_level,e.npc_max_level,"
               "e.trivial_min_level,e.trivial_max_level,e.min_expansion,e.max_expansion,IFNULL(e.content_flags,''),"
               "IFNULL(e.content_flags_disabled,''),i.Name,i.slots,i.material,i.idfile,i.color,i.light,i.itemtype,"
-              "i.damage,i.nopet,i.ac,i.hp,i.elitematerial,i.herosforgemodel "
+              "i.damage,i.nopet,i.ac,i.hp,i.elitematerial,i.herosforgemodel,i.loregroup "
               "FROM loottable_entries t JOIN lootdrop d ON d.id=t.lootdrop_id "
               "JOIN lootdrop_entries e ON e.lootdrop_id=t.lootdrop_id LEFT JOIN items i ON i.id=e.item_id "
               f"WHERE t.loottable_id IN ({_LOOT_TABLE_IDS}) "
@@ -187,7 +187,7 @@ LOOT_FIELDS = {
              "drop_max_expansion drop_content_flags drop_content_flags_disabled item_id item_charges equip_item "
              "chance item_multiplier npc_min_level npc_max_level trivial_min_level trivial_max_level min_expansion "
              "max_expansion content_flags content_flags_disabled item_name slots material idfile color light "
-             "itemtype damage nopet ac hp elitematerial herosforgemodel",
+             "itemtype damage nopet ac hp elitematerial herosforgemodel loregroup",
     "tints": "id " + _TINT_COLUMNS.replace(",", " "),
     "global": "id loottable_id enabled min_level max_level rare raid race class bodytype zone hot_zone min_expansion "
               "max_expansion content_flags content_flags_disabled",
