@@ -1,7 +1,7 @@
 #!/bin/sh
 # One unattended stock RoF2 client session, run inside the stock-client container that joins a sealed hold
 # (stock-run). Handed off by the stock-client automation thread (central-35hv); the steps are its
-# session.sh as used for the 2026-12-02 runs.
+# session.sh as used for the 2026-12-02 runs. After each solo kill, target the nearest corpse and loot it.
 #
 # Mounts: /state (game copy and Wine prefix), /out (evidence, rw), /hold.json (the hold's account, ro: account,
 # password and, for a second client, character; Clientab when absent).
@@ -94,6 +94,13 @@ camp(){
   waitfor dbg "completed camping" $r 60 || fail camp_$r
   waitfor dbg "Starting char select" $((r + 1)) 60 || fail charselect_after_camp_$r
   T charselect_after_camp_$r
+  if [ -n "$loot_attempted" ]; then
+    if chat | grep -qi 'Mouse control .*activated'; then fail loot_key_side_effect; fi
+    if [ -n "$loot_summary_round" ]; then
+      S "loot$loot_summary_round=$(($(chat | grep -c 'You have looted') - taken))"
+      loot_summary_round=
+    fi
+  fi
   # Two zones: Clientab crosses back to Qeynos2 only once Clientcd has left it (central-4ahh).
   if [ "${TWO_ZONES:-0}" = 1 ] && [ "${ZONING:-0}" != 1 ]; then touch /barrier/$CHAR.camped; fi
   sleep 8; shot charselect-after-camp-$r
@@ -360,6 +367,43 @@ change_round(){
   fight 1 noattack
 }
 
+# The Inventory tab has yellow lettering at this pixel in the saved 1024x768 layout.
+inventory_open(){ xwd -root -silent | convert xwd:- -format '%[fx:p{149,112}.r>.9&&p{149,112}.g>.9&&p{149,112}.b<.1]' info: | grep -qx 1; }
+loot_round(){
+  stamp=$(chat | sed -n 's/^\[\([^]]*\)\] You have slain .*/\1/p' | tail -1)
+  [ -n "$stamp" ] || return 0
+  wait_after_slain "$(date -u -d "$stamp" +%s)" 2.5 loot  # chat rounds down to whole seconds
+  empty=$(chat | grep -c 'You must first target a corpse to loot!')
+  loot_attempted=1
+  taken=$(chat | grep -c 'You have looted')
+  T target_corpse_$1; xdotool keydown 94; sleep 0.3; xdotool keyup 94
+  sleep 0.3; T loot_open_$1; cmd "/loot"
+  deadline=$(( $(date +%s) + 12 ))
+  while :; do
+    if chat | grep -qi 'Mouse control .*activated'; then fail loot_key_side_effect; fi
+    if [ "$(chat | grep -c 'You must first target a corpse to loot!')" -gt "$empty" ]; then
+      S "loot$1=empty"; T loot_empty_$1; return
+    fi
+    inventory_open && break
+    [ "$(date +%s)" -lt "$deadline" ] || fail loot_window_$1
+    sleep 0.3
+  done
+  # Loot All closes both windows itself after the final item. With two clients on the CPU a click can go
+  # unregistered (native exploration 20261205T054123Z: Clientcd's only Loot All took nothing), so it is retried
+  # while the windows stay open, up to 3 clicks.
+  for try in 1 2 3; do
+    T loot_all_${1}_$try; click 63 432
+    for i in $(seq 8); do sleep 0.5; inventory_open || break; done
+    inventory_open || break
+  done
+  S "loot_all_tries$1=$try"
+  if inventory_open; then T loot_done_$1; click 63 458; sleep 0.4; fi
+  if inventory_open; then T loot_close_inventory_$1; click 502 91; sleep 0.4; fi
+  inventory_open && fail loot_inventory_open
+  loot_summary_round=$1  # camp reads the count after the client flushes its log
+  T loot_finished_$1
+}
+
 if [ "${KICK:-0}" = 1 ]; then
   kick_round
 elif [ "${TARGET_CHANGE:-0}" = 1 ]; then
@@ -368,6 +412,7 @@ elif [ "$shared" = 1 ]; then
   if [ "$AFTER_PEER" = 0 ]; then
     peerwait charselect 600 || fail peer_charselect
     fight solo
+    loot_round solo
     wait_after_slain "$(cat /barrier/$CHAR.slain)" 12 respawn
     target_rat target_respawn
     approach 1269.5 1269.5 0.05
@@ -381,6 +426,7 @@ elif [ "$shared" = 1 ]; then
 else
   fight 1
 fi
+if [ "$shared" != 1 ]; then loot_round 1; fi
 # Two zones (central-4ahh, for central-lhyc): Clientab, level 2 after its Hills kill, backs up over the Hills line
 # into Qeynos2 once Clientcd is back at character select, so the return meets no other player, and camps there.
 if [ "${TWO_ZONES:-0}" = 1 ] && [ "${ZONING:-0}" = 1 ]; then
@@ -413,5 +459,6 @@ RED=$(convert $E/12-targeted-2.png -crop 150x4+412+510 -format "%[fx:mean.r-mean
 S "target_bar_redness_2=$RED"
 [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] || fail target_2
 fight 2
+[ "$kill" != seen ] || loot_round 2
 camp 2
 leave

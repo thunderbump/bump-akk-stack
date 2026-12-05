@@ -226,7 +226,7 @@ def prepare_second(root: Path, record: dict, rebuild_prefix: bool) -> dict:
     return out
 
 
-def reset_game(root: Path) -> None:
+def reset_game(root: Path, loot=False) -> None:
     """Puts the copy back as stock-prepare left it: no logs, no new top-level files, the settings files restored."""
     game, pristine = root / "game", root / "pristine"
     keep = set(json.loads((pristine / "files.json").read_text()))
@@ -236,6 +236,10 @@ def reset_game(root: Path) -> None:
     for path in pristine.iterdir():
         if path.name != "files.json":
             shutil.copy2(path, game / path.name)
+    if loot:
+        ini = game / "eqclient.ini"
+        # X keycode 94 maps to DirectInput OEM_102 on the stock Xvfb display.
+        ini.write_bytes(ini.read_bytes().replace(b"[KeyMaps]", b"[KeyMaps]\r\nKEYMAPPING_TARGETCORPSE_1=86", 1))
     shutil.rmtree(game / "Logs", ignore_errors=True)
     (game / "Logs").mkdir()
 
@@ -380,7 +384,7 @@ def stock_run(args) -> int:
     evidence = {n: out / ("client" if n == 1 else f"client{n}") for n in clients}
     for n in clients:
         evidence[n].mkdir(parents=True, mode=0o700)
-        reset_game(instance(root, n))
+        reset_game(instance(root, n), loot=shared or two_zoning or not (two or zoning))
     if two:
         (out / "barrier").mkdir(mode=0o700)
     server = (["--native", args.native] if args.native else
