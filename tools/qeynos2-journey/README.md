@@ -1100,13 +1100,17 @@ Each was checked before promotion: PASS, the capture dropped nothing, and each c
 folder lists no differences under 6adfa16's rules. One `--kick` hold failed its cleanup at native's exit
 (central-jlnx; `20261205T082632Z`, comparison clean) and was replaced. `20261205T072723Z` met a lore refusal in
 round 2 (a held Rat Foot). The references before central-6zzx are in `references-retired/pre-6zzx/`.
+The three zoning folders were re-recorded for central-6uof and central-6t4s (Stack 02f5588, native 34865907d,
+round-robin on 2026-12-05; each compared with the other two lists no differences), because loottable 5283's cash
+changes the zoning rosters. Their central-6zzx runs are in `references-retired/pre-6t4s/`.
 
 | Folder | Runs |
 | --- | --- |
 | `references/` (one client and `--relog`) | `20261205T072723Z-74be5c`, `080111Z-74c05c`, `083512Z-7fd0db` |
-| `references-zoning/` | `20261205T073240Z-fac980`, `080621Z-3ab29b`, `084011Z-b41a6a` |
+| `references-zoning/` (central-6t4s) | `20261205T220549Z-6db7c2`, `222404Z-afab63`, `224232Z-94a3bd` |
 | `references-two/` | `20261205T073624Z-4101b4`, `081002Z-91896e`, `084355Z-8b232a` |
-| `references-two-zoning/` | `20261205T074031Z-05e350`, `081409Z-222ba6`, `084802Z-8d6ba6` |
+| `references-two-zoning/` (central-6t4s) | `20261205T220933Z-571291`, `222746Z-ea34d2`, `224615Z-7cff75` |
+| `references-two-zoning-relog/` (central-6uof) | `20261205T221614Z-1d4959`, `223425Z-1a6f85`, `225309Z-8b5fc9` |
 | `references-two-shared/` | `20261205T074716Z-fc2706`, `082051Z-1bea97`, `085443Z-d8ea68` |
 | `references-kick/` | `20261205T075256Z-5f05e4`, `090026Z-8cde34`, `091529Z-46ec5e` |
 | `references-target-change/` | `20261205T075706Z-94cc57`, `083107Z-1c6d3a`, `090432Z-02b451` |
