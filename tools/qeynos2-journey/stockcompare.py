@@ -481,8 +481,9 @@ def loot_differences(run, prefix="", references=()):
     parts = run.get("rounds") or run.get("sessions") or []
     for i, (first, later) in enumerate(zip(parts, parts[1:]), 2):
         before, after = first.get("loot", {}), later.get("loot", {})
-        taken = [item for c in before.get("corpses", []) for item in c.get("offered", [])]
-        if taken:
+        taken = [item for c in before.get("corpses", []) for item in c.get("offered", [])
+                 if item["slot"] not in c.get("untaken_slots", [])]
+        if any(c.get("offered") for c in before.get("corpses", [])):
             def counts(items):
                 result = {}
                 for item in items:
@@ -505,7 +506,8 @@ def loot_differences(run, prefix="", references=()):
                             yield (field, item["id"], item["slot"], item["count"]), item["digest"]
                     if "sequence" in corpse:
                         offer = tuple((i["id"], i["count"]) for i in corpse["offered"])
-                        yield ("sequence", offer), tuple(corpse["sequence"])
+                        ending = tuple(tag for tag in corpse["sequence"] if tag in ("lore_error", "done"))
+                        yield ("sequence", offer, tuple(corpse.get("untaken_slots", [])), ending), tuple(corpse["sequence"])
         for ref in references:
             for key, digest in items(ref):
                 bodies.setdefault(key, set()).add(digest)

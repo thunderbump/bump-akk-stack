@@ -164,6 +164,7 @@ class Roll:
         # and the most copies of the item it can give (loot.cpp:117-131, 150-166, 206-246).
         self.sources = defaultdict(list)
         self.charges = defaultdict(set)
+        self.lore = set()
         groups = defaultdict(list)
         for r in roster["drops"]:
             if (r["loottable_id"] not in tables or not active(r, "drop_") or not active(r)
@@ -182,6 +183,9 @@ class Roll:
                                                r["multiplier"] * (limit * max(1, r["item_multiplier"]) if limit
                                                                   else r["item_multiplier"])))
             self.charges[r["item_id"]].add(r["item_charges"])
+            # Earlier reference rosters omit loregroup. Rat Foot is their only lore drop for these kills.
+            if r.get("loregroup", -1 if r["item_id"] == 13065 else 0):
+                self.lore.add(r["item_id"])
             choices = list(item_slots(npc, self.base, r))
             for i, value in choices:
                 self.slots[i].add(value)
@@ -446,6 +450,8 @@ LOOT_TAGS = {("c2s", "OP_LootRequest"): "open", ("s2c", "OP_LootRequest"): "open
 def loot_tag(row, op):
     if row.get("opcode") == "0x0000":
         op = "0x0000"
+    if row["dir"] == "s2c" and op == "OP_SimpleMessage" and row.get("body") == struct.pack("<III", 371, 0, 0).hex():
+        return "lore_error"
     tag = LOOT_TAGS.get((row["dir"], op))
     if not tag and (row["dir"] != "s2c" or op not in ("OP_ItemPacket", "OP_FormattedMessage", "0x0000")):
         return None
@@ -488,7 +494,23 @@ def check_exchange(events, corpse, rolls, names, player, seed, errors):
     if (not (coin or offered) or not any(possible_items(r, offered) for r in rolls)
             or any((i["type"], i["slot"], i["sub"]) != (11, slot, 65535) for slot, i in enumerate(offered, 23))):
         errors["loot_items"].append(dict(id=entity, items=offered))
-    taking = ["take", "echo", "land", "message", "link"] * len(offered) + ["done", "complete"]
+    held = {i["id"] for i in seed if i["type"] == 0}
+    lore = set().union(*(r.lore for r in rolls))
+    expected_slots = []
+    duplicates = []
+    for item in offered:
+        if item["id"] in lore and item["id"] in held:
+            duplicates.append(item["slot"])
+        else:
+            expected_slots.append(item["slot"])
+            held.add(item["id"])
+    taking = ["take", "echo", "land", "message", "link"] * len(expected_slots)
+    refused = bool(by_tag["lore_error"])
+    if refused:
+        # A server-side refusal itself closes the loot window (corpse.cpp, LootCorpseItem).
+        taking += ["take", "lore_error", "echo", "complete"]
+    if not refused or by_tag["done"]:
+        taking += ["done", "complete"]
     for i, (_, tag, body) in enumerate(events):
         if tag == "corpse_wear" and (order[i-1:i+2] != ["land", "corpse_wear", "message"]
                                      or len(body) != 27 or (body[-1] != 255 and body[-1] > 8)
@@ -498,7 +520,7 @@ def check_exchange(events, corpse, rolls, names, player, seed, errors):
         errors["loot_taken"].append(dict(id=entity, sequence=order))
     slots = {i["slot"]: i for i in seed if i["type"] == 0 and i["sub"] == 65535}
     remaining = {i["slot"]: i for i in offered}
-    for expected_slot, ((_, take), (_, echo), land) in enumerate(zip(by_tag["take"], by_tag["echo"], landed), 23):
+    for expected_slot, (_, take), (_, echo), land in zip(expected_slots, by_tag["take"], by_tag["echo"], landed):
         if len(take) != 20 or len(echo) != 20:
             errors["loot_taken"].append(dict(id=entity, take=take.hex(), echo=echo.hex()))
             continue
@@ -516,11 +538,21 @@ def check_exchange(events, corpse, rolls, names, player, seed, errors):
         if not (message[12:].startswith(f"\x120{ident:05X}".encode()) and
                 link[12:].startswith(f"\x120{ident:06d}".encode())):
             errors["loot_taken"].append(dict(id=entity, wrong_item_link=ident))
-    if remaining:
+    if refused and by_tag["take"] and by_tag["echo"] and by_tag["complete"]:
+        at, request = by_tag["take"][-1]
+        complete, reply = by_tag["complete"][0]
+        allowed = {(entity, player, slot, 1) for slot in duplicates}
+        if (len(request) != 20 or struct.unpack_from("<IIH2xi", request) not in allowed
+                or request != by_tag["echo"][-1][1] or reply or not 0 <= complete - at <= 0.5):
+            errors["loot_taken"].append(dict(id=entity, refusal=request.hex()))
+    corpse["untaken_slots"] = sorted(remaining)
+    if sorted(remaining) != duplicates:
         errors["loot_taken"].append(dict(id=entity, missing_slots=sorted(remaining)))
+    if refused and corpse["delete_s"] is not None:
+        errors["loot_taken"].append(dict(id=entity, deleted_after_refusal=corpse["delete_s"]))
     if by_tag["done"] and by_tag["complete"]:
         end, request = by_tag["done"][0]
-        complete, reply = by_tag["complete"][0]
+        complete, reply = by_tag["complete"][-1]
         deleted = corpse["delete_s"]
         emptied = not remaining and len(landed) == len(offered)
         delete_ok = deleted is None

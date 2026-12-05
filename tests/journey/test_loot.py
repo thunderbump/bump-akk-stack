@@ -229,16 +229,29 @@ class Loot(unittest.TestCase):
                   (4, "done", target), (4.02, "complete", b"")]
         db = roster()
         roll = loot.Roll(db["npcs"][0], db, 2)
-        def failures(rows):
+        def failures(rows, seed=(), deleted=4.04):
             errors = {key: [] for key in ("loot_opened", "loot_items", "loot_taken")}
-            corpse = dict(id=42, death_t=0, delete_s=4.04)
-            loot.check_exchange(rows, corpse, [roll], {7: "Sword"}, 3, [], errors)
+            corpse = dict(id=42, death_t=0, delete_s=deleted)
+            loot.check_exchange(rows, corpse, [roll], {7: "Sword"}, 3, seed, errors)
             return {key for key, values in errors.items() if values}
         self.assertEqual(failures(events), set())
         self.assertIn("loot_opened", failures([e for e in events if e[1] != "opened"]))
         self.assertIn("loot_items", failures(events[:3] + [events[2]] + events[3:]))
         self.assertIn("loot_taken", failures([e for e in events if e[1] != "land"]))
         self.assertIn("loot_taken", failures(events[:-1] + [(8, "complete", b"")]))
+        held = [loot.wire_item(item(0, 28))]
+        skipped = events[:5] + events[-2:]
+        self.assertIn("loot_taken", failures(skipped, held, None))
+        db["drops"][0].update(loregroup=-1, item_multiplier=2)
+        roll = loot.Roll(db["npcs"][0], db, 2)
+        self.assertEqual(failures(skipped, held, None), set())
+        self.assertIn("loot_taken", failures(skipped, [], None))
+        self.assertIn("loot_taken", failures(skipped, held))
+        refused = events[:6] + [(3, "lore_error", struct.pack("<III", 371, 0, 0)), events[6], (3, "complete", b"")]
+        self.assertEqual(failures(refused, held, None), set())
+        self.assertIn("loot_taken", failures(refused, [], None))
+        second = (2, "offer", b"f\0\0\0" + item(11, 24))
+        self.assertEqual(failures(events[:3] + [second] + events[3:], [], None), set())
         self.assertEqual(loot.wire_item(item(0, 28, 1)), loot.wire_item(item(0, 28, 2)))
 
     def test_carried_items_include_seed_stack(self):
