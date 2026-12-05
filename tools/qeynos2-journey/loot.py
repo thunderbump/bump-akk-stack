@@ -163,6 +163,7 @@ class Roll:
         # Where each item can come from: (table, lootdrop), the lootdrop's picks (None: each entry rolls on its own)
         # and the most copies of the item it can give (loot.cpp:117-131, 150-166, 206-246).
         self.sources = defaultdict(list)
+        self.charges = defaultdict(set)
         groups = defaultdict(list)
         for r in roster["drops"]:
             if (r["loottable_id"] not in tables or not active(r, "drop_") or not active(r)
@@ -180,6 +181,7 @@ class Roll:
             self.sources[r["item_id"]].append(((r["loottable_id"], r["lootdrop_id"]), r["multiplier"] * limit or None,
                                                r["multiplier"] * (limit * max(1, r["item_multiplier"]) if limit
                                                                   else r["item_multiplier"])))
+            self.charges[r["item_id"]].add(r["item_charges"])
             choices = list(item_slots(npc, self.base, r))
             for i, value in choices:
                 self.slots[i].add(value)
@@ -394,9 +396,10 @@ def wire_item(body):
         pos = body.index(0, pos) + 1
     item, = struct.unpack_from("<I", body, pos)
     count, = struct.unpack_from("<I", body, 17)
+    charges, = struct.unpack_from("<I", body, 56)
     kind, slot, sub = struct.unpack_from("<BHH", body, 25)
     masked = bytes(17) + body[17:44] + bytes(4) + body[48:]
-    return dict(id=item, count=count, type=kind, slot=slot, sub=sub,
+    return dict(id=item, count=count, charges=charges, type=kind, slot=slot, sub=sub,
                 digest=hashlib.sha256(masked).hexdigest())
 
 
@@ -413,6 +416,9 @@ def possible_items(roll, items):
     """Each rat lootdrop has one pick. Repeated copies may share that pick, distinct IDs cannot."""
     counts = Counter()
     for item in items:
+        # Stackables without MaxCharges serialize zero charges and use stacksize for quantity.
+        if item["charges"] and item["charges"] not in roll.charges[item["id"]]:
+            return False
         counts[item["id"]] += item["count"]
     used = Counter()
 
@@ -501,7 +507,7 @@ def check_exchange(events, corpse, rolls, names, player, seed, errors):
         prior = slots.get(land["slot"])
         if (who != entity or actor != player or slot != expected_slot or auto != 1 or take != echo
                 or land["type"] != 0 or land["slot"] > 32 or land["sub"] != 65535 or not offer
-                or offer["id"] != land["id"] or (prior and prior["id"] != land["id"])
+                or offer["id"] != land["id"] or offer["charges"] != land["charges"] or (prior and prior["id"] != land["id"])
                 or land["count"] != offer["count"] + (prior["count"] if prior else 0)):
             errors["loot_taken"].append(dict(id=entity, take=take.hex(), landing=land))
         slots[land["slot"]] = land
@@ -516,8 +522,14 @@ def check_exchange(events, corpse, rolls, names, player, seed, errors):
         end, request = by_tag["done"][0]
         complete, reply = by_tag["complete"][0]
         deleted = corpse["delete_s"]
-        if (request != target or reply or not 0 <= complete - end <= 0.5
-                or deleted is None or not complete <= corpse["death_t"] + deleted + 1e-6 <= end + 0.5):
+        emptied = not remaining and len(landed) == len(offered)
+        delete_ok = deleted is None
+        if emptied and deleted is not None:
+            delete_at = corpse["death_t"] + deleted
+            delete_ok = complete - 1e-6 <= delete_at <= end + 0.5
+        elif emptied:
+            delete_ok = False
+        if request != target or reply or not 0 <= complete - end <= 0.5 or not delete_ok:
             errors["loot_taken"].append(dict(id=entity, end=end, complete=complete, deleted_after_death=deleted))
 
 

@@ -30,7 +30,7 @@ def roster(full=False):
         armortint_blue=0, bodytype=1, **{"class": 1})
     expansion = dict(min_expansion=-1, max_expansion=-1)
     table = dict(expansion, id=2, mincash=0, maxcash=0, avgcoin=0)
-    drop = dict(expansion, drop_min_expansion=-1, drop_max_expansion=-1, item_name="Sword", slots=1 << 13,
+    drop = dict(expansion, drop_min_expansion=-1, drop_max_expansion=-1, item_name="Sword", item_charges=1, slots=1 << 13,
         idfile="IT123", damage=2, itemtype=0, color=20, material=0, elitematerial=0, light=12, nopet=0,
         equip_item=1, hp=0, item_id=7, loottable_id=2, lootdrop_id=3, multiplier=1, item_multiplier=1, mindrop=0, droplimit=0,
         chance=100, probability=100, npc_min_level=3, npc_max_level=3)
