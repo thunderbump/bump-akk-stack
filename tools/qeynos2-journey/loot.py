@@ -514,9 +514,13 @@ def check_exchange(events, corpse, rolls, names, player, seed, errors):
             expected_slots.append(item["slot"])
             held.add(item["id"])
     taking = ["take", "echo", "land", "message", "link"] * len(expected_slots)
+    first = len(expected_slots)  # the refused request's index among the takes
+    later = len(by_tag["take"]) - first - 1  # Loot All's requests sent after the refusal closed the window
     if refused:
-        # A server-side refusal itself closes the loot window (corpse.cpp, LootCorpseItem).
-        taking += ["take", "lore_error", "echo", "complete"]
+        # A server-side refusal itself closes the loot window (corpse.cpp, LootCorpseItem). Loot All's requests for
+        # the later slots still go out; native answers each with only the echo and LootComplete (native reference
+        # 20261205T072723Z, --relog round 2: Rat Foot refused in slot 23, slot 24 then echoed and left on the corpse).
+        taking += ["take", "lore_error", "echo", "complete"] + ["take", "echo", "complete"] * max(later, 0)
     if not refused or by_tag["done"]:
         taking += ["done", "complete"]
     for i, (_, tag, body) in enumerate(events):
@@ -548,13 +552,14 @@ def check_exchange(events, corpse, rolls, names, player, seed, errors):
         if not (message[12:].startswith(f"\x120{ident:05X}".encode()) and
                 link[12:].startswith(f"\x120{ident:06d}".encode())):
             errors["loot_taken"].append(dict(id=entity, wrong_item_link=ident))
-    if refused and by_tag["take"] and by_tag["echo"] and by_tag["complete"]:
-        at, request = by_tag["take"][-1]
-        complete, reply = by_tag["complete"][0]
-        allowed = {(entity, player, duplicates[0], 1)} if duplicates else set()
-        if (len(request) != 20 or struct.unpack_from("<IIH2xi", request) not in allowed
-                or request != by_tag["echo"][-1][1] or reply or not 0 <= complete - at <= 0.5):
-            errors["loot_taken"].append(dict(id=entity, refusal=request.hex()))
+    if refused and len(by_tag["take"]) > first and len(by_tag["echo"]) > first and by_tag["complete"]:
+        # The refused request names the first held lore offer; each later one names the next later offer.
+        for k, ((at, request), (_, echo)) in enumerate(zip(by_tag["take"][first:], by_tag["echo"][first:])):
+            complete, reply = by_tag["complete"][k] if k < len(by_tag["complete"]) else (None, b"")
+            slot = duplicates[k] if k < len(duplicates) else None
+            if (slot is None or len(request) != 20 or struct.unpack_from("<IIH2xi", request) != (entity, player, slot, 1)
+                    or request != echo or reply or complete is None or not 0 <= complete - at <= 0.5):
+                errors["loot_taken"].append(dict(id=entity, refusal=request.hex()))
     corpse["untaken_slots"] = sorted(remaining)
     if sorted(remaining) != duplicates:
         errors["loot_taken"].append(dict(id=entity, missing_slots=sorted(remaining)))

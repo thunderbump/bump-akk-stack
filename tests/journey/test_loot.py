@@ -271,6 +271,12 @@ class Loot(unittest.TestCase):
         refused_first = mixed + [(3, "lore_error", struct.pack("<III", 371, 0, 0)), events[6], (3, "complete", b"")]
         self.assertEqual(failures(refused_first, held, None), set())
         self.assertIn("loot_taken", failures(refused_first, held))  # the corpse must stay
+        # Loot All still requests the later slot; native answers with the echo and LootComplete alone.
+        take24 = struct.pack("<IIH2xi4x", 42, 3, 24, 1)
+        after = refused_first + [(4, "take", take24), (4, "echo", take24), (4, "complete", b"")]
+        self.assertEqual(failures(after, held, None), set())
+        landed24 = after[:-1] + [(4, "land", b"g\0\0\0" + item(0, 29, ident=8)), (4, "complete", b"")]
+        self.assertIn("loot_taken", failures(landed24, held, None))  # a later offer handed out after the refusal
         second = (2, "offer", b"f\0\0\0" + item(11, 24))
         self.assertEqual(failures(events[:3] + [second] + events[3:], [], None), set())
         self.assertEqual(loot.wire_item(item(0, 28, 1)), loot.wire_item(item(0, 28, 2)))
