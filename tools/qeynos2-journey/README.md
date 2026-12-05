@@ -457,7 +457,8 @@ home. `prepared.json` records it under `client2`. It is remade on every `stock-p
   only interface is `lo` and there are no IPv4 routes.
 - **No LaunchPad:** `eqgame.exe patchme` is started directly; LaunchPad.exe never is.
 - **Screen steps:** clicks are by position, for the 1024x768 default UI. Enter World is retried until the client
-  logs `Zone Connect`.
+  logs `Zone Connect`. At character select, the session tries Quit up to three times, waiting up to 5 s
+  after each click for `Quitting normally`.
 - **Tied to the fixture:** after a 1.2 s run and a 1.5 s walk, the click at (602, 500) lands on spawn 10865
   (a_large_rat003; a_large_rat001 before central-w70t). The populated zone left it unchanged: no NPC stands between.
   Any change to the seed, the rat or the window needs those numbers measured again from `07-before-click.png`.
@@ -477,16 +478,15 @@ home. `prepared.json` records it under `client2`. It is remade on every `stock-p
   alike:
   - without the large-address-aware flag: black screen in 3 of 7;
   - with it (`stock-prepare`'s default): 0 of 15. One of the 15 (`20261203T005802Z-native`) failed another way:
-    a single Quit click went unanswered on a live character select. Quit is not retried.
+    a single Quit click went unanswered on a live character select. That run predates the retries (central-g7o3).
 
   It is a known limit of the Wine/lavapipe harness (Brian, 2026-12-03). The first return to character select has
   never failed (more than 30 runs). So `stock-run` stays one round by default and the log-back-in round is opt-in
   (Brian, 2026-12-03: a player seldom logs straight back in).
 - **A dead client:** the session keeps `eqgame.exe`'s exit status. When a step is not reached and the client has
   already exited, `summary.txt` ends `result=fail step=client_exited exit_status=N at=STEP` (139 for the crash
-  above), where STEP is the step that was waiting. A client that is still running fails at the step itself, as
-  before: the exit to server select requires the client's "Quitting normally" after the Quit click, so an
-  unanswered click is a FAIL at `server_select`, never a pass.
+  above), where STEP is the step that was waiting. A client that is still running fails at the step itself.
+  Three Quit clicks without `Quitting normally` produce a FAIL at `server_select`.
 - **Afterwards:** stock-run touches `hold-stop`, waits for the hold's result, and writes
   `stock-client/runs/STAMP-native|rust/`:
   - `stock-result.json`, `report.md`;

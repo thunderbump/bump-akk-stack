@@ -1186,6 +1186,28 @@ xdotool(){{
                 self.assertEqual((Path(tmp) / "keys").read_text().split("\n")[:-1], keys)
                 self.assertEqual(stock.summary(Path(tmp) / "summary.txt")["kill1"], "seen")
 
+    def test_quit_retries_until_the_client_answers(self):
+        script = (Path(stock.STOCK_DIR) / "session.sh").read_text()
+        start = script.index("leave(){")
+        leave = script[start:script.index("\n}\n", start) + 3]
+        waitfor = next(line for line in script.splitlines() if line.startswith("waitfor(){"))
+        for answer, clicks, status, result in ((1, 1, 0, "result=pass"), (2, 2, 0, "result=pass"),
+                                               (4, 3, 1, "step=server_select")):
+            with self.subTest(answer=answer), tempfile.TemporaryDirectory() as tmp:
+                shell = f"""
+sleep(){{ :; }}; T(){{ :; }}; chat(){{ :; }}; collect(){{ :; }}; wineserver(){{ :; }}
+click(){{ echo "$*" >> clicks; }}
+dbg(){{ [ "$(wc -l < clicks)" -ge {answer} ] && echo "Quitting normally"; }}
+S(){{ echo "$1"; }}
+fail(){{ echo "step=$1"; exit 1; }}
+{waitfor}
+{leave}leave
+"""
+                run = subprocess.run(["sh", "-c", shell], cwd=tmp, capture_output=True, text=True)
+                self.assertEqual(run.returncode, status, run.stderr)
+                self.assertEqual((Path(tmp) / "clicks").read_text().splitlines(), ["132 749"] * clicks)
+                self.assertEqual(run.stdout.splitlines()[-1], result)
+
     def test_a_client_that_exited_is_reported_with_its_exit_status(self):
         """session.sh's fail(), run with its tools stubbed: a dead client is named, a live one fails at its step."""
         script = (Path(stock.STOCK_DIR) / "session.sh").read_text()
