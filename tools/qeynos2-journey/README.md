@@ -866,7 +866,8 @@ applies to both, as to every one-client round.
   - after the re-target, the player's first swing at 10865 (`OP_Damage`, or `OP_Death` naming the player) within
     3.5 s (native 42-52 ms: the swing timer had long run out).
 
-References (Stack 5a2f409's flows), each PASS with nothing dropped; each compared with the other two lists no
+References until central-trsp (Stack 5a2f409's flows, no loot; now in `references-retired/pre-trsp/`; the current
+ones are under [Loot](#loot-central-trsp)), each PASS with nothing dropped; each compared with the other two lists no
 differences:
 
 | Folder | Runs |
@@ -940,7 +941,8 @@ Each mode's flow, re-decided against the populated zones from the first native r
 - The server types per stream are compared as before; the populated zones add `OP_ChangeSize`,
   `OP_SendFindableNPCs` and, in the Hills, `OP_Untargetable`.
 
-**References** (fixture v4, Stack 26eb278, the same SQL as the switches), each checked before promotion: PASS, the
+**References** until central-trsp (fixture v4 with no loot, Stack 26eb278; now in `references-retired/pre-trsp/`;
+the current ones are under [Loot](#loot-central-trsp)), each checked before promotion: PASS, the
 capture dropped nothing, and every zone-entry NPC within 1 unit of a spawn point. Old references are in
 `references-retired/pre-w70t/`. Each compared with the other two lists no differences, apart from the aggro meter
 tick in one death set, now left out:
@@ -1006,6 +1008,23 @@ death set, `OP_MobRename` and the experience are unchanged, and `corpse_removed_
 
 The flows are unchanged. F8 in `--relog` round 2 and in the shared fight picks the respawned rat, not the corpse
 beside it (exploration runs `224855Z`, `231012Z`); the corpse in a later spawn list is handled as above.
+
+**References** (Stack c5f4cb5, no_loot off), recorded in three rounds over the seven folders on 2026-12-04/05.
+Each was checked before promotion: PASS, the capture dropped nothing, no loot violation, and (shared fight) the
+shared kill and the mid-entry case reached. Each compared with the other two lists no differences. Across them native's
+kills left 15 corpses kept and 12 deleted, 7 corpses in later spawn lists and 329 NPC wear changes, so every loot
+check meets both outcomes. The pre-loot references are in
+`references-retired/pre-trsp/`.
+
+| Folder | Runs |
+| --- | --- |
+| `references/` (one client and `--relog`) | `20261204T232102Z-908f76`, `235426Z-19687e`, `20261205T002805Z-297fb9` |
+| `references-zoning/` | `20261204T232603Z-46d267`, `235930Z-9b6097`, `20261205T003308Z-100c07` |
+| `references-two/` | `20261204T232946Z-a90a0b`, `20261205T000311Z-d551f7`, `003650Z-42e0ea` |
+| `references-two-zoning/` | `20261204T233355Z-b47936`, `20261205T000719Z-c09a6e`, `004059Z-cc21ea` |
+| `references-two-shared/` | `20261204T234044Z-ca2912`, `20261205T001413Z-b7814f`, `004749Z-5fcade` |
+| `references-kick/` | `20261204T234624Z-b8b27c`, `20261205T002000Z-eae2b8`, `005328Z-c4afda` |
+| `references-target-change/` | `20261204T235024Z-e4fbb2`, `20261205T002407Z-c17e13`, `005732Z-c6a081` |
 
 ## Transcripts
 
