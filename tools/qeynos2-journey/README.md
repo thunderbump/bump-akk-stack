@@ -1046,8 +1046,10 @@ message fails the session. Clientcd's shared entry still uses the original slain
 
 After targeting, `/loot` either logs “You must first target a corpse to loot!” or opens the loot
 and inventory windows. The session clicks Loot All at (63, 432). Native probe 5 closed both windows
-after the last item. If Inventory stays visible the script clicks Done and closes Inventory if still
-open. The timeline records the key, command, clicks and finish. The summary records `loot1=empty`
+after the last item. While Inventory stays visible it clicks Loot All again, up to 3 clicks in all
+(`loot_all_triesN`): with two clients on the CPU, Clientcd's only click went unregistered in native
+exploration `20261205T054123Z` and took nothing. If Inventory is still visible it clicks Done and closes
+Inventory if still open. The timeline records the key, command, clicks and finish. The summary records `loot1=empty`
 or the number of “You have looted” lines, with `loot2` for relog and `lootsolo` for the shared fight.
 
 | Check | Rule | Why |

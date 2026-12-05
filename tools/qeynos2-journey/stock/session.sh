@@ -387,9 +387,15 @@ loot_round(){
     sleep 0.3
   done
   if ! inventory_open; then fail loot_window_$1; fi
-  T loot_all_$1; click 63 432
-  for i in $(seq 6); do sleep 0.5; inventory_open || break; done
-  # Loot All can close both windows itself after the final item.
+  # Loot All closes both windows itself after the final item. With two clients on the CPU a click can go
+  # unregistered (native exploration 20261205T054123Z: Clientcd's only Loot All took nothing), so it is retried
+  # while the windows stay open, up to 3 clicks.
+  for try in 1 2 3; do
+    T loot_all_${1}_$try; click 63 432
+    for i in $(seq 8); do sleep 0.5; inventory_open || break; done
+    inventory_open || break
+  done
+  S "loot_all_tries$1=$try"
   if inventory_open; then T loot_done_$1; click 63 458; sleep 0.4; fi
   if inventory_open; then T loot_close_inventory_$1; click 502 91; sleep 0.4; fi
   inventory_open && fail loot_inventory_open
