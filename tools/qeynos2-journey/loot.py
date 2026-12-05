@@ -19,6 +19,7 @@ HIDDEN_SLOTS = sum(1 << i for i in range(23) if i not in SLOTS)
 EMPTY_CORPSE_S = 1.5
 # A kept corpse is carried into later zone-ins this long after its death (well inside a rat's 450 s decay).
 CORPSE_CARRY_S = 400
+ENTRY_S = 2.0  # the zone-in spawns arrive by the client's OP_ClientReady plus this
 CORPSE = re.compile(r"(.+)`s_corpse(\d+)$")
 CHECKS = ("loot_allowed", "loot_consistent", "loot_guaranteed", "wear_changes", "corpse", "corpse_spawns")
 
@@ -157,8 +158,9 @@ class Roll:
         # the spawn's HP percent drops below 100 until regeneration catches up (a Hills skeleton at 68%, native
         # 20261204T235930Z).
         self.hidden_hp = False  # an HP item that can be worn where no packet shows it
-        # Most copies of each item the tables can roll (loot.cpp:117-131, 150-166, 206-246).
-        self.copies = defaultdict(int)
+        # Where each item can come from: (table, lootdrop), the lootdrop's picks (None: each entry rolls on its own)
+        # and the most copies of the item it can give (loot.cpp:117-131, 150-166, 206-246).
+        self.sources = defaultdict(list)
         groups = defaultdict(list)
         for r in roster["drops"]:
             if (r["loottable_id"] not in tables or not active(r, "drop_") or not active(r)
@@ -170,8 +172,9 @@ class Roll:
             if r["equip_item"] > 0 and not r["nopet"] and r["hp"] > 0 and r["slots"] & HIDDEN_SLOTS:
                 self.hidden_hp = True
             limit = max(r["droplimit"], r["mindrop"])
-            self.copies[r["item_id"]] += r["multiplier"] * (
-                limit * max(1, r["item_multiplier"]) if limit else r["item_multiplier"])
+            self.sources[r["item_id"]].append(((r["loottable_id"], r["lootdrop_id"]), r["multiplier"] * limit or None,
+                                               r["multiplier"] * (limit * max(1, r["item_multiplier"]) if limit
+                                                                  else r["item_multiplier"])))
             choices = list(item_slots(npc, self.base, r))
             for i, value in choices:
                 self.slots[i].add(value)
@@ -293,10 +296,23 @@ def weapon_order(spawn, slots, rolls):
         if any(not x.fits_primary for x in secondary.matches):
             return []
         return [violation(spawn, "secondary", "shown with an empty primary", "primary first")]
-    copies = lambda item: max(r.copies.get(item, 0) for r in rolls)
-    if any(a.item != b.item or copies(a.item) >= 2 for a in primary.matches for b in secondary.matches):
+    if any(two_items(r, a.item, b.item) for r in rolls for a in primary.matches for b in secondary.matches):
         return []
     return [violation(spawn, "secondary", "one item in both hands", "a second item or copy")]
+
+
+def two_items(roll, a, b):
+    """Whether one roll can give items a and b (or two copies of one): from two lootdrops, from two picks of a limited
+    lootdrop, or from two independent entries of an unlimited one."""
+    for key_a, picks_a, copies_a in roll.sources.get(a, []):
+        for key_b, _, _ in roll.sources.get(b, []):
+            if key_a != key_b:
+                return True
+            if a == b and copies_a >= 2:
+                return True
+            if a != b and (picks_a is None or picks_a >= 2):
+                return True
+    return False
 
 
 def loot_guaranteed(spawn, rolls, visible):
@@ -403,6 +419,8 @@ def session(zone, nm, roster, zone_id, entries):
             npcs[n["name"], n["level"]].append(n)
     models = {}
     corpses, appearances, corpse_entries = [], [], []
+    # Native sends a lingering corpse with the zone-in spawns (bulk or delayed, flushed at the client's ready).
+    ready = next((r["t"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientReady"), None)
     for t, s in spawns:
         match = CORPSE.fullmatch(s["name"])
         base = match[1] if match else re.sub(r"\d{3}$", "", s["name"])
@@ -412,7 +430,7 @@ def session(zone, nm, roster, zone_id, entries):
             models[key] = [Roll(n, roster, zone_id) for n in types]
         rolls = models[key]
         if match:
-            corpse_entries.append(dict(id=s["id"], name=s["name"], t=t))
+            corpse_entries.append(dict(id=s["id"], name=match[1], t=t, at_entry=ready is None or t <= ready + ENTRY_S))
             errors["corpse_spawns"].extend(corpse_spawns(s, match[2], rolls))
             continue
         entity = s["id"]
@@ -450,15 +468,18 @@ def session(zone, nm, roster, zone_id, entries):
 def corpse_carried(evidence):
     """Across every client session of a run: a corpse in a zone-in spawn list is one a client saw kept in that zone,
     and a kept corpse is in every later zone-in to that zone before it decays (zone/corpse.cpp:158-174)."""
-    kept = [(e["zone"], c) for e in evidence for c in e["corpses"] if c["fate"] == "kept"]
+    # A corpse is its entity and the dead NPC's name (zone/corpse.cpp:155): a_large_rat003 leaves a_large_rat`s_corpse.
+    kept = [(e["zone"], (c["id"], re.sub(r"\d{3}$", "", c["name"])), c["death_t"])
+            for e in evidence for c in e["corpses"] if c["fate"] == "kept"]
     errors = []
     for e in evidence:
-        listed = {c["id"] for c in e["corpse_spawns"]}
-        earlier = {c["id"] for zone, c in kept if zone == e["zone"] and c["death_t"] < e["start"]}
-        for entity in sorted(listed - earlier):
-            errors.append(dict(id=entity, zone=e["zone"], difference="listed, never seen kept"))
-        for zone, c in kept:
-            if (zone == e["zone"] and c["death_t"] + EMPTY_CORPSE_S < e["start"] < c["death_t"] + CORPSE_CARRY_S
-                    and c["id"] not in listed):
-                errors.append(dict(id=c["id"], zone=zone, difference="kept, missing from a later zone-in"))
+        late = [c for c in e["corpse_spawns"] if not c["at_entry"]]
+        errors += [dict(id=c["id"], zone=e["zone"], difference="sent after zone-in") for c in late]
+        listed = {(c["id"], c["name"]) for c in e["corpse_spawns"] if c["at_entry"]}
+        earlier = {corpse for zone, corpse, death in kept if zone == e["zone"] and death < e["start"]}
+        for entity, name in sorted(listed - earlier):
+            errors.append(dict(id=entity, name=name, zone=e["zone"], difference="listed, never seen kept"))
+        for zone, corpse, death in kept:
+            if zone == e["zone"] and death + EMPTY_CORPSE_S < e["start"] < death + CORPSE_CARRY_S and corpse not in listed:
+                errors.append(dict(id=corpse[0], name=corpse[1], zone=zone, difference="kept, missing from a later zone-in"))
     return errors
