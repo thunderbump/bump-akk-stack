@@ -24,7 +24,7 @@ NAMES = {"0x000d": "OP_ZoneEntry", "0x000c": "OP_ExpUpdate", "0x000b": "OP_Clien
          "0x0009": "OP_WorldClientReady", "0x000a": "OP_Damage", "0x000e": "OP_ZoneChange", "0x000f": "OP_SendCharInfo"}
 NAMES.update({"0x0010": "OP_CombatAbility", "0x0011": "OP_Animation", "0x0012": "OP_TargetCommand",
               "0x0013": "OP_SimpleMessage", "0x0014": "OP_PlayerProfile", "0x0015": "OP_HPUpdate",
-              "0x0016": "OP_EnduranceUpdate"})
+              "0x0016": "OP_EnduranceUpdate", "0x0017": "OP_MoneyOnCorpse"})
 OPS = {v: k for k, v in NAMES.items()}
 
 
@@ -369,18 +369,23 @@ def zoning_rows() -> list[dict]:
         return app(t, stream, direction, "OP_ZoneChange", body.hex(), client=port)
 
     return [
+        app(0.9, "zone", "s2c", "OP_PlayerProfile", bytes(14000).hex(), client=13),
+        app(1.6, "zone", "s2c", "OP_HPUpdate", struct.pack("<hIi", 77, 0, 31).hex(), client=13),
         dict(app(0.1, "zone", "s2c", "OP_CancelTrade", client=10), crc=None),  # seed leftover
         app(1.0, "zone", "c2s", "OP_ClientUpdate", update(77, -625.0), client=13),
         app(1.5, "zone", "c2s", "OP_ClientUpdate", update(77, -626.0), client=13),
         change(2.0, "zone", "c2s", 4, 0, 13),
         change(2.02, "zone", "s2c", 4, 1, 13),
         app(3.0, "qeytoqrg", "s2c", "OP_ZoneEntry", spawn("fixture_rat", 42), client=14),
+        app(3.1, "qeytoqrg", "s2c", "OP_PlayerProfile", bytes(14000).hex(), client=14),
+        app(3.6, "qeytoqrg", "s2c", "OP_HPUpdate", struct.pack("<hIi", 77, 0, 31).hex(), client=14),
         app(3.5, "qeytoqrg", "c2s", "OP_ClientUpdate", update(77, -626.0), client=14),
         app(4.0, "qeytoqrg", "c2s", "OP_TargetMouse", "2a000000", client=14),
         app(4.02, "qeytoqrg", "s2c", "OP_MobHealth", "2a0064", client=14),
         change(5.0, "qeytoqrg", "c2s", 2, 0, 14),
         change(5.02, "qeytoqrg", "s2c", 2, 1, 14),
         {"layer": "session", "t": 6.0, "stream": "zone", "dir": "c2s", "kind": "session_request", "client": 13},
+        app(6.4, "zone", "s2c", "OP_PlayerProfile", bytes(14000).hex(), client=13),
         app(6.5, "zone", "c2s", "OP_ClientUpdate", update(77, -625.5), client=13),
         app(7.0, "zone", "c2s", "OP_Camp", client=13),
         app(37.0, "zone", "c2s", "OP_Logout", client=13),
@@ -411,6 +416,28 @@ class Zoning(unittest.TestCase):
         self.assertEqual(SC.compare_zoning(facts, [facts]), [])
         report = stock.report({"status": "PASS", "server": "native", "references": [], "facts": facts})
         self.assertIn("### Session 2 (qeytoqrg)", report)
+
+    def test_coin_carried_uses_previous_profile_and_successful_loot_by_denomination(self):
+        rows = zoning_rows()
+        balances = [(1, 3, 10, 2), (1, 3, 10, 2), (4, 11, 14, 15)]
+        for row, coins in zip((r for r in rows if r.get("opcode") == OPS["OP_PlayerProfile"]), balances):
+            body = bytearray.fromhex(row["body"])
+            struct.pack_into("<4I", body, 13269, *coins)
+            row["body"] = body.hex()
+        for t, direction, response, coins in [
+            (4.1, "s2c", 1, (1, 8, 2, 9)), (4.2, "s2c", 1, (2, 0, 2, 4)),
+            (4.3, "s2c", 6, (9, 9, 9, 9)), (4.4, "c2s", 1, (9, 9, 9, 9)),
+        ]:
+            rows.append(app(t, "qeytoqrg", direction, "OP_MoneyOnCorpse",
+                            struct.pack("<B3x4I", response, *coins).hex(), client=14))
+        facts = self.facts(sorted(rows, key=lambda r: r["t"]))
+        reference = self.facts(zoning_rows())
+        differences = lambda: [d for d in SC.compare_zoning(facts, [reference]) if "coin_carried" in d["check"]]
+        self.assertEqual(differences(), [])
+        facts["sessions"][2]["profile"]["coin"] = [5, 1, 14, 15]
+        expected = [{"check": "session3.profile_coin_carried", "run": [5, 1, 14, 15], "native": [4, 11, 14, 15]}]
+        self.assertEqual(differences(), expected)
+        self.assertIn(expected[0], SC.compare_zoning(facts, []))
 
     def test_the_whole_reply_is_compared_name_and_unknown_words_included(self):
         native = self.facts(zoning_rows())
@@ -788,7 +815,12 @@ def two_zoning_rows() -> list[dict]:
     rows += [dict(r, client=33, t=r["t"] + 123) for r in zoning_rows() if r["t"] in (5, 5.02)]
     rows += [app(129, "zone", "c2s", "OP_ZoneEntry", zone_entry("Clientab"), client=43),
              app(130, "zone", "c2s", "OP_ClientUpdate", update(77), client=43)]
-    profile = bytearray(1100)
+    initial = bytearray(14000)
+    initial[22] = 1
+    rows += [app(67, "zone", "s2c", "OP_PlayerProfile", initial.hex(), client=13),
+             app(69, "zone", "s2c", "OP_HPUpdate", struct.pack("<hIi", 77, 0, 31).hex(), client=13),
+             app(72.1, "qeytoqrg", "s2c", "OP_PlayerProfile", initial.hex(), client=33)]
+    profile = bytearray(14000)
     profile[22] = 2
     struct.pack_into("<I", profile, 948, 48)
     struct.pack_into("<IIII8s", profile, 1000, 36, 0, 0, 64, b"Clientab")
@@ -810,8 +842,8 @@ class TwoZoning(unittest.TestCase):
         native = self.facts(two_zoning_rows())
         first, second = (native["clients"][c] for c in TwoClients.CHARACTERS)
         self.assertEqual((first["path"], second["path"]), (["zone", "qeytoqrg", "zone"], ["zone"]))
-        self.assertEqual(first["sessions"][2]["profile"], dict(level=2, level1=0, points=0, skills=None, exp=None,
-                                                             level3=None, cur_hp=48, endurance=36))
+        self.assertEqual(first["sessions"][2]["profile"], dict(level=2, level1=0, points=0, skills=[0] * 100, exp=0, coin=[0] * 4,
+                                                             level3=0, cur_hp=48, endurance=36))
         self.assertEqual(first["round"]["sequence"][-3:], ["c2s OP_Camp 00000000", "c2s OP_Logout ", "s2c logout set"])
         self.assertTrue(stock.two_zoning_complete(native["clients"], native["characters"]))
         self.assertEqual((first["player"], second["player"]), (77, 78))
@@ -825,7 +857,7 @@ class TwoZoning(unittest.TestCase):
         """HP and endurance must be what the Hills last sent; the level is compared on its own."""
         rows = two_zoning_rows()
         native = self.facts(rows)
-        row = next(r for r in rows if r.get("opcode") == OPS["OP_PlayerProfile"])
+        row = next(r for r in rows if r.get("opcode") == OPS["OP_PlayerProfile"] and r["client"] == 43)
         profile = bytearray.fromhex(row["body"])
         profile[948] -= 1
         row["body"] = profile.hex()
@@ -841,11 +873,8 @@ class TwoZoning(unittest.TestCase):
 
     def test_level_up_profile(self):
         rows = two_zoning_rows()
-        hills = bytearray(24)
-        hills[22] = 1
-        rows.append(app(72.1, "qeytoqrg", "s2c", "OP_PlayerProfile", hills.hex(), client=33))
         row = next(r for r in rows if r.get("opcode") == OPS["OP_PlayerProfile"] and r["client"] == 43)
-        body = bytearray(7000)
+        body = bytearray(14000)
         body[22:24] = bytes((2, 2))
         struct.pack_into("<I", body, 940, 10)
         struct.pack_into("<I", body, 948, 48)
@@ -855,6 +884,14 @@ class TwoZoning(unittest.TestCase):
         struct.pack_into("<Q", body, 5112 + 202, 1688)
         struct.pack_into("<I", body, len(body) - 1046, 2)
         row["body"] = body.hex()
+        # Re-enter at the return camp, with the same level-up profile and no second fight.
+        for r in rows:
+            if r["client"] == 43 and r.get("opcode") == OPS["OP_ClientUpdate"] and r["dir"] == "c2s":
+                r["body"] = update(77)
+        rows += [dict(r, client=53, t=r["t"] + 50) for r in rows if r["client"] == 43]
+        rows += [app(140, "zone", "s2c", "OP_HPUpdate", struct.pack("<hIi", 77, 48, 58).hex(), client=43),
+                 app(140, "zone", "s2c", "OP_EnduranceUpdate", struct.pack("<IIH", 36, 43, 77).hex(), client=43)]
+        rows.sort(key=lambda r: r["t"])
         native = self.facts(rows)
         profile = native["clients"]["Clientab"]["sessions"][2]["profile"]
         self.assertEqual([profile[k] for k in ("level1", "points", "exp", "level3")], [2, 10, 1688, 2])
@@ -868,8 +905,20 @@ class TwoZoning(unittest.TestCase):
         self.assertEqual([d["check"] for d in SC.compare_two_zoning(run, [native])],
                          ["Clientab.session3.profile_points", "Clientab.session3.profile_skill_9"])
 
+        relog = next(r for r in rows if r.get("opcode") == OPS["OP_PlayerProfile"] and r["client"] == 53)
+        relog["body"] = body.hex()
+        run = self.facts(rows)
+        self.assertTrue(stock.two_zoning_complete(run["clients"], run["characters"], relog=True))
+        session = run["clients"]["Clientab"]["sessions"][3]
+        session["camped"] = False
+        self.assertFalse(stock.two_zoning_complete(run["clients"], run["characters"], relog=True))
+        session["first_position"][1] += 1.1
+        self.assertEqual([d["check"] for d in SC.compare_two_zoning(run, [native])][-3:],
+                         ["Clientab.session4.profile_points", "Clientab.session4.profile_skill_9",
+                          "Clientab.session4.relog_xy_within_1"])
+        session["first_position"][1] -= 1.1
         flat = copy.deepcopy(native)
-        flat["clients"]["Clientab"]["sessions"][1]["profile"]["level"] = 2
+        flat["clients"]["Clientab"]["sessions"][0]["profile"]["level"] = 2
         self.assertEqual(SC.compare_two_zoning(run, [native, flat]), [])
 
     def test_missing_crossing_wrong_reply_and_missing_kill_are_named(self):
@@ -1018,15 +1067,16 @@ class Copy(unittest.TestCase):
             with self.assertRaises(host.UsageError):
                 stock.stock_run(args)
 
-    def test_zoning_refuses_relog_with_either_client_count(self):
+    def test_zoning_relog_requires_two_clients_and_its_own_references(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "stock-client"
-            root.mkdir()
-            (root / "prepared.json").write_text("{}")
-            for clients in ("1", "2"):
-                args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--native", "/n", "--zoning",
-                                                "--relog", "--clients", clients])
-                with self.assertRaisesRegex(host.UsageError, "--zoning"):
+            (root / "client2/pristine").mkdir(parents=True)
+            for name in ("prepared.json", "client2/pristine/files.json", "patch_RoF2.conf"):
+                (root / name).write_text("")
+            for clients, error in (("1", "--zoning"), ("2", "references-two-zoning-relog")):
+                args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--server", "/s", "--zoning",
+                                                 "--relog", "--clients", clients])
+                with self.assertRaisesRegex(host.UsageError, error):
                     stock.stock_run(args)
 
     def test_a_rust_zoning_run_needs_a_reference_with_the_zoning_path(self):

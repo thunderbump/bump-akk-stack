@@ -255,7 +255,8 @@ ZONING_FIXTURE = {
     "start": {"zone_id": ZONE_ID, "xyz": list(ZONING_START_XYZ), "heading": ZONING_START_HEADING},
     "hills": {"zone_id": HILLS_ZONE_ID, "zone": HILLS_ZONE_NAME, "port": HILLS_PORT,
               "rat": {"name": "a_large_field_rat", "entity": 130, "native_spawn": HILLS_RAT_SPAWN_ID,
-                      "npc_type": HILLS_RAT_NPC_TYPE, "spawn_xyz": [-624.88, -128.88, -3.4],
+                      "npc_type": HILLS_RAT_NPC_TYPE, "loottable_id": 5283, "mincash": 1000, "maxcash": 1999,
+                      "spawn_xyz": [-624.88, -128.88, -3.4],
                       "pathgrid": 0, "flees": False, "damage": [1, 1], "hp": RAT_MAX_HP}},
 }
 

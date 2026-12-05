@@ -578,7 +578,7 @@ guessed:
 | Start | Qeynos2 (-625, 1300, 3.125), heading 0 (north). A separate fixture: native's `start_zones` row in a zoning hold; on Rust a pre-written `state/clientab.pose` (`qeynos2-pose-v2 Clientab 2 -625 1300 3.125 0 0`), which Rust main loads. The seed pose of the other runs is unchanged. | About 100 units of open ground (floor 0, no wall or tree on x -630..-620 in `qeynos2.map`) to the line: a straight 3.4 s run. x -625 sets the Hills arrival beside a usable mob (next row). |
 | Path | Hold Up (run north) until the client logs its next `Zone Connect -- 0`, then release (`CROSS_CAP`, 20 s). | No turning or aiming: the line covers the whole width. |
 | In the Hills | Arrive at (-625, -220, 4) facing north. F8 targets spawn 4451 (entity 130, NPC 4024, level 3, its spawngroup's only entry; a_large_field_rat with a suffix that varies per run since central-w70t), 91 units straight ahead; the red target bar and native's `OP_MobHealth` show it. | The Hills arrival mirrors Qeynos2: spawn 10865 is 85 units straight ahead of the seed. central-iezo can play the routine (sit/stand, run/walk, target, melee, camp) from here. At the seed's x the nearest Hills mob is a level 10 will-o-wisp immune to unenchanted melee. |
-| Hills content | Since central-w70t the full spawn content under the [populated-zone fixture](#populated-zones-central-w70t); FleeingImmunity, damage 1/1 and 11 HP for NPC 4024; the zone stays awake when empty. Same faction (38) as the Qeynos2 rat. | Identical on both servers. Before central-w70t only spawn 4451. |
+| Hills content | Since central-w70t the full spawn content under the [populated-zone fixture](#populated-zones-central-w70t); FleeingImmunity, damage 1/1 and 11 HP for NPC 4024. Its shared loottable 5283 rolls 1000–1999 copper (avgcoin 0), yielding one platinum plus change in every zoning hold (bf50825 `zone/loot.cpp:76-113`). The zone stays awake when empty. Same faction (38) as the Qeynos2 rat. | Identical on both servers. Before central-w70t only spawn 4451. |
 | Return | Hold Down (back up south) until the next `Zone Connect -- 0`: the Hills line is y <= -351, and zone point qeytoqrg #1 lands the player in Qeynos2 at (x kept, 1395, 4). | Backing up needs no turn. |
 | End | Camp in Qeynos2, then Quit to server select, as the one-client run does. | The logout set and the return to character select are checked as before. |
 
@@ -602,10 +602,16 @@ Spawn 4326 (a field or giant field rat, by roll) is 87 units from the arrival, 4
     `OP_EnduranceUpdate` (`profile_hp_carried`, `profile_endurance_carried`), because the fight's damage is a roll;
     on the first entry, exact where every reference agrees (31 HP, endurance 0). In the exploration run
     (`20261204T190405Z`) the return carried 35 of 58 HP and 43 endurance, the Hills' last values. Each is its own
-    check, so a varying HP never hides the level. When every reference's level increases from the previous
+    check, so a varying HP never hides the level. When every reference's level is higher than its first
     session, compare each agreed field in the RoF2 body: level1 (byte 23), unspent skill points (u32 at 940),
     each of the 100 u32 skills (count at 4612, array at 4616), exp (u64 at the name length field + 202), and
     level3 (u32 at body length - 1046). Single-client zoning stays at level 1;
+  - `profile_coin_carried` compares each entry after the first with that character's previous entry plus
+    every successful server `OP_MoneyOnCorpse` in the previous session. Native credits platinum, gold,
+    silver and copper separately (bf50825 `zone/corpse.cpp:1292-1298`, `zone/client.cpp:2933-2959`).
+    The profile stores four little-endian u32s at byte 13269, immediately after the buff count at 9905
+    and 42 records of 80 bytes (bf50825 `common/patches/rof2.cpp:2761-2809`). Each server's own roll
+    determines its expected balance.
   - bounded: the zone-change reply within 1 s (native 7-33 ms); each arrival's x within 1 unit of the x the client
     crossed at (native: the crossing x on the 1/8 grid, -628.125 after backing up from -628.2); camp to logout
     29.5-30.5 s; character select within 2 s of `OP_Logout`;
@@ -688,6 +694,12 @@ The hold is `run --variant hold --sealed --second-account --zoning`: both accoun
 | Return after the level-up (central-4ahh, for central-lhyc) | The kill brings Clientab to level 2. It then waits until Clientcd is back at character select after its camp (`barrier/Clientcd.camped`), backs up south over the Hills line (hold Down until the next `Zone Connect -- 0`, `BACK_CAP` 40 s) and arrives in Qeynos2 at (x kept, 1395, 4), as `--zoning`'s return. It camps there. | Brian asked for a step after the level-up that zones back or relogs. Zoning back reaches the same zone-entry profile with no third character select for the client, where the known lavapipe crash happens, and takes about 20 s instead of a 30 s camp and a log-in. Waiting for Clientcd keeps the return from meeting the other player, so Qeynos2's second session is the same in every run. In the exploration run (`20261204T190405Z`) the return took about 20 s from about 80 units north of the arrival. |
 | Fight end | The "target gone" check reads the health bar's first 6 pixels, not the whole bar, in every mode. | An 11 HP rat at 1 HP (9%) left the whole bar's mean below the threshold: Clientab took it for a despawn, camped mid-fight and the camp was abandoned (native run 5, `20261204T000743Z`). The first pixels stay red to the last hit point and read -0.03 to -0.06 with no target. |
 | Clicks | Hover 0.4 s and hold 0.3 s (was 0.25 s and 0.12 s), in every mode; the routine's target step is tried up to 3 times until the red target bar shows. | Two clients share the CPU: in zone Clientcd ran at 10-12 fps and its single rat click sent nothing (native run 1, `20261203T234136Z`); at 5 fps character select its Quit press went unanswered (run 2). |
+
+With `--clients 2 --zoning --relog` (central-6uof), Clientab enters Qeynos2 a fourth time after
+camping at level 2. Its first position must be within one unit in the horizontal plane of its last
+position before camp. The fourth entry gets the same level-up profile checks as the third.
+Clientab camps again without fighting and quits. PASS requires this fourth session and its camp.
+Use `stock-client/references-two-zoning-relog/` for this combination.
 
 - **Status:** `PASS` when both sessions passed, the hold passed, each saw the other in Qeynos2 (`peer_seen`), the
   paths are Clientab `zone, qeytoqrg, zone` and Clientcd `zone`, Clientab's crossings got native's success replies to
@@ -1088,13 +1100,17 @@ Each was checked before promotion: PASS, the capture dropped nothing, and each c
 folder lists no differences under 6adfa16's rules. One `--kick` hold failed its cleanup at native's exit
 (central-jlnx; `20261205T082632Z`, comparison clean) and was replaced. `20261205T072723Z` met a lore refusal in
 round 2 (a held Rat Foot). The references before central-6zzx are in `references-retired/pre-6zzx/`.
+The three zoning folders were re-recorded for central-6uof and central-6t4s (Stack 02f5588, native 34865907d,
+round-robin on 2026-12-05; each compared with the other two lists no differences), because loottable 5283's cash
+changes the zoning rosters. Their central-6zzx runs are in `references-retired/pre-6t4s/`.
 
 | Folder | Runs |
 | --- | --- |
 | `references/` (one client and `--relog`) | `20261205T072723Z-74be5c`, `080111Z-74c05c`, `083512Z-7fd0db` |
-| `references-zoning/` | `20261205T073240Z-fac980`, `080621Z-3ab29b`, `084011Z-b41a6a` |
+| `references-zoning/` (central-6t4s) | `20261205T220549Z-6db7c2`, `222404Z-afab63`, `224232Z-94a3bd` |
 | `references-two/` | `20261205T073624Z-4101b4`, `081002Z-91896e`, `084355Z-8b232a` |
-| `references-two-zoning/` | `20261205T074031Z-05e350`, `081409Z-222ba6`, `084802Z-8d6ba6` |
+| `references-two-zoning/` (central-6t4s) | `20261205T220933Z-571291`, `222746Z-ea34d2`, `224615Z-7cff75` |
+| `references-two-zoning-relog/` (central-6uof) | `20261205T221614Z-1d4959`, `223425Z-1a6f85`, `225309Z-8b5fc9` |
 | `references-two-shared/` | `20261205T074716Z-fc2706`, `082051Z-1bea97`, `085443Z-d8ea68` |
 | `references-kick/` | `20261205T075256Z-5f05e4`, `090026Z-8cde34`, `091529Z-46ec5e` |
 | `references-target-change/` | `20261205T075706Z-94cc57`, `083107Z-1c6d3a`, `090432Z-02b451` |

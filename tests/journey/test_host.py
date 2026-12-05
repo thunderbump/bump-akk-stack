@@ -486,6 +486,9 @@ class NativeVariants(unittest.TestCase):
         "UPDATE spawn2 SET respawntime=10, variance=0 WHERE id IN (10863,10865);\n"
     )
 
+    ZONING_CONTENT_SQL = HOLD_CONTENT_SQL.replace(
+        "UPDATE spawn2 SET respawntime", "UPDATE loottable SET mincash=1000, maxcash=1999 WHERE id=5283;\nUPDATE spawn2 SET respawntime")
+
     def test_full_population_content_sql(self):
         import native
         self.assertEqual(native.content_sql("hold"), self.HOLD_CONTENT_SQL)
@@ -493,14 +496,14 @@ class NativeVariants(unittest.TestCase):
 
     def test_zoning_content_sql_moves_the_start_and_sets_up_the_hills_rat(self):
         import native
-        zoning_seed = self.HOLD_CONTENT_SQL.replace("-925.0,1194.0,3.125", "-625.0,1300.0,3.125")
+        zoning_seed = self.ZONING_CONTENT_SQL.replace("-925.0,1194.0,3.125", "-625.0,1300.0,3.125")
         self.assertEqual(native.content_sql("hold", zoning=True), zoning_seed)
         self.assertEqual(F.ZONING_FIXTURE["hills"]["rat"]["damage"], [1, 1])
 
     def test_two_account_zoning_content_sql_seeds_both_monks_at_the_normal_start(self):
         import native
         self.assertEqual(native.content_sql("hold", zoning=True, second_account=True),
-                         self.HOLD_CONTENT_SQL)
+                         self.ZONING_CONTENT_SQL)
 
     def test_two_account_zoning_moves_only_clientab_after_both_seeds_and_verifies_the_row(self):
         import guest

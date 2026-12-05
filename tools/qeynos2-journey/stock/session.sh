@@ -445,13 +445,20 @@ camp 1
 
 # Round 2, the log-back-in path (central-expg): Enter World again, at the camp position, kill the respawned spawn 10865
 # (both rats respawn after 10 s in a stock hold), camp again, then leave character select for server select.
+entry=2
+connect="Zone Connect"
+if [ "${TWO_ZONES:-0}" = 1 ]; then entry=4; connect="Zone Connect -- 0"; fi
 click 112 147; sleep 1.5
-for try in 1 2 3; do T enter_world_2_click_$try; click 126 630; waitfor dbg "Zone Connect" 2 15 && break; done
-[ "$(dbg | grep -c "Zone Connect")" -ge 2 ] || fail enter_world_2
-waitfor chat "You have entered" 2 150 || fail zonein_2
+for try in 1 2 3; do T enter_world_2_click_$try; click 126 630; waitfor dbg "$connect" "$entry" 15 && break; done
+[ "$(dbg | grep -c "$connect")" -ge "$entry" ] || fail enter_world_2
+waitfor chat "You have entered" "$entry" 150 || fail zonein_2
 T zonein_2_logged; sleep 10; xdotool mousemove 700 250; shot 11-inzone-2
 cmd "/loc"; sleep 1.5
 S "relog_loc=$(chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is //' | tr -d ' ')"
+if [ "${TWO_ZONES:-0}" = 1 ]; then
+  camp 2
+  leave
+fi
 # The respawned rat stands at its spawn point, beside the camp: F8 targets the nearest NPC.
 T target_2; xdotool key --delay 80 F8; sleep 1.5; xdotool mousemove 700 250; sleep 0.3; shot 12-targeted-2
 RED=$(convert $E/12-targeted-2.png -crop 150x4+412+510 -format "%[fx:mean.r-mean.b]" info:)
