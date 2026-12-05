@@ -515,12 +515,12 @@ def check_exchange(events, corpse, rolls, names, player, seed, errors):
             held.add(item["id"])
     taking = ["take", "echo", "land", "message", "link"] * len(expected_slots)
     first = len(expected_slots)  # the refused request's index among the takes
-    later = len(by_tag["take"]) - first - 1  # Loot All's requests sent after the refusal closed the window
+    later = len(duplicates) - 1  # Loot All requests every later slot even after the refusal closed the window
     if refused:
         # A server-side refusal itself closes the loot window (corpse.cpp, LootCorpseItem). Loot All's requests for
         # the later slots still go out; native answers each with only the echo and LootComplete (native reference
         # 20261205T072723Z, --relog round 2: Rat Foot refused in slot 23, slot 24 then echoed and left on the corpse).
-        taking += ["take", "lore_error", "echo", "complete"] + ["take", "echo", "complete"] * max(later, 0)
+        taking += ["take", "lore_error", "echo", "complete"] + ["take", "echo", "complete"] * later
     if not refused or by_tag["done"]:
         taking += ["done", "complete"]
     for i, (_, tag, body) in enumerate(events):
