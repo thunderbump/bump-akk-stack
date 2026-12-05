@@ -405,7 +405,7 @@ def wire_item(body):
     charges, = struct.unpack_from("<I", body, 56)
     kind, slot, sub = struct.unpack_from("<BHH", body, 25)
     masked = bytes(17) + body[17:44] + bytes(4) + body[48:]
-    return dict(id=item, count=count, charges=charges, type=kind, slot=slot, sub=sub,
+    return dict(id=item, nodrop=body[pos + 9], count=count, charges=charges, type=kind, slot=slot, sub=sub,
                 digest=hashlib.sha256(masked).hexdigest())
 
 
@@ -502,12 +502,14 @@ def check_exchange(events, corpse, rolls, names, player, seed, errors):
     expected_slots = []
     duplicates = []
     refused = bool(by_tag["lore_error"])
-    for n, item in enumerate(offered):
+    no_drop_slots = [i["slot"] for i in offered if i["nodrop"] == 0]
+    requestable = [i for i in offered if i["nodrop"] != 0]
+    for n, item in enumerate(requestable):
         if item["id"] in lore and item["id"] in held:
             if refused:
                 # Native's refusal closes the window (corpse.cpp, LootCorpseItem): this offer and every later one
                 # stay on the corpse.
-                duplicates.extend(i["slot"] for i in offered[n:])
+                duplicates.extend(i["slot"] for i in requestable[n:])
                 break
             duplicates.append(item["slot"])
         else:
@@ -515,7 +517,7 @@ def check_exchange(events, corpse, rolls, names, player, seed, errors):
             held.add(item["id"])
     taking = ["take", "echo", "land", "message", "link"] * len(expected_slots)
     first = len(expected_slots)  # the refused request's index among the takes
-    later = len(duplicates) - 1  # Loot All requests every later slot even after the refusal closed the window
+    later = len(duplicates) - 1  # later auto-loot requests after the refusal closes the window
     if refused:
         # A server-side refusal itself closes the loot window (corpse.cpp, LootCorpseItem). Loot All's requests for
         # the later slots still go out; native answers each with only the echo and LootComplete (native reference
@@ -561,7 +563,7 @@ def check_exchange(events, corpse, rolls, names, player, seed, errors):
                     or request != echo or reply or complete is None or not 0 <= complete - at <= 0.5):
                 errors["loot_taken"].append(dict(id=entity, refusal=request.hex()))
     corpse["untaken_slots"] = sorted(remaining)
-    if sorted(remaining) != duplicates:
+    if sorted(remaining) != sorted(duplicates + no_drop_slots):
         errors["loot_taken"].append(dict(id=entity, missing_slots=sorted(remaining)))
     if refused and corpse["delete_s"] is not None:
         errors["loot_taken"].append(dict(id=entity, deleted_after_refusal=corpse["delete_s"]))

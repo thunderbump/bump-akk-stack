@@ -388,9 +388,8 @@ loot_round(){
     [ "$(date +%s)" -lt "$deadline" ] || fail loot_window_$1
     sleep 0.3
   done
-  # Loot All closes both windows itself after the final item. With two clients on the CPU a click can go
-  # unregistered (native exploration 20261205T054123Z: Clientcd's only Loot All took nothing), so it is retried
-  # while the windows stay open, up to 3 clicks.
+  # Loot All closes both windows after the final item. A NO DROP item stays on the corpse
+  # (native run 20261205T054123Z), so stop retrying after three clicks and use Done.
   for try in 1 2 3; do
     T loot_all_${1}_$try; click 63 432
     for i in $(seq 8); do sleep 0.5; inventory_open || break; done

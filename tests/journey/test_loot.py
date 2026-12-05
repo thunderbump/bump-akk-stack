@@ -220,13 +220,13 @@ class Loot(unittest.TestCase):
         self.assertFalse(loot.possible_items(roll, [dict(item, count=2)]))
 
     def test_corpse_exchange_and_red_controls(self):
-        def item(kind, slot, serial=13, ident=7):
+        def item(kind, slot, serial=13, ident=7, nodrop=1):
             head = bytearray(77)
             head[:17] = f"{serial:016}\0".encode()
             struct.pack_into("<I", head, 17, 1)
             struct.pack_into("<BHH", head, 25, kind, slot, 65535)
             struct.pack_into("<I", head, 44, serial)
-            return bytes(head) + bytes(28) + b"Sword\0Lore\0IT123\0\0" + struct.pack("<I", ident)
+            return bytes(head) + bytes(28) + b"Sword\0Lore\0IT123\0\0" + struct.pack("<IiBB", ident, 0, 0, nodrop)
         target = struct.pack("<I", 42)
         take = struct.pack("<IIH2xi4x", 42, 3, 23, 1)
         money = bytes([1, 222, 173, 0]) + bytes(16)
@@ -254,6 +254,8 @@ class Loot(unittest.TestCase):
         self.assertIn("loot_taken", failures(landing(13), [loot.wire_item(item(0, 13))]))
         held = [loot.wire_item(item(0, 28))]
         skipped = events[:5] + events[-2:]
+        no_drop = (2, "offer", b"f\0\0\0" + item(11, 23, nodrop=0))
+        self.assertEqual(failures(skipped[:2] + [no_drop] + skipped[3:], deleted=None), set())
         self.assertIn("loot_taken", failures(skipped, held, None))
         db["drops"][0].update(loregroup=-1, item_multiplier=2)
         roll = loot.Roll(db["npcs"][0], db, 2)
