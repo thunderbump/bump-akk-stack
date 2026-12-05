@@ -593,7 +593,10 @@ Spawn 4326 (a field or giant field rat, by roll) is 87 units from the arrival, 4
     `OP_EnduranceUpdate` (`profile_hp_carried`, `profile_endurance_carried`), because the fight's damage is a roll;
     on the first entry, exact where every reference agrees (31 HP, endurance 0). In the exploration run
     (`20261204T190405Z`) the return carried 35 of 58 HP and 43 endurance, the Hills' last values. Each is its own
-    check, so a varying HP never hides the level;
+    check, so a varying HP never hides the level. When every reference's level increases from the previous
+    session, compare each agreed field in the RoF2 body: level1 (byte 23), unspent skill points (u32 at 940),
+    each of the 100 u32 skills (count at 4612, array at 4616), exp (u64 at the name length field + 202), and
+    level3 (u32 at body length - 1046). Single-client zoning stays at level 1;
   - bounded: the zone-change reply within 1 s (native 7-33 ms); each arrival's x within 1 unit of the x the client
     crossed at (native: the crossing x on the 1/8 grid, -628.125 after backing up from -628.2); camp to logout
     29.5-30.5 s; character select within 2 s of `OP_Logout`;
@@ -688,8 +691,11 @@ The hold is `run --variant hold --sealed --second-account --zoning`: both accoun
     the cap, attack off within 1 s, camp to logout 29.5-30.5 s, character select within 2 s;
   - each zone session under the zoning rules (`zoning_session_checks`): the start pose, the crossing's zone and whole
     reply, the reply within 1 s, each arrival's y and z, x kept within 1 unit, and the entry profile's level, HP
-    and endurance. Clientab's third session (Qeynos2, after the level-up) carries the earned level: the check for
-    central-lhyc;
+    and endurance. In Clientab's third session every reference shows a level-up since the Hills, so the
+    entry-profile checks above also compare level1, points, each skill, exp and level3. All 14 native level-up
+    runs agreed on level 2, level1 2, 10 unspent points, skill 9 (Bind Wound, u32 at 4652) at 1, exp 1688,
+    and level3 2. These include references `20261204T233355Z-b47936`, `20261205T000719Z-c09a6e` and
+    `20261205T004059Z-cc21ea`, plus eleven other runs including `20261204T190405Z`;
   - the path, `peer_seen`, the login and world disconnects answered, and server packet types per stream (login,
     world, zone, qeytoqrg), without the timer types.
   - the stagger, measured (`stagger`): Clientab's `OP_ZoneChange` request falls between Clientcd's last

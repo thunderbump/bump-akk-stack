@@ -1,6 +1,7 @@
 """stock.py and stockcompare.py: the client copy's reset and the comparison rules, on synthetic rows."""
 import argparse
 import contextlib
+import copy
 import io
 import json
 import os
@@ -738,7 +739,7 @@ class StartPose(unittest.TestCase):
 
         def checks(position):
             out = []
-            SC.zoning_session_checks({"entry_spawns": {}, "first_position": position}, native, None,
+            SC.zoning_session_checks({"entry_spawns": {}, "first_position": position}, native, None, [],
                                      lambda name, value, expected: out.append(name) if value != expected else None, "s")
             return out
 
@@ -751,7 +752,7 @@ class StartPose(unittest.TestCase):
         """Native's Hills and Qeynos2 arrivals were all z 4.0."""
         out = []
         SC.zoning_session_checks({"entry_spawns": {}, "first_position": [-625.0, -220.0, 3.875]},
-                                 [{"entry_spawns": {}, "first_position": [-625.0, -220.0, 4.0]}], {"last_position": [-625.0, 1400.0, 4.0]},
+                                 [{"entry_spawns": {}, "first_position": [-625.0, -220.0, 4.0]}], {"last_position": [-625.0, 1400.0, 4.0]}, [],
                                  lambda name, value, expected: out.append(name) if value != expected else None, "s")
         self.assertEqual(out, ["s.first_position_yz"])
 
@@ -809,7 +810,8 @@ class TwoZoning(unittest.TestCase):
         native = self.facts(two_zoning_rows())
         first, second = (native["clients"][c] for c in TwoClients.CHARACTERS)
         self.assertEqual((first["path"], second["path"]), (["zone", "qeytoqrg", "zone"], ["zone"]))
-        self.assertEqual(first["sessions"][2]["profile"], dict(level=2, cur_hp=48, endurance=36))
+        self.assertEqual(first["sessions"][2]["profile"], dict(level=2, level1=0, points=0, skills=None, exp=None,
+                                                             level3=None, cur_hp=48, endurance=36))
         self.assertEqual(first["round"]["sequence"][-3:], ["c2s OP_Camp 00000000", "c2s OP_Logout ", "s2c logout set"])
         self.assertTrue(stock.two_zoning_complete(native["clients"], native["characters"]))
         self.assertEqual((first["player"], second["player"]), (77, 78))
@@ -836,6 +838,39 @@ class TwoZoning(unittest.TestCase):
         row["body"] = profile.hex()
         self.assertEqual([d["check"] for d in SC.compare_two_zoning(self.facts(rows), [native])],
                          ["Clientab.session3.profile_level", "Clientab.session3.profile_endurance_carried"])
+
+    def test_level_up_profile(self):
+        rows = two_zoning_rows()
+        hills = bytearray(24)
+        hills[22] = 1
+        rows.append(app(72.1, "qeytoqrg", "s2c", "OP_PlayerProfile", hills.hex(), client=33))
+        row = next(r for r in rows if r.get("opcode") == OPS["OP_PlayerProfile"] and r["client"] == 43)
+        body = bytearray(7000)
+        body[22:24] = bytes((2, 2))
+        struct.pack_into("<I", body, 940, 10)
+        struct.pack_into("<I", body, 948, 48)
+        struct.pack_into("<I", body, 4612, 100)
+        struct.pack_into("<I", body, 4652, 1)
+        struct.pack_into("<IIII8s", body, 5100, 36, 0, 0, 64, b"Clientab")
+        struct.pack_into("<Q", body, 5112 + 202, 1688)
+        struct.pack_into("<I", body, len(body) - 1046, 2)
+        row["body"] = body.hex()
+        native = self.facts(rows)
+        profile = native["clients"]["Clientab"]["sessions"][2]["profile"]
+        self.assertEqual([profile[k] for k in ("level1", "points", "exp", "level3")], [2, 10, 1688, 2])
+        self.assertEqual(profile["skills"], [0] * 9 + [1] + [0] * 90)
+        self.assertEqual(SC.compare_two_zoning(native, [native]), [])
+
+        struct.pack_into("<I", body, 940, 5)
+        struct.pack_into("<I", body, 4652, 0)
+        row["body"] = body.hex()
+        run = self.facts(rows)
+        self.assertEqual([d["check"] for d in SC.compare_two_zoning(run, [native])],
+                         ["Clientab.session3.profile_points", "Clientab.session3.profile_skill_9"])
+
+        flat = copy.deepcopy(native)
+        flat["clients"]["Clientab"]["sessions"][1]["profile"]["level"] = 2
+        self.assertEqual(SC.compare_two_zoning(run, [native, flat]), [])
 
     def test_missing_crossing_wrong_reply_and_missing_kill_are_named(self):
         rows = two_zoning_rows()

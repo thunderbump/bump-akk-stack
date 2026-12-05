@@ -16,8 +16,8 @@ It also lists the server packet types every reference sent and the run did not, 
 except timer-driven types (``TIMER_TYPES``). ``zoning_facts``/``compare_zoning`` do the same for the zoning run
 (central-5xob), ``two_facts``/``compare_two`` for two clients (central-enys), and ``two_zoning_facts``/
 ``compare_two_zoning`` for two clients in two zones (central-iezo): each client's rows split out (``split``), its
-path, zone transfers and entry profiles, and its routine: the fight with the camp, which for Clientab is in a later
-session (central-4ahh).
+path, zone transfers, entry profiles (including skill points, skills and experience after a level-up), and its routine.
+Clientab camps in a later session after the fight (central-4ahh).
 """
 import json
 import math
@@ -687,13 +687,21 @@ def zone_change(row: dict) -> dict | None:
 
 
 def entry_profile(zone, nm):
-    """Read RoF2 level and HP from the fixed prefix, and endurance just before the length-prefixed name
-    (bf50825 common/patches/rof2.cpp ENCODE(OP_PlayerProfile))."""
+    """Read the entry fields from bf50825 common/patches/rof2.cpp ENCODE(OP_PlayerProfile)."""
     body = next((bytes.fromhex(r["body"]) for r in zone if r["dir"] == "s2c" and nm(r) == "OP_PlayerProfile"), b"")
     name = next((bytes.fromhex(r["body"])[4:].split(b"\0")[0] for r in zone
                  if r["dir"] == "c2s" and nm(r) == "OP_ZoneEntry"), b"")
     name_length = body.find(struct.pack("<I", 64) + name + b"\0") if name else -1
+    # The fixed prefix includes the two level bytes, points, HP and 100 skills. Endurance and
+    # experience bracket the name length field. The final 1046 bytes start with level3.
+    tail = len(body) - 1046
     return dict(level=body[22] if len(body) > 22 else None,
+                level1=body[23] if len(body) > 23 else None,
+                points=struct.unpack_from("<I", body, 940)[0] if len(body) >= 944 else None,
+                skills=list(struct.unpack_from("<100I", body, 4616)) if len(body) >= 5016 else None,
+                exp=struct.unpack_from("<Q", body, name_length + 202)[0]
+                if name_length >= 0 and name_length + 210 <= len(body) else None,
+                level3=struct.unpack_from("<I", body, tail)[0] if tail >= 5016 else None,
                 cur_hp=struct.unpack_from("<I", body, 948)[0] if len(body) >= 952 else None,
                 endurance=struct.unpack_from("<I", body, name_length - 12)[0] if name_length >= 12 else None)
 
@@ -771,13 +779,25 @@ def zoning_facts(transcript: Path, names: dict[str, str], roster: dict) -> dict:
     return out
 
 
-def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None, check, prefix: str) -> None:
+def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None, previous_levels: list,
+                          check, prefix: str) -> None:
     """Check a zone transfer and the position where the session started."""
     # The entry profile (central-lhyc): the level where native agrees; HP and endurance as the previous session
     # last told the client (native saves them at the zone change; the fight's damage is a roll), or, on the first
     # entry, where native agrees. The max HP at OP_ClientReady shows the level's HP too.
     profile = mine.get("profile", {})
-    check_agreed(check, f"{prefix}.profile_level", profile.get("level"), [s.get("profile", {}).get("level") for s in theirs])
+    native_profiles = [s.get("profile", {}) for s in theirs]
+    levels = [p.get("level") for p in native_profiles]
+    check_agreed(check, f"{prefix}.profile_level", profile.get("level"), levels)
+    if previous is not None and previous_levels and all(
+        old is not None and new is not None and new > old for old, new in zip(previous_levels, levels)
+    ):
+        for field in ("level1", "points", "exp", "level3"):
+            check_agreed(check, f"{prefix}.profile_{field}", profile.get(field), [p.get(field) for p in native_profiles])
+        skills = profile.get("skills")
+        if all(p.get("skills") is not None for p in native_profiles):
+            for i, values in enumerate(zip(*(p["skills"] for p in native_profiles))):
+                check_agreed(check, f"{prefix}.profile_skill_{i}", skills[i] if skills is not None else None, list(values))
     check_agreed(check, f"{prefix}.ready_max_hp", mine.get("vitals", {}).get("ready_max_hp"),
                  [s.get("vitals", {}).get("ready_max_hp") for s in theirs])
     for field, label, carried in (("cur_hp", "hp", "last_hp"), ("endurance", "endurance", "last_endurance")):
@@ -828,7 +848,8 @@ def compare_zoning(run: dict, references: list[dict]) -> list[dict]:
         for key in ("target", "target_answered", "camped"):
             check_agreed(check, f"{prefix}.{key}", mine.get(key), [s.get(key) for s in theirs])
         previous = run["sessions"][i - 2] if i > 1 else None
-        zoning_session_checks(mine, theirs, previous, check, prefix)
+        previous_levels = [r["sessions"][i - 2].get("profile", {}).get("level") for r in references] if i > 1 else []
+        zoning_session_checks(mine, theirs, previous, previous_levels, check, prefix)
     last = (run["sessions"] or [{}])[-1]
     check_agreed(check, "logout_set", last.get("logout_set"),
                  [(r["sessions"] or [{}])[-1].get("logout_set") for r in references])
@@ -1089,7 +1110,9 @@ def compare_two_zoning(run: dict, references: list[dict]) -> list[dict]:
             if any(len(t["sessions"]) <= i for t in theirs):
                 break
             previous = mine["sessions"][i - 1] if i else None
-            zoning_session_checks(session, [t["sessions"][i] for t in theirs], previous, check, f"session{i + 1}")
+            previous_levels = [t["sessions"][i - 1].get("profile", {}).get("level") for t in theirs] if i else []
+            zoning_session_checks(session, [t["sessions"][i] for t in theirs], previous, previous_levels,
+                                  check, f"session{i + 1}")
         for diff in server_type_differences(mine, theirs, ZONING_STREAMS):
             out.append({**diff, "check": f"{character}.{diff['check']}"})
     return out
