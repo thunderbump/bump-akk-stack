@@ -102,7 +102,7 @@ def facts(transcript: Path, names: dict[str, str], fight_cap: float, roster: dic
 def stream_facts(rows: list[dict], app: list[dict], nm, streams: tuple[str, ...]) -> dict:
     # Rows without a checked CRC are the seed client's leftovers.
     out = {"server_types": {s: sorted({nm(r) for r in app if r["stream"] == s and r["dir"] == "s2c"
-                                     and r.get("crc") is not None}) for s in streams}}
+                                     and r.get("crc") is not None and not loot.loot_tag(r, nm(r))}) for s in streams}}
     # Native answers a client's session_disconnect with its own (twice) on login and world.
     session = [r for r in rows if r.get("layer") == "session" and r.get("kind") == "session_disconnect"]
     for stream in ("login", "world"):
@@ -266,8 +266,9 @@ def round_facts(zone: list[dict], world: list[dict], port: int, nm, fight_cap: f
     s2c = lambda n: [r for r in zone if r["dir"] == "s2c" and nm(r) == n]
     body = lambda r: bytes.fromhex(r.get("body") or "")
 
+    death = next((r["t"] for r in zone if r["dir"] == "s2c" and nm(r) == "OP_Death"), math.inf)
     targets = [r for r in zone if r["dir"] == "c2s" and nm(r) in ("OP_TargetMouse", "OP_TargetCommand")
-               and body(r)[:4] != bytes(4)]
+               and r["t"] <= death and body(r)[:4] != bytes(4)]
     target = targets[-1] if targets else None
     entity = r_entity(target) if target else None
     out["target"] = labels.get(entity, f"entity {entity}") if target else None
@@ -442,24 +443,27 @@ def session_spawns(zone, nm, roster, stream, first_player):
     return labels, initial
 
 
-def session_loot(zone, nm, roster, stream):
+def session_loot(zone, nm, roster, stream, allowed_deaths=None):
     """Read absolute loot evidence for the same session as the spawn roster."""
     zone_name = ZONE_NAME if stream == "zone" else stream
+    player = player_spawn_id(zone, nm)
+    deaths = [r for r in zone if r["dir"] == "s2c" and nm(r) == "OP_Death"][:allowed_deaths]
+    kills = {r["t"] for r in deaths if int.from_bytes(bytes.fromhex(r["body"])[4:8], "little") == player}
     return loot.session(zone, nm, roster["loot"], ZONE_ID if stream == "zone" else HILLS_ZONE_ID,
-                        roster[zone_name])
+                        roster[zone_name], player, kills)
 
 
-def single_zone_loot(client, sessions, nm, roster):
+def single_zone_loot(client, sessions, nm, roster, allowed_deaths=None):
     """Keep each client connection separate, including an unexpected second connection."""
     for index, ((stream, _), zone) in enumerate(sessions, 1):
-        evidence = session_loot(zone, nm, roster, stream)
+        evidence = session_loot(zone, nm, roster, stream, allowed_deaths)
         if index == 1:
             client["loot"] = evidence
         else:
             client.setdefault("other_session_loot", {})[index] = evidence
 
 
-def loot_differences(run, prefix=""):
+def loot_differences(run, prefix="", references=()):
     """Report absolute violations with the same round, session and character names as reference checks."""
     differences = []
     for name, client in run.get("clients", {}).items():
@@ -474,6 +478,41 @@ def loot_differences(run, prefix=""):
         if rows:
             differences.append(dict(check=prefix + key, run=dict(count=len(rows), examples=rows[:20]),
                                     native="no violations"))
+    parts = run.get("rounds") or run.get("sessions") or []
+    for i, (first, later) in enumerate(zip(parts, parts[1:]), 2):
+        before, after = first.get("loot", {}), later.get("loot", {})
+        taken = [item for c in before.get("corpses", []) for item in c.get("offered", [])]
+        if taken:
+            def counts(items):
+                result = {}
+                for item in items:
+                    result[item["id"]] = result.get(item["id"], 0) + item["count"]
+                return result
+            def possessions(session):
+                return [i for i in session.get("inventory") or [] if i["type"] == 0 and i["slot"] <= 32
+                        and i["sub"] == 65535]
+            expected = counts(possessions(before) + taken)
+            found = counts(possessions(after))
+            if found != expected or before.get("inventory") is None:
+                differences.append(dict(check=f"{prefix}session{i}.loot_carried", run=found, native=expected))
+    if references:
+        bodies = {}
+        def items(facts):
+            for evidence in loot_evidence(facts):
+                for corpse in evidence["corpses"]:
+                    for field in ("offered", "landed"):
+                        for item in corpse.get(field, []):
+                            yield (field, item["id"], item["slot"], item["count"]), item["digest"]
+                    if "sequence" in corpse:
+                        offer = tuple((i["id"], i["count"]) for i in corpse["offered"])
+                        yield ("sequence", offer), tuple(corpse["sequence"])
+        for ref in references:
+            for key, digest in items(ref):
+                bodies.setdefault(key, set()).add(digest)
+        for key, digest in items(run):
+            if len(bodies.get(key, ())) == 1 and digest not in bodies[key]:
+                differences.append(dict(check="loot_taken" if key[0] == "sequence" else "loot_item_body",
+                                        item=key, run=digest, native=sorted(bodies[key])))
     carried = loot.corpse_carried(list(loot_evidence(run))) if not prefix else []
     if carried:
         differences.append(dict(check="corpse_carried", run=dict(count=len(carried), examples=carried[:20]),
@@ -636,7 +675,7 @@ def compare(run: dict, references: list[dict], rounds: int = 1) -> list[dict]:
     """Differences between a run's facts and every reference's first ``rounds`` rounds (1, or 2 with stock-run
     --relog), as {check, run, native} rows. Round 2's checks are named ``round2.<check>``. References may play more
     rounds than the run; each must play at least ``rounds``."""
-    out = loot_differences(run)
+    out = loot_differences(run, references=references)
 
     def check(name, value, expected):
         if value != expected:
@@ -810,7 +849,7 @@ def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None,
 
 def compare_zoning(run: dict, references: list[dict]) -> list[dict]:
     """Compare the outbound, Hills and return sessions with native zoning references."""
-    out = loot_differences(run)
+    out = loot_differences(run, references=references)
     if not references:
         return out
 
@@ -948,8 +987,9 @@ def client_facts(rows: list[dict], names: dict[str, str], roster: dict) -> dict:
 
 def target_facts(zone: list[dict], nm, spawns: dict[int, str]) -> dict:
     body = lambda r: bytes.fromhex(r.get("body") or "")
+    death = next((r["t"] for r in zone if r["dir"] == "s2c" and nm(r) == "OP_Death"), math.inf)
     targets = [r for r in zone if r["dir"] == "c2s" and nm(r) in ("OP_TargetMouse", "OP_TargetCommand")
-               and body(r)[:4] != bytes(4)]
+               and r["t"] <= death and body(r)[:4] != bytes(4)]
     target = targets[-1] if targets else None
     entity = r_entity(target) if target else None
     answered = bool(target) and any(
@@ -979,7 +1019,7 @@ def compare_two(run: dict, references: list[dict]) -> list[dict]:
     """Differences between a two-client run and two-client native references, per client (``CHARACTER.check``):
     one zone session; the other player's spawn seen as the live client; the target's name and native's health reply
     where every reference agrees; and the server packet types per stream as in ``compare``."""
-    out = loot_differences(run)
+    out = loot_differences(run, references=references)
     if not references:
         return out
     for c in run["characters"]:
@@ -1064,7 +1104,7 @@ def stagger(sessions: dict, characters: list[str], nm) -> dict:
 
 def compare_two_zoning(run: dict, references: list[dict]) -> list[dict]:
     """Compare each client's path, peer, transfers and routine with native."""
-    out = loot_differences(run)
+    out = loot_differences(run, references=references)
     if not references:
         return out
     during = (run.get("stagger") or {}).get("zoned_during_peer_fight")
@@ -1298,7 +1338,7 @@ def shared_facts(transcript, names, characters, fight_cap, roster):
         clients[c] = dict(stream_facts(mine, app, nm, STOCK_STREAMS), player=player, zone_sessions=len(sessions),
                           spawns={str(k): v for k, v in labels[c].items()}, entry_spawns=initial,
                           solo=None)
-        single_zone_loot(clients[c], sessions, nm, roster)
+        single_zone_loot(clients[c], sessions, nm, roster, 1 if c == characters[0] else 0)
     mark_peer_visibility(clients, characters)
     first, second = characters
     for c, peer in (characters, characters[::-1]):
@@ -1357,7 +1397,7 @@ def peer_damage_sent(shared):
 
 
 def compare_shared(run, references):
-    differences = loot_differences(run)
+    differences = loot_differences(run, references=references)
     # One corpse, one fate: both clients were in the zone through the empty corpse's 1 s decay.
     fates = {c["fate"] for v in run["clients"].values() for c in (v.get("loot") or {}).get("corpses", [])
              if c["id"] == (v.get("shared") or {}).get("target_id")}

@@ -1,7 +1,8 @@
 """Stock-client NPC loot evidence, from RoF2 packets and the hold's PEQ rosters."""
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
+import hashlib
 import re
 import struct
 
@@ -152,6 +153,7 @@ class Roll:
         if own:
             low, high = sorted((own["mincash"], own["maxcash"]))
             self.empty = low == 0 and (high == 0 or own["avgcoin"] != high)
+        self.cash = sorted((own["mincash"], own["maxcash"])) if own else (0, 0)
         self.nonempty = bool(own and max(own["mincash"], own["maxcash"]) > 0)
         self.guaranteed = False
         # An equipped item's HP raises max HP after the spawn's HP is set (NPC:UseItemBonusesForNonPets, NPC::CalcBonuses):
@@ -382,7 +384,144 @@ def masked_body(body, spawn, variable_armor):
     return bytes(masked)
 
 
-def session(zone, nm, roster, zone_id, entries):
+def wire_item(body):
+    """Decode SerializeItem for the non-evolving, unaugmented items in the stock fixture."""
+    pos = 77
+    for _ in range(2):  # main and offhand ornaments
+        pos = body.index(0, pos) + 1
+    pos += 26  # ItemSerializationHeaderFinish
+    for _ in range(4):  # name, lore, IDFile, empty string
+        pos = body.index(0, pos) + 1
+    item, = struct.unpack_from("<I", body, pos)
+    count, = struct.unpack_from("<I", body, 17)
+    kind, slot, sub = struct.unpack_from("<BHH", body, 25)
+    masked = bytes(17) + body[17:44] + bytes(4) + body[48:]
+    return dict(id=item, count=count, type=kind, slot=slot, sub=sub,
+                digest=hashlib.sha256(masked).hexdigest())
+
+
+def inventory(body):
+    """CharInventory contains concatenated SerializeItem records. The seed and rat drops have no subitems."""
+    total, = struct.unpack_from("<I", body)
+    starts = [m.start() for m in re.finditer(rb"[0-9]{16}\x00", body[4:])]
+    if len(starts) != total or (starts and starts[0] != 0):
+        raise ValueError("inventory item count")
+    return [wire_item(body[4 + a:4 + b]) for a, b in zip(starts, starts[1:] + [len(body) - 4])]
+
+
+def possible_items(roll, items):
+    """Each rat lootdrop has one pick. Repeated copies may share that pick, distinct IDs cannot."""
+    counts = Counter()
+    for item in items:
+        counts[item["id"]] += item["count"]
+    used = Counter()
+
+    def place(rest):
+        if not rest:
+            return True
+        item, count = rest[0]
+        for group, picks, copies in roll.sources.get(item, ()):
+            if count <= copies and (picks is None or used[group] < picks):
+                used[group] += 1
+                if place(rest[1:]):
+                    return True
+                used[group] -= 1
+        return False
+
+    return all(i["count"] > 0 for i in items) and place(list(counts.items()))
+
+
+LOOT_TAGS = {("c2s", "OP_LootRequest"): "open", ("s2c", "OP_LootRequest"): "opened",
+            ("s2c", "OP_MoneyOnCorpse"): "money", ("c2s", "OP_LootItem"): "take",
+            ("s2c", "OP_LootItem"): "echo", ("c2s", "OP_EndLootRequest"): "done",
+            ("s2c", "OP_LootComplete"): "complete"}
+
+
+def loot_tag(row, op):
+    if row.get("opcode") == "0x0000":
+        op = "0x0000"
+    tag = LOOT_TAGS.get((row["dir"], op))
+    if not tag and (row["dir"] != "s2c" or op not in ("OP_ItemPacket", "OP_FormattedMessage", "0x0000")):
+        return None
+    if op == "OP_ItemPacket":
+        body = bytes.fromhex(row.get("body") or "")
+        tag = {0x66: "offer", 0x67: "land"}.get(int.from_bytes(body[:4], "little"))
+    elif op in ("OP_FormattedMessage", "0x0000") and (row.get("body") or "")[8:16] == "d3010000":
+        # Native sends SendItemLink through OP_ItemLinkText, unmapped in the RoF2 patch.
+        tag = "message" if op == "OP_FormattedMessage" else "link"
+    return tag
+
+
+def check_exchange(events, corpse, rolls, names, player, seed, errors):
+    entity = corpse["id"]
+    target = struct.pack("<I", entity)
+    offered, landed = [], []
+    by_tag = defaultdict(list)
+    for t, tag, body in events:
+        by_tag[tag].append((t, body))
+        if tag in ("offer", "land"):
+            try:
+                item = wire_item(body[4:])
+            except (ValueError, IndexError, struct.error):
+                errors["loot_items"].append(dict(id=entity, invalid=tag, bytes=len(body)))
+                continue
+            item["name"] = names.get(item["id"])
+            (offered if tag == "offer" else landed).append(item)
+    corpse.update(offered=offered, landed=landed)
+    order = [tag for _, tag, _ in events]
+    corpse["sequence"] = order
+    opening = ["open", "money", *(["offer"] * len(offered)), "opened", "money"]
+    money = [b for _, b in by_tag["money"]]
+    coin = None
+    if len(money) == 2 and all(len(b) == 20 for b in money):
+        coin = sum(n * m for n, m in zip(struct.unpack_from("<4I", money[0], 4), (1000, 100, 10, 1)))
+    if (order[:len(opening)] != opening or [b for _, b in by_tag["opened"]] != [target]
+            or coin is None or money[0][0] != 1 or money[1][0] != 6 or any(money[1][4:])
+            or not any(r.cash[0] <= coin <= r.cash[1] for r in rolls)):
+        errors["loot_opened"].append(dict(id=entity, sequence=order, copper=coin))
+    if (not (coin or offered) or not any(possible_items(r, offered) for r in rolls)
+            or any((i["type"], i["slot"], i["sub"]) != (11, slot, 65535) for slot, i in enumerate(offered, 23))):
+        errors["loot_items"].append(dict(id=entity, items=offered))
+    taking = ["take", "echo", "land", "message", "link"] * len(offered) + ["done", "complete"]
+    for i, (_, tag, body) in enumerate(events):
+        if tag == "corpse_wear" and (order[i-1:i+2] != ["land", "corpse_wear", "message"]
+                                     or len(body) != 27 or (body[-1] != 255 and body[-1] > 8)
+                                     or (body[-1] == 255 and any(body[2:26]))):
+            errors["loot_taken"].append(dict(id=entity, corpse_wear=body.hex()))
+    if [tag for tag in order[len(opening):] if tag != "corpse_wear"] != taking:
+        errors["loot_taken"].append(dict(id=entity, sequence=order))
+    slots = {i["slot"]: i for i in seed if i["type"] == 0 and i["sub"] == 65535}
+    remaining = {i["slot"]: i for i in offered}
+    for expected_slot, ((_, take), (_, echo), land) in enumerate(zip(by_tag["take"], by_tag["echo"], landed), 23):
+        if len(take) != 20 or len(echo) != 20:
+            errors["loot_taken"].append(dict(id=entity, take=take.hex(), echo=echo.hex()))
+            continue
+        who, actor, slot, auto = struct.unpack_from("<IIH2xi", take)
+        offer = remaining.pop(slot, None)
+        prior = slots.get(land["slot"])
+        if (who != entity or actor != player or slot != expected_slot or auto != 1 or take != echo
+                or land["type"] != 0 or land["slot"] > 32 or land["sub"] != 65535 or not offer
+                or offer["id"] != land["id"] or (prior and prior["id"] != land["id"])
+                or land["count"] != offer["count"] + (prior["count"] if prior else 0)):
+            errors["loot_taken"].append(dict(id=entity, take=take.hex(), landing=land))
+        slots[land["slot"]] = land
+    for item, (_, message), (_, link) in zip(landed, by_tag["message"], by_tag["link"]):
+        ident = item["id"]
+        if not (message[12:].startswith(f"\x120{ident:05X}".encode()) and
+                link[12:].startswith(f"\x120{ident:06d}".encode())):
+            errors["loot_taken"].append(dict(id=entity, wrong_item_link=ident))
+    if remaining:
+        errors["loot_taken"].append(dict(id=entity, missing_slots=sorted(remaining)))
+    if by_tag["done"] and by_tag["complete"]:
+        end, request = by_tag["done"][0]
+        complete, reply = by_tag["complete"][0]
+        deleted = corpse["delete_s"]
+        if (request != target or reply or not 0 <= complete - end <= 0.5
+                or deleted is None or not complete <= corpse["death_t"] + deleted + 1e-6 <= end + 0.5):
+            errors["loot_taken"].append(dict(id=entity, end=end, complete=complete, deleted_after_death=deleted))
+
+
+def session(zone, nm, roster, zone_id, entries, player=None, loot_kills=None):
     """Compare this client's zone packets to possible rolls, including respawns and corpse lifetimes."""
     errors = {key: [] for key in CHECKS}
     wears, deletes, deaths = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -423,6 +562,16 @@ def session(zone, nm, roster, zone_id, entries):
     corpses, appearances, corpse_entries = [], [], []
     # Native sends a lingering corpse with the zone-in spawns (bulk or delayed, flushed at the client's ready).
     ready = next((r["t"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientReady"), None)
+    events = [(r["t"], tag, bytes.fromhex(r.get("body") or "")) for r in zone if (tag := loot_tag(r, nm(r)))]
+    opens = [event for event in events if event[1] == "open"]
+    expected = []
+    entry = next((r for r in zone if r["dir"] == "s2c" and nm(r) == "OP_CharInventory"), None)
+    try:
+        seed = inventory(bytes.fromhex(entry.get("body") or "")) if entry else None
+    except (IndexError, ValueError, struct.error):
+        seed = None
+    if loot_kills is not None:
+        errors.update(loot_opened=[], loot_items=[], loot_taken=[])
     for t, s in spawns:
         match = CORPSE.fullmatch(s["name"])
         base = match[1] if match else re.sub(r"\d{3}$", "", s["name"])
@@ -441,7 +590,9 @@ def session(zone, nm, roster, zone_id, entries):
         idx = bisect_right(times, t)
         start = t if idx > 1 else -float("inf")
         end = times[idx] if idx < len(times) else float("inf")
-        packets = [w for w in wears[entity] if start <= w["t"] < end]
+        # RemoveItem may send a corpse wear change; only the live NPC's wear describes its spawn.
+        death = min((d for d in deaths[entity] if t <= d < end), default=end)
+        packets = [w for w in wears[entity] if start <= w["t"] < death]
         appearances.append({k: v for k, v in s.items() if k != "offsets"} | dict(t=t, wear=packets))
         for w in packets:
             if "bytes" in w:
@@ -462,26 +613,59 @@ def session(zone, nm, roster, zone_id, entries):
             delay = next((dt - d for dt in deletes[entity] if d <= dt < end), None)
             fate = "deleted" if delay is not None and delay <= EMPTY_CORPSE_S else "kept"
             corpses.append(dict(id=entity, name=s["name"], fate=fate, death_t=d, delete_s=delay))
+            matched = [ev for ev in opens if d <= ev[0] < end and ev[2] == struct.pack("<I", entity)]
+            wants = loot_kills is not None and d in loot_kills and fate == "kept"
+            if wants:
+                expected.append((d, entity))
+            if matched and wants:
+                start = matched[0][0]
+                stop = min([end] + [at for at, _, _ in opens if at > start])
+                exchange = []
+                for row in zone:
+                    if not start <= row["t"] < stop:
+                        continue
+                    op = nm(row)
+                    tag = loot_tag(row, op)
+                    if (op == "OP_WearChange" and row["dir"] == "s2c" and
+                            (row.get("body") or "")[:4] == struct.pack("<H", entity & 65535).hex()):
+                        tag = "corpse_wear"
+                    if tag:
+                        exchange.append((row["t"], tag, bytes.fromhex(row.get("body") or "")))
+                names = {r["item_id"]: r["item_name"] for r in roster["drops"]}
+                check_exchange(exchange, corpses[-1], rolls, names, player, seed or [], errors)
+                if delay is not None:
+                    corpses[-1]["fate"] = "looted"
+                delay = None
             errors["corpse"].extend(corpse(s, rolls, visible, delay))
+    if loot_kills is not None:
+        if events and (not opens or events[0][1] != "open"):
+            errors["loot_opened"].append(dict(unrequested=events[0][1]))
+        actual = [(at, int.from_bytes(body, "little")) for at, _, body in opens]
+        ordered = sorted(expected)
+        if (len(actual) != len(ordered) or any(got != want or at < d for (at, got), (d, want) in zip(actual, ordered))
+                or any(len(body) != 4 for _, _, body in opens)):
+            errors["loot_opened"].append(dict(requests=actual, kills=ordered))
     return dict(violations=errors, corpses=corpses, appearances=appearances, corpse_spawns=corpse_entries,
-                zone=zone_id, start=zone[0]["t"] if zone else None)
+                inventory=seed, ready=ready or (zone[0]["t"] if zone else None), zone=zone_id, start=zone[0]["t"] if zone else None)
 
 
 def corpse_carried(evidence):
     """Across every client session of a run: a corpse in a zone-in spawn list is one a client saw kept in that zone,
     and a kept corpse is in every later zone-in to that zone before it decays (zone/corpse.cpp:158-174)."""
     # A corpse is its entity and the dead NPC's name (zone/corpse.cpp:155): a_large_rat003 leaves a_large_rat`s_corpse.
-    kept = [(e["zone"], (c["id"], re.sub(r"\d{3}$", "", c["name"])), c["death_t"])
-            for e in evidence for c in e["corpses"] if c["fate"] == "kept"]
+    kept = [(e["zone"], (c["id"], re.sub(r"\d{3}$", "", c["name"])), c["death_t"], c.get("delete_s"))
+            for e in evidence for c in e["corpses"] if c["fate"] in ("kept", "looted")]
     errors = []
     for e in evidence:
         late = [c for c in e["corpse_spawns"] if not c["at_entry"]]
         errors += [dict(id=c["id"], zone=e["zone"], difference="sent after zone-in") for c in late]
         listed = {(c["id"], c["name"]) for c in e["corpse_spawns"] if c["at_entry"]}
-        earlier = {corpse for zone, corpse, death in kept if zone == e["zone"] and death < e["start"]}
+        earlier = {corpse for zone, corpse, death, delay in kept if zone == e["zone"] and death < e["start"]
+                   and (delay is None or e["start"] <= death + delay)}
         for entity, name in sorted(listed - earlier):
             errors.append(dict(id=entity, name=name, zone=e["zone"], difference="listed, never seen kept"))
-        for zone, corpse, death in kept:
-            if zone == e["zone"] and death + EMPTY_CORPSE_S < e["start"] < death + CORPSE_CARRY_S and corpse not in listed:
+        for zone, corpse, death, delay in kept:
+            if (zone == e["zone"] and death + EMPTY_CORPSE_S < e["start"] < death + CORPSE_CARRY_S and corpse not in listed
+                    and (delay is None or death + delay > e.get("ready", e["start"]) + ENTRY_S)):
                 errors.append(dict(id=corpse[0], name=corpse[1], zone=zone, difference="kept, missing from a later zone-in"))
     return errors

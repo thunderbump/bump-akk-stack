@@ -211,6 +211,46 @@ class Loot(unittest.TestCase):
         db["drops"][1]["lootdrop_id"] = 4  # from another lootdrop: both hands can hold one each
         self.assertEqual(check([body(123, 123)], db), set())
 
+    def test_corpse_exchange_and_red_controls(self):
+        def item(kind, slot, serial=13):
+            head = bytearray(77)
+            head[:17] = f"{serial:016}\0".encode()
+            struct.pack_into("<I", head, 17, 1)
+            struct.pack_into("<BHH", head, 25, kind, slot, 65535)
+            struct.pack_into("<I", head, 44, serial)
+            return bytes(head) + bytes(28) + b"Sword\0Lore\0IT123\0\0" + struct.pack("<I", 7)
+        target = struct.pack("<I", 42)
+        take = struct.pack("<IIH2xi4x", 42, 3, 23, 1)
+        money = bytes([1, 222, 173, 0]) + bytes(16)
+        events = [(2, "open", target), (2, "money", money), (2, "offer", b"f\0\0\0" + item(11, 23)),
+                  (2, "opened", target), (2, "money", bytes([6]) + bytes(19)), (3, "take", take),
+                  (3, "echo", take), (3, "land", b"g\0\0\0" + item(0, 28)), (3, "message", bytes(12) + b"\x12000007"),
+                  (3, "link", bytes(12) + b"\x120000007"),
+                  (4, "done", target), (4.02, "complete", b"")]
+        db = roster()
+        roll = loot.Roll(db["npcs"][0], db, 2)
+        def failures(rows):
+            errors = {key: [] for key in ("loot_opened", "loot_items", "loot_taken")}
+            corpse = dict(id=42, death_t=0, delete_s=4.04)
+            loot.check_exchange(rows, corpse, [roll], {7: "Sword"}, 3, [], errors)
+            return {key for key, values in errors.items() if values}
+        self.assertEqual(failures(events), set())
+        self.assertIn("loot_opened", failures([e for e in events if e[1] != "opened"]))
+        self.assertIn("loot_items", failures(events[:3] + [events[2]] + events[3:]))
+        self.assertIn("loot_taken", failures([e for e in events if e[1] != "land"]))
+        self.assertIn("loot_taken", failures(events[:-1] + [(8, "complete", b"")]))
+        self.assertEqual(loot.wire_item(item(0, 28, 1)), loot.wire_item(item(0, 28, 2)))
+
+    def test_carried_items_include_seed_stack(self):
+        item = dict(id=7, slot=28, type=0, sub=65535, count=2)
+        first = dict(zone=2, start=0, corpse_spawns=[], corpses=[
+            dict(id=9, name="rat001", fate="looted", death_t=5, delete_s=5, offered=[item])], inventory=[item])
+        later = dict(first, start=60, corpses=[], inventory=[item | {"count": 4}])
+        run = {"rounds": [dict(loot=first), dict(loot=later)]}
+        self.assertEqual(sc.loot_differences(run), [])
+        later["inventory"] = [item]
+        self.assertEqual(sc.loot_differences(run)[0]["check"], "session2.loot_carried")
+
     def test_shared_clients_agree_on_the_corpse(self):
         client = lambda fate: dict(shared=dict(target_id=9), loot=dict(
             violations={}, corpses=[dict(id=9, name="rat001", fate=fate, death_t=5)], corpse_spawns=[], zone=2, start=0))
