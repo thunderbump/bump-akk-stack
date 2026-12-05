@@ -501,14 +501,19 @@ def check_exchange(events, corpse, rolls, names, player, seed, errors):
     lore = set().union(*(r.lore for r in rolls))
     expected_slots = []
     duplicates = []
-    for item in offered:
+    refused = bool(by_tag["lore_error"])
+    for n, item in enumerate(offered):
         if item["id"] in lore and item["id"] in held:
+            if refused:
+                # Native's refusal closes the window (corpse.cpp, LootCorpseItem): this offer and every later one
+                # stay on the corpse.
+                duplicates.extend(i["slot"] for i in offered[n:])
+                break
             duplicates.append(item["slot"])
         else:
             expected_slots.append(item["slot"])
             held.add(item["id"])
     taking = ["take", "echo", "land", "message", "link"] * len(expected_slots)
-    refused = bool(by_tag["lore_error"])
     if refused:
         # A server-side refusal itself closes the loot window (corpse.cpp, LootCorpseItem).
         taking += ["take", "lore_error", "echo", "complete"]
@@ -546,7 +551,7 @@ def check_exchange(events, corpse, rolls, names, player, seed, errors):
     if refused and by_tag["take"] and by_tag["echo"] and by_tag["complete"]:
         at, request = by_tag["take"][-1]
         complete, reply = by_tag["complete"][0]
-        allowed = {(entity, player, slot, 1) for slot in duplicates}
+        allowed = {(entity, player, duplicates[0], 1)} if duplicates else set()
         if (len(request) != 20 or struct.unpack_from("<IIH2xi", request) not in allowed
                 or request != by_tag["echo"][-1][1] or reply or not 0 <= complete - at <= 0.5):
             errors["loot_taken"].append(dict(id=entity, refusal=request.hex()))

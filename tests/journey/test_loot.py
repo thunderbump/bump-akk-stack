@@ -220,13 +220,13 @@ class Loot(unittest.TestCase):
         self.assertFalse(loot.possible_items(roll, [dict(item, count=2)]))
 
     def test_corpse_exchange_and_red_controls(self):
-        def item(kind, slot, serial=13):
+        def item(kind, slot, serial=13, ident=7):
             head = bytearray(77)
             head[:17] = f"{serial:016}\0".encode()
             struct.pack_into("<I", head, 17, 1)
             struct.pack_into("<BHH", head, 25, kind, slot, 65535)
             struct.pack_into("<I", head, 44, serial)
-            return bytes(head) + bytes(28) + b"Sword\0Lore\0IT123\0\0" + struct.pack("<I", 7)
+            return bytes(head) + bytes(28) + b"Sword\0Lore\0IT123\0\0" + struct.pack("<I", ident)
         target = struct.pack("<I", 42)
         take = struct.pack("<IIH2xi4x", 42, 3, 23, 1)
         money = bytes([1, 222, 173, 0]) + bytes(16)
@@ -263,6 +263,14 @@ class Loot(unittest.TestCase):
         refused = events[:6] + [(3, "lore_error", struct.pack("<III", 371, 0, 0)), events[6], (3, "complete", b"")]
         self.assertEqual(failures(refused, held, None), set())
         self.assertIn("loot_taken", failures(refused, [], None))
+        # The refusal closes the window: a held lore item first on the corpse leaves every later offer there too.
+        db["drops"].append(dict(db["drops"][0], item_id=8, lootdrop_id=4, loregroup=0, item_multiplier=1))
+        roll = loot.Roll(db["npcs"][0], db, 2)
+        other = (2, "offer", b"f\0\0\0" + item(11, 24, ident=8))
+        mixed = events[:3] + [other] + events[3:6]
+        refused_first = mixed + [(3, "lore_error", struct.pack("<III", 371, 0, 0)), events[6], (3, "complete", b"")]
+        self.assertEqual(failures(refused_first, held, None), set())
+        self.assertIn("loot_taken", failures(refused_first, held))  # the corpse must stay
         second = (2, "offer", b"f\0\0\0" + item(11, 24))
         self.assertEqual(failures(events[:3] + [second] + events[3:], [], None), set())
         self.assertEqual(loot.wire_item(item(0, 28, 1)), loot.wire_item(item(0, 28, 2)))
