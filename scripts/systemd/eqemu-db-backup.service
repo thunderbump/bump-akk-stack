@@ -1,0 +1,6 @@
+[Unit]
+Description=Back up the live EQEmu databases to the NAS
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/backup-live-db
