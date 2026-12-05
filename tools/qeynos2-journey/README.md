@@ -32,7 +32,9 @@ Optional checks, only for changes that touch them (Brian, 2026-12-03):
   headless client.
 - `compare`: the byte-level, per-opcode comparison with native, against bump-eqemu-rust's
   `native-differences.json`, for changes to the wire bytes. It compares routine transcripts (Rust against two native
-  ones); see [Native comparison](#native-comparison).
+  ones); see [Native comparison](#native-comparison). Since central-trsp native's routine rolls loot too, so its
+  spawns and `OP_WearChange` carry rolled loot; rows for them belong in `native-differences.json` until the Rust
+  port matches.
 
 ```sh
 scripts/qeynos2-journey run --variant routine \
@@ -994,11 +996,12 @@ lootdrops and items, and armour tint sets, as the native guest reads them after 
 
 | Check | Rule | Why |
 | --- | --- | --- |
-| `loot_allowed` | Each spawn's light, weapon PlayerState bits, tints, elite materials and weapon materials (armour materials when `texture` is 255) are the NPC type's own or what an item its tables can roll gives in that slot. Respawns too. | Each rolled item is checked against its loot tables, as far as the wire shows it. The rule is a set of values, not a reference's bytes: the rolls differ per run. |
-| `loot_consistent` | The primary PlayerState bit is set exactly when the primary shows an item with damage (the secondary bit also needs the dual-wield roll, so a clear one is always allowed); the light is at least that of an equipped light-giving item shown. | The appearance and light agree with one roll. |
-| `loot_guaranteed` | An NPC type whose tables always roll an item that can only go to a displayed slot (probability 100 and chance 100, or a mindrop over displayed items only) shows loot. | A server that rolls nothing passes the two checks above; the guards' swords cannot be missing. Roll probabilities are not bounded: a stock run sees too few rolls to tell a wrong chance from luck. |
+| `loot_allowed` | Each spawn's light, weapon PlayerState bits, tints, elite materials and weapon materials (armour materials when `texture` is 255) are the NPC type's own or what an item its tables can roll gives in that slot. Its HP percent is 100, or under 100 only with an HP item shown or one that fits an undisplayed slot: native raises max HP for an equipped item after the spawn's HP is set (a Hills skeleton with a Rusty Ulak, +5 HP, at 68%, 11/16). Respawns too. | Each rolled item is checked against its loot tables, as far as the wire shows it. The rule is a set of values, not a reference's bytes: the rolls differ per run. |
+| `loot_consistent` | The primary PlayerState bit is set exactly when the primary shows an item with damage (the secondary bit also needs the dual-wield roll, so a clear one is always allowed); the light is at least that of an equipped light-giving item shown; an item takes the first empty slot, primary before secondary, so a secondary weapon that also fits the primary needs the primary taken, by another item or a second copy the tables can roll (`zone/loot.cpp:390-436`). | The appearance and light agree with one roll. |
+| `loot_guaranteed` | An NPC type whose tables always roll an item that can only go to a displayed slot (a table entry of probability 100 whose lootdrop has droplimit 0 and mindrop 0 and an entry of chance 100, or whose lootdrop always picks, through a mindrop or an entry of chance 100 under a droplimit, among displayed items only) shows loot. | A server that rolls nothing passes the two checks above; the guards' swords cannot be missing. Roll probabilities are not bounded: a stock run sees too few rolls to tell a wrong chance from luck. |
 | `wear_changes` | Each NPC `OP_WearChange` matches an allowed item's material and colour for its slot and the spawn's tint or weapon; each loot tint or weapon a player-race spawn shows has one. | The zone-in appearance packets follow the roll. |
-| `corpse` | A corpse deleted within 1.1 s of `OP_Death` is empty: the NPC showed no loot and its tables allow an empty roll. One not deleted in the session holds loot, so its tables must allow an item or coin. A delete later than 1.1 s within the session is a violation. | Corpse contents, as far as a stock run sees them without looting. |
+| `corpse` | A corpse deleted within 1.5 s of `OP_Death` is empty: the NPC showed no loot and its tables allow an empty roll. One not deleted in the session holds loot, so its tables must allow an item or coin. A delete later than 1.5 s within the session is a violation. In the shared fight both clients see the same fate (`corpse_agreed`). | Corpse contents, as far as a stock run sees them without looting. Native's twelve empty deletes in the references came at 1.002-1.034 s; 1.5 s leaves room for a slow zone tick, and a corpse with loot stays 450 s. For the rats the flows kill, both fates are allowed (no visible loot, an optional roll), so this check mostly bounds the delete; `corpse_carried` ties the fate to what later clients see. |
+| `corpse_carried` | Across the run's sessions and clients: a corpse in a zone-in spawn list is one a client saw kept in that zone, and a kept corpse is in every later zone-in to that zone within 400 s of its death. | A kept corpse stays in the zone (`--relog` round 2, the two-zone return and the shared fight's late entry meet it); an empty one is gone. |
 | `corpse_spawns` | A corpse in a zone-in spawn list: its suffix is its spawn ID, its name is a zone NPC, whose tables allow loot. It is left out of `spawn_ids`, `spawn_names` and `spawn_bodies`. Its position is not checked. | A lingering corpse joins later spawn lists (`--relog` round 2, the two-zone return, the shared fight's late entry). Its position follows the NPC's settle in z, not loot. |
 
 These are absolute: they run on every run, a native run without references included. `spawn_bodies` compares the
@@ -1012,8 +1015,8 @@ beside it (exploration runs `224855Z`, `231012Z`); the corpse in a later spawn l
 **References** (Stack c5f4cb5, no_loot off), recorded in three rounds over the seven folders on 2026-12-04/05.
 Each was checked before promotion: PASS, the capture dropped nothing, no loot violation, and (shared fight) the
 shared kill and the mid-entry case reached. Each compared with the other two lists no differences. Across them native's
-kills left 15 corpses kept and 12 deleted, 7 corpses in later spawn lists and 329 NPC wear changes: the `corpse` check
-met both outcomes. The pre-loot references are in
+kills left 15 corpses kept and 12 deleted, 7 corpses in later spawn lists and 329 NPC wear changes: the `corpse` and
+`corpse_carried` checks met both outcomes. The pre-loot references are in
 `references-retired/pre-trsp/`.
 
 | Folder | Runs |

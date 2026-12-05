@@ -474,7 +474,22 @@ def loot_differences(run, prefix=""):
         if rows:
             differences.append(dict(check=prefix + key, run=dict(count=len(rows), examples=rows[:20]),
                                     native="no violations"))
+    carried = loot.corpse_carried(list(loot_evidence(run))) if not prefix else []
+    if carried:
+        differences.append(dict(check="corpse_carried", run=dict(count=len(carried), examples=carried[:20]),
+                                native="no violations"))
     return differences
+
+
+def loot_evidence(run):
+    """Every zone session's loot evidence in a run's facts, whatever the mode's layout."""
+    for client in run.get("clients", {}).values():
+        yield from loot_evidence(client)
+    for part in (*run.get("sessions", []), *run.get("rounds", [])):
+        yield from loot_evidence(part)
+    yield from run.get("other_session_loot", {}).values()
+    if "loot" in run:
+        yield run["loot"]
 
 
 def spawn_checks(mine, theirs, check, prefix=""):

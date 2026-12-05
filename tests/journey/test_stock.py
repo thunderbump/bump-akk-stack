@@ -580,6 +580,7 @@ class SharedFight(unittest.TestCase):
             rows.append(dict(row, opcode=OPS.get(op, op)))
 
         add(52, "s2c", "OP_Death", "01000000", 13)
+        add(53, "s2c", "OP_DeleteSpawn", "0100000001", 13)  # the solo kill's empty corpse decays
         add(59.5, "c2s", "OP_EnterWorld", b"Clientcd\0".hex(), 22, "world")
         add(64, "c2s", "OP_ReqClientSpawn", "", 23)
         add(65, "c2s", "OP_ClientReady", "", 23)

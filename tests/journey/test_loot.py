@@ -207,9 +207,21 @@ class Loot(unittest.TestCase):
         self.assertEqual(check([body(123, 123)], db), set())
 
     def test_shared_clients_agree_on_the_corpse(self):
-        client = lambda fate: dict(shared=dict(target_id=9), loot=dict(violations={}, corpses=[dict(id=9, fate=fate)]))
+        client = lambda fate: dict(shared=dict(target_id=9), loot=dict(
+            violations={}, corpses=[dict(id=9, fate=fate, death_t=5)], corpse_spawns=[], zone=2, start=0))
         run = dict(clients=dict(Clientab=client("kept"), Clientcd=client("deleted")))
         self.assertEqual([d["check"] for d in sc.compare_shared(run, [])], ["corpse_agreed"])
         run["clients"]["Clientab"] = client("deleted")
         self.assertEqual(sc.compare_shared(run, []), [])
+
+    def test_a_kept_corpse_is_carried_into_later_zone_ins(self):
+        first = dict(zone=2, start=0, corpses=[dict(id=9, fate="kept", death_t=5)], corpse_spawns=[])
+        later = lambda *ids: dict(zone=2, start=60, corpses=[], corpse_spawns=[dict(id=i) for i in ids])
+        self.assertEqual(loot.corpse_carried([first, later(9)]), [])
+        self.assertEqual([e["difference"] for e in loot.corpse_carried([first, later()])],
+                         ["kept, missing from a later zone-in"])
+        first["corpses"][0]["fate"] = "deleted"
+        self.assertEqual([e["difference"] for e in loot.corpse_carried([first, later(9)])],
+                         ["listed, never seen kept"])
+        self.assertEqual(loot.corpse_carried([first, dict(later(), zone=4)]), [])
 

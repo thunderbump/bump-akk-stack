@@ -14,8 +14,11 @@ LIGHT_LEVEL = (0, 1, 2, 3, 6, 7, 8, 9, 10, 3, 7, 9, 4, 5, 4, 5)
 WEAPON_BITS = (64, 128)
 # RoF2 equipment slots 0-22 (common/emu_constants.h) that no texture slot shows.
 HIDDEN_SLOTS = sum(1 << i for i in range(23) if i not in SLOTS)
-# bf50825 common/ruletypes.h:678 and zone/corpse.cpp:172: 0 ms + 1000 ms, plus slack (six native empty deletes at 1.02-1.03 s).
-EMPTY_CORPSE_S = 1.1
+# bf50825 common/ruletypes.h:678 and zone/corpse.cpp:172: 0 ms + 1000 ms, plus slack for a slow zone tick (twelve native
+# empty deletes in the references at 1.002-1.034 s); a corpse with loot stays 450 s.
+EMPTY_CORPSE_S = 1.5
+# A kept corpse is carried into later zone-ins this long after its death (well inside a rat's 450 s decay).
+CORPSE_CARRY_S = 400
 CORPSE = re.compile(r"(.+)`s_corpse(\d+)$")
 CHECKS = ("loot_allowed", "loot_consistent", "loot_guaranteed", "wear_changes", "corpse", "corpse_spawns")
 
@@ -440,4 +443,22 @@ def session(zone, nm, roster, zone_id, entries):
             fate = "deleted" if delay is not None and delay <= EMPTY_CORPSE_S else "kept"
             corpses.append(dict(id=entity, name=s["name"], fate=fate, death_t=d, delete_s=delay))
             errors["corpse"].extend(corpse(s, rolls, visible, delay))
-    return dict(violations=errors, corpses=corpses, appearances=appearances, corpse_spawns=corpse_entries)
+    return dict(violations=errors, corpses=corpses, appearances=appearances, corpse_spawns=corpse_entries,
+                zone=zone_id, start=zone[0]["t"] if zone else None)
+
+
+def corpse_carried(evidence):
+    """Across every client session of a run: a corpse in a zone-in spawn list is one a client saw kept in that zone,
+    and a kept corpse is in every later zone-in to that zone before it decays (zone/corpse.cpp:158-174)."""
+    kept = [(e["zone"], c) for e in evidence for c in e["corpses"] if c["fate"] == "kept"]
+    errors = []
+    for e in evidence:
+        listed = {c["id"] for c in e["corpse_spawns"]}
+        earlier = {c["id"] for zone, c in kept if zone == e["zone"] and c["death_t"] < e["start"]}
+        for entity in sorted(listed - earlier):
+            errors.append(dict(id=entity, zone=e["zone"], difference="listed, never seen kept"))
+        for zone, c in kept:
+            if (zone == e["zone"] and c["death_t"] + EMPTY_CORPSE_S < e["start"] < c["death_t"] + CORPSE_CARRY_S
+                    and c["id"] not in listed):
+                errors.append(dict(id=c["id"], zone=zone, difference="kept, missing from a later zone-in"))
+    return errors
