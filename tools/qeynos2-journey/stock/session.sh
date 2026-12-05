@@ -1,7 +1,7 @@
 #!/bin/sh
 # One unattended stock RoF2 client session, run inside the stock-client container that joins a sealed hold
 # (stock-run). Handed off by the stock-client automation thread (central-35hv); the steps are its
-# session.sh as used for the 2026-12-02 runs.
+# session.sh as used for the 2026-12-02 runs. After each solo kill, target the nearest corpse and loot it.
 #
 # Mounts: /state (game copy and Wine prefix), /out (evidence, rw), /hold.json (the hold's account, ro: account,
 # password and, for a second client, character; Clientab when absent).

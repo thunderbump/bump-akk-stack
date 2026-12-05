@@ -385,10 +385,10 @@ server's NPCs never path or flee.
 `stock-run` is the stock RoF2 client in one command. It does four things:
 1. starts a sealed hold, native or a Rust build;
 2. joins one client container to the hold's namespace;
-3. plays a fixed session: log in, sit, stand, run, walk, click a_large_rat003 (spawn 10865), `/attack on`, kill, camp, back to
+3. plays a fixed session: log in, sit, stand, run, walk, click a_large_rat003 (spawn 10865), `/attack on`, kill, loot the corpse, camp, back to
    character select, then leave for server select. With `--relog` it first plays a second round, the log-back-in
    path (central-expg, Brian's session G): Enter World again at the camp position, target the respawned spawn 10865
-   with F8 (nearest NPC, which sends `OP_TargetMouse` as a click does), kill it, camp again;
+   with F8 (nearest NPC, which sends `OP_TargetMouse` as a click does), kill it, loot its corpse, camp again;
 4. compares the transcript with native.
 
 The session was handed off by the stock-client automation thread (Brian approved, 2026-12-02).
@@ -531,7 +531,8 @@ compared with the references' same round: one round by default, two with `--relo
   mid-turn update as the rat settles in z, and sends same-heading pairs every swing round. See native `bf50825`,
   `RotateToCommand` in `zone/mob_movement_manager.cpp` and `FloatToEQ12` in `common/misc_functions.cpp`.
 - **Server packet types** that every reference sent and the run did not, per stream, and the reverse. Timer-driven
-  types (`OP_Stamina`) depend on the session's length and are left out.
+  types such as `OP_Stamina` depend on session length. The comparison omits those types and the loot-exchange
+  packets checked by the [looting rules](#looting-central-6zzx).
 - **Reported, not checked:**
   - the hit counts: native's are random;
   - the movement sampling: it follows the client's 20-26 fps;
