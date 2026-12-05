@@ -94,6 +94,13 @@ camp(){
   waitfor dbg "completed camping" $r 60 || fail camp_$r
   waitfor dbg "Starting char select" $((r + 1)) 60 || fail charselect_after_camp_$r
   T charselect_after_camp_$r
+  if [ -n "$loot_attempted" ]; then
+    if chat | grep -qi 'Mouse control .*activated'; then fail loot_key_side_effect; fi
+    if [ -n "$loot_summary_round" ]; then
+      S "loot$loot_summary_round=$(($(chat | grep -c 'You have looted') - taken))"
+      loot_summary_round=
+    fi
+  fi
   # Two zones: Clientab crosses back to Qeynos2 only once Clientcd has left it (central-4ahh).
   if [ "${TWO_ZONES:-0}" = 1 ] && [ "${ZONING:-0}" != 1 ]; then touch /barrier/$CHAR.camped; fi
   sleep 8; shot charselect-after-camp-$r
@@ -367,6 +374,7 @@ loot_round(){
   [ -n "$stamp" ] || return 0
   wait_after_slain "$(date -u -d "$stamp" +%s)" 2.5 loot  # chat rounds down to whole seconds
   empty=$(chat | grep -c 'You must first target a corpse to loot!')
+  loot_attempted=1
   taken=$(chat | grep -c 'You have looted')
   T target_corpse_$1; xdotool keydown 94; sleep 0.3; xdotool keyup 94
   sleep 0.3; T loot_open_$1; cmd "/loot"
@@ -378,12 +386,14 @@ loot_round(){
     inventory_open && break
     sleep 0.3
   done
-  if ! inventory_open; then S "loot$1=no_window"; return; fi
-  T loot_all_$1; click 63 432; sleep 1.5
-  T loot_done_$1; click 63 458; sleep 0.4
+  if ! inventory_open; then fail loot_window_$1; fi
+  T loot_all_$1; click 63 432
+  for i in $(seq 6); do sleep 0.5; inventory_open || break; done
+  # Loot All can close both windows itself after the final item.
+  if inventory_open; then T loot_done_$1; click 63 458; sleep 0.4; fi
   if inventory_open; then T loot_close_inventory_$1; click 502 91; sleep 0.4; fi
   inventory_open && fail loot_inventory_open
-  S "loot$1=$(($(chat | grep -c 'You have looted') - taken))"
+  loot_summary_round=$1  # camp reads the count after the client flushes its log
   T loot_finished_$1
 }
 
