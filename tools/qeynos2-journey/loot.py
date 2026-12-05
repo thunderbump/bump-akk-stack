@@ -165,6 +165,7 @@ class Roll:
         self.sources = defaultdict(list)
         self.charges = defaultdict(set)
         self.lore = set()
+        self.worn_slots = {}
         groups = defaultdict(list)
         for r in roster["drops"]:
             if (r["loottable_id"] not in tables or not active(r, "drop_") or not active(r)
@@ -186,6 +187,7 @@ class Roll:
             # Earlier reference rosters omit loregroup. Rat Foot is their only lore drop for these kills.
             if r.get("loregroup", -1 if r["item_id"] == 13065 else 0):
                 self.lore.add(r["item_id"])
+            self.worn_slots[r["item_id"]] = r["slots"]
             choices = list(item_slots(npc, self.base, r))
             for i, value in choices:
                 self.slots[i].add(value)
@@ -528,8 +530,10 @@ def check_exchange(events, corpse, rolls, names, player, seed, errors):
         who, actor, slot, auto = struct.unpack_from("<IIH2xi", take)
         offer = remaining.pop(slot, None)
         prior = slots.get(land["slot"])
+        worn = land["slot"] < 23
         if (who != entity or actor != player or slot != expected_slot or auto != 1 or take != echo
                 or land["type"] != 0 or land["slot"] > 32 or land["sub"] != 65535 or not offer
+                or (worn and (prior or not any(r.worn_slots.get(land["id"], 0) & (1 << land["slot"]) for r in rolls)))
                 or offer["id"] != land["id"] or offer["charges"] != land["charges"] or (prior and prior["id"] != land["id"])
                 or land["count"] != offer["count"] + (prior["count"] if prior else 0)):
             errors["loot_taken"].append(dict(id=entity, take=take.hex(), landing=land))

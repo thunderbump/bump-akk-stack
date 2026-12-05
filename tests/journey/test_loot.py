@@ -247,6 +247,11 @@ class Loot(unittest.TestCase):
         self.assertIn("loot_items", failures(events[:3] + [events[2]] + events[3:]))
         self.assertIn("loot_taken", failures([e for e in events if e[1] != "land"]))
         self.assertIn("loot_taken", failures(events[:-1] + [(8, "complete", b"")]))
+        def landing(slot):
+            return events[:7] + [(3, "land", b"g\0\0\0" + item(0, slot))] + events[8:]
+        self.assertEqual(failures(landing(13)), set())
+        self.assertIn("loot_taken", failures(landing(12)))
+        self.assertIn("loot_taken", failures(landing(13), [loot.wire_item(item(0, 13))]))
         held = [loot.wire_item(item(0, 28))]
         skipped = events[:5] + events[-2:]
         self.assertIn("loot_taken", failures(skipped, held, None))
@@ -269,6 +274,8 @@ class Loot(unittest.TestCase):
         later = dict(first, start=60, corpses=[], inventory=[item | {"count": 4}])
         run = {"rounds": [dict(loot=first), dict(loot=later)]}
         self.assertEqual(sc.loot_differences(run), [])
+        later["inventory"] = [item, item]
+        self.assertEqual(sc.loot_differences(run)[0]["run"]["duplicate_slots"], [28])
         later["inventory"] = [item]
         self.assertEqual(sc.loot_differences(run)[0]["check"], "session2.loot_carried")
 

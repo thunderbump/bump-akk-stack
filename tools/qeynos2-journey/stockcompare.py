@@ -24,6 +24,7 @@ import math
 import re
 import statistics
 import struct
+from collections import Counter
 from pathlib import Path
 
 from itertools import zip_longest
@@ -492,8 +493,13 @@ def loot_differences(run, prefix="", references=()):
             def possessions(session):
                 return [i for i in session.get("inventory") or [] if i["type"] == 0 and i["slot"] <= 32
                         and i["sub"] == 65535]
-            expected = counts(possessions(before) + taken)
-            found = counts(possessions(after))
+            initial, saved = possessions(before), possessions(after)
+            expected = counts(initial + taken)
+            found = counts(saved)
+            repeated = sorted({slot for inventory in (initial, saved)
+                               for slot, n in Counter(i["slot"] for i in inventory).items() if n > 1})
+            if repeated:
+                found = dict(items=found, duplicate_slots=repeated)
             if found != expected or before.get("inventory") is None:
                 differences.append(dict(check=f"{prefix}session{i}.loot_carried", run=found, native=expected))
     if references:
