@@ -224,14 +224,24 @@ A candidate native build uses the pinned release's builder image and recipe,
 its hashes become the pin on the PR branch that moves it, it runs from that
 branch, and that PR's review covers the pin with its proof runs (central-6480).
 
+The spec is bump-EQEmu `3486590`: `bf50825` plus two exit fixes on `spec/bf50825` (central-jlnx). `bf50825`
+aborted at exit with heap corruption in two ways. Its SIGTERM handler tore the zone down in signal context, so a
+signal that landed mid-tick left the tick writing freed NPCs; PR 121 tears down at the next tick boundary. At
+`exit()` the thread-local event loop was freed before the static world connection closed its handles on it;
+PR 123 leaks the loop when handles remain. Nothing else differs, so source citations to `bf50825` elsewhere in
+this README hold for `3486590`, except line numbers in `zone/main.cpp` and `common/event/event_loop.cpp`.
+It is built with `bf50825`'s release recipe (the October 30 builder image, `RelWithDebInfo`). Its binaries and
+`release-manifest.json` are in `~/.local/state/eqemu-rust-journey/native-releases/34865907d/`. `bf50825` stays in
+`fixture.NATIVE_RELEASES` for the runs and references recorded with it.
+
 ```sh
 scripts/qeynos2-journey prepare-native \
-  --bin ~/.local/share/eqemu-login/releases/bf50825/bin \
-  --source-repo /abs/bump-EQEmu --source-commit bf50825db4d61a7b45026f5335975316615454f2 \
+  --bin ~/.local/state/eqemu-rust-journey/native-releases/34865907d/bin \
+  --source-repo /abs/bump-EQEmu --source-commit 34865907d684df571c568948730f2ddadf520fe3 \
   --db ~/.local/share/eqemu-upstream/private/production-source.sql.gz \
   --quests ~/.local/share/eqemu-upstream/state/server/quests \
   --perl-image sha256:567ab88c5e9fb6632b0b3d8fd94d71083deb72aa1d7896af510d48ff256e2090 \
-  --output ~/.local/state/runs/bump-akk-stack/<run>/bundle-bf50825
+  --output ~/.local/state/runs/bump-akk-stack/<run>/bundle-3486590
 scripts/qeynos2-journey run --native BUNDLE --variant routine \
   --client /abs/eqoxide-headless-eb68b87 --client-revision eb68b874… --maps /abs/maps
 ```
@@ -252,10 +262,8 @@ refuses it unless every file matches the manifest and the four binaries
 match the release pinned in `fixture.NATIVE_RELEASES`. It mounts the
 bundle's Perl at `/opt/eqemu-perl` and records `identity.native`. A run
 whose transcript is incomplete (capture budget, decode or save error) fails
-its `guest_verdict`. bf50825 is
-bump-EQEmu master as released for the login service. Its four binaries match
-that release's manifest. The dump is the eqemu-upstream production export at
-schema 9328/9055/0, which matches bf50825's `common/version.h`. It holds
+its `guest_verdict`. The dump is the eqemu-upstream production export at
+schema 9328/9055/0, which matches `common/version.h` in `bf50825` and `3486590`. It holds
 player data, so it stays private: the guest imports it into a fresh MariaDB
 under `output/native/db` and deletes that directory when the run ends. The
 host then deletes the run's copy of the bundle (`inputs/native`) and, in

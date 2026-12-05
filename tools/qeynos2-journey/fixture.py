@@ -143,9 +143,20 @@ HOLD_ADDRESS = "192.168.1.230"  # the one host address a hold run publishes on (
 RUST_PUBLIC_HOST_ENV = "BUMP_EQEMU_RUST_PUBLIC_HOST"
 # Native releases by source revision: the hash of each binary a native
 # bundle must carry to be recorded as that pin (a different bundle is
-# recorded, not refused). bf50825 is bump-EQEmu master as released in
-# ~/.local/share/eqemu-login/records/release-manifest.json.
+# recorded, not refused). The spec is 3486590: bf50825 plus the two exit
+# fixes on bump-EQEmu spec/bf50825 (PR 121, zone teardown at a tick boundary;
+# PR 123, the event loop outlives handles closed at exit; central-jlnx), built
+# with bf50825's release recipe; its manifest is in
+# ~/.local/state/eqemu-rust-journey/native-releases/34865907d/. bf50825 is
+# bump-EQEmu master as released in
+# ~/.local/share/eqemu-login/records/release-manifest.json, kept for the
+# runs and references recorded with it.
 NATIVE_RELEASES = {
+    "34865907d684df571c568948730f2ddadf520fe3": {
+        "loginserver": "8676c05bee6e22c5746c737e6f8ed106424b8731b4cb7a972e12e8c5e955733e",
+        "world": "f7e33ae5729caea419318eb61cc361b0b431182435f54f44661448fd840f6ad7",
+        "zone": "8e467cd5b0ec0cef108b438986bf292b4a1beecc5a87e503313a66e0056b30c2",
+        "shared_memory": "64c21216685451177e249996fde6aa4024fc10e18c3b9fbcbbc72228ecf4e74e"},
     "bf50825db4d61a7b45026f5335975316615454f2": {
         "loginserver": "9ac2883068a12325550d25866814d0fd5ce46acd0e2a4545920d986647a1386e",
         "world": "537d2b3b7969cfe9f44d33624e175cf3ab31d7634a13f217a2ebae90ad863d55",
