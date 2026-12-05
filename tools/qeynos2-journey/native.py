@@ -114,6 +114,10 @@ def content_sql(variant: str, zoning: bool = False, second_account: bool = False
     # 20261203T234626Z).
     sql.append(no_flee.format(F.HILLS_RAT_NPC_TYPE))
     sql.append(f"UPDATE npc_types SET mindmg=1, maxdmg=1, hp={F.RAT_MAX_HP} WHERE id={F.HILLS_RAT_NPC_TYPE}")
+    if zoning and variant == "hold":
+        # No rat on the fight path drops coin in PEQ. Guarantee one platinum on the Hills corpse.
+        rat = F.ZONING_FIXTURE["hills"]["rat"]
+        sql.append("UPDATE loottable SET mincash={mincash}, maxcash={maxcash} WHERE id={loottable_id}".format(**rat))
     if variant == "hold":
         # The stock client's log-back-in round fights the rat it killed before its camp (central-expg): both rats
         # respawn after 10 s, as the Rust server's qeynos2-hunting-fast mode does.

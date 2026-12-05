@@ -742,7 +742,9 @@ def entry_profile(zone, nm):
     # The fixed prefix includes the two level bytes, points, HP and 100 skills. Endurance and
     # experience bracket the name length field. The final 1046 bytes start with level3.
     tail = len(body) - 1046
-    return dict(level=body[22] if len(body) > 22 else None,
+    # bf50825 common/patches/rof2.cpp:2759-2809: the buff count at 9905, then 42 * 80 bytes.
+    return dict(coin=list(struct.unpack_from("<4I", body, 13269)) if len(body) >= 13285 else None,
+                level=body[22] if len(body) > 22 else None,
                 level1=body[23] if len(body) > 23 else None,
                 points=struct.unpack_from("<I", body, 940)[0] if len(body) >= 944 else None,
                 skills=list(struct.unpack_from("<100I", body, 4616)) if len(body) >= 5016 else None,
@@ -768,6 +770,19 @@ def vitals(zone, nm):
                 last_hp=hp[-1][1] if hp else None, last_endurance=end[-1] if end else None)
 
 
+def looted_coin(zone, nm):
+    # bf50825 common/patches/rof2_structs.h:2046: response, three padding bytes, then pp/gp/sp/cp.
+    total = [0, 0, 0, 0]
+    for r in zone:
+        if r["dir"] == "s2c" and nm(r) == "OP_MoneyOnCorpse":
+            body = bytes.fromhex(r["body"])
+            if body[:1] == b"\x01":
+                if len(body) < 20:
+                    return None
+                total = [a + b for a, b in zip(total, struct.unpack_from("<4I", body, 4))]
+    return total
+
+
 def zoning_session(zone: list[dict], stream: str, port: int, nm, labels: dict, initial: dict) -> dict:
     changes = [r for r in zone if nm(r) == "OP_ZoneChange"]
     request = next((r for r in reversed(changes) if r["dir"] == "c2s"), None)
@@ -775,7 +790,8 @@ def zoning_session(zone: list[dict], stream: str, port: int, nm, labels: dict, i
     updates = [O.decode_client_update(bytes.fromhex(r["body"]))["position"]
                for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate"]
     return {
-        "profile": entry_profile(zone, nm), "vitals": vitals(zone, nm), "entry_spawns": initial, "stream": stream, "client": port,
+        "profile": entry_profile(zone, nm), "looted_coin": looted_coin(zone, nm),
+        "vitals": vitals(zone, nm), "entry_spawns": initial, "stream": stream, "client": port,
         "zone_change": zone_change(request) if request else None,
         "zone_change_reply": zone_change(reply) if reply else None,
         "zone_change_reply_s": round(reply["t"] - request["t"], 4) if reply else None,
@@ -879,9 +895,25 @@ def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None,
         check(f"{prefix}.x_kept_within_1", bool(first and last) and abs(first[0] - last[0]) <= ZONE_X_KEPT, True)
 
 
+def coin_differences(sessions, prefix=""):
+    # bf50825 zone/corpse.cpp:1292-1298 and zone/client.cpp:2933-2959 credit each denomination separately.
+    differences = []
+    for i, (previous, current) in enumerate(zip(sessions, sessions[1:]), 2):
+        before, looted = previous["profile"]["coin"], previous["looted_coin"]
+        actual = current["profile"]["coin"]
+        if before is None or looted is None:
+            expected = "readable previous coin"
+        else:
+            expected = [a + b for a, b in zip(before, looted)]
+        if actual != expected:
+            differences.append(dict(check=f"{prefix}session{i}.profile_coin_carried", run=actual, native=expected))
+    return differences
+
+
 def compare_zoning(run: dict, references: list[dict]) -> list[dict]:
     """Compare the outbound, Hills and return sessions with native zoning references."""
     out = loot_differences(run, references=references)
+    out.extend(coin_differences(run["sessions"]))
     if not references:
         return out
 
@@ -1139,6 +1171,8 @@ def stagger(sessions: dict, characters: list[str], nm) -> dict:
 def compare_two_zoning(run: dict, references: list[dict]) -> list[dict]:
     """Compare each client's path, peer, transfers and routine with native."""
     out = loot_differences(run, references=references)
+    for character, client in run["clients"].items():
+        out.extend(coin_differences(client["sessions"], character + "."))
     if not references:
         return out
     during = (run.get("stagger") or {}).get("zoned_during_peer_fight")
