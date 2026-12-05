@@ -32,7 +32,7 @@ Optional checks, only for changes that touch them (Brian, 2026-12-03):
   headless client.
 - `compare`: the byte-level, per-opcode comparison with native, against bump-eqemu-rust's
   `native-differences.json`, for changes to the wire bytes. It compares routine transcripts (Rust against two native
-  ones); see [Native comparison](#native-comparison). Since central-trsp native's routine rolls loot too, so its
+  ones); see [Native comparison](#native-comparison). Since central-trsp native's routine rolls loot too: its
   spawns and `OP_WearChange` carry rolled loot; rows for them belong in `native-differences.json` until the Rust
   port matches.
 
@@ -985,7 +985,7 @@ What native shows of a roll:
 - At each client's zone-in, one `OP_WearChange` per equipped slot of each player-race NPC
   (`SendArmorAppearance`, `zone/entity.cpp:1393`, `zone/mob_appearance.cpp:342`), with the item's own material.
 - A corpse keeps the NPC's entity ID and is renamed `<name>'s_corpse<id>` (already in the death set). An empty one
-  decays 1 s after the death (`zone/corpse.cpp:172`; native 1.02-1.03 s); one with items or coin stays (450 s for a
+  decays 1 s after the death (`zone/corpse.cpp:172`; native 1.002-1.034 s, twelve deletes); one with items or coin stays (450 s for a
   rat). A later zone-in lists it as ``<name>`s_corpse<id>``. About 60% of rats roll an item; their table has no coin.
 - Global loot: only `global_loot` 20 (GLB-RawHide, 36 armour items at 0.75%) passes the content filter
   (`Expansion:CurrentExpansion` 9), for 12 races in the Hills.

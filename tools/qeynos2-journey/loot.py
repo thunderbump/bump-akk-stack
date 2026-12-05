@@ -169,7 +169,10 @@ class Roll:
                     or not r["npc_min_level"] <= npc["level"] <= (r["npc_max_level"] or 255)):
                 continue
             self.nonempty = True
-            if r["equip_item"] > 0 and not r["nopet"] and r["hp"] > 0 and r["slots"] & HIDDEN_SLOTS:
+            # Armour slots are undisplayed too on a race whose spawn carries only the weapons.
+            full = npc["race"] <= 12 or npc["race"] in (128, 130, 330, 522)
+            undisplayed = HIDDEN_SLOTS | (0 if full else sum(1 << SLOTS[i] for i in range(7)))
+            if r["equip_item"] > 0 and not r["nopet"] and r["hp"] > 0 and r["slots"] & undisplayed:
                 self.hidden_hp = True
             limit = max(r["droplimit"], r["mindrop"])
             self.sources[r["item_id"]].append(((r["loottable_id"], r["lootdrop_id"]), r["multiplier"] * limit or None,
@@ -183,7 +186,6 @@ class Roll:
             if 9 <= light <= 13 or (r["equip_item"] > 0 and not r["nopet"] and r["slots"] & ((1 << 21) - 1)):
                 if LIGHT_LEVEL[light] > LIGHT_LEVEL[npc["light"]]:
                     self.lights.add(light)
-            full = npc["race"] <= 12 or npc["race"] in (128, 130, 330, 522)
             # An item that can also fit an undisplayed slot (ear, neck, ...) may land there (loot.cpp:390-436).
             visible = bool(choices) and not r["slots"] & HIDDEN_SLOTS and all(
                 (i >= 7 and (v.damage or v.material != self.base[i].material))
