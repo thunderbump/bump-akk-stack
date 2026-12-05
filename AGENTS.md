@@ -24,12 +24,12 @@ character seed and those two optional checks.
 Never modify `/home/bump/Projects/eqclient/Everquest-RoF2`; the client copy,
 prefix and run artifacts stay under `~/.local/state/eqemu-rust-journey/`.
 
-Build candidate native binaries with the stock-run journey's pinned native release
-recipe and builder image. The release manifest at
-`~/.local/share/eqemu-login/records/release-manifest.json` records the build
-location (`bump-ai bounded Docker builder`) and image ID
-(`sha256:dc2003a3fb395b63706f6dd975cb29e94c18fccf04784b4c47dab00d913f1894`).
-Record the binary hashes in `fixture.NATIVE_RELEASES` on the PR branch that
-moves the pin. From that branch, use `scripts/qeynos2-journey prepare-native`
-to assemble the bundle for `run --native` and `stock-run --native`. Review
-the pin and proof runs together in that PR.
+Native EQEmu binaries pinned in `fixture.NATIVE_RELEASES` run in the
+journey's rootless container (central-92xq): `scripts/qeynos2-journey
+prepare-native` assembles a bundle for `run --native` and `stock-run --native`.
+A candidate native build uses the same builder image and recipe as the pinned
+release (`~/.local/share/eqemu-login/records/release-manifest.json`:
+`build_location` and `builder_image_id`). Its hashes are recorded as the pin in
+`fixture.NATIVE_RELEASES` on the PR branch that moves the pin, and it runs in
+the journey from that branch. That PR's review covers the pin together with its
+proof runs.
