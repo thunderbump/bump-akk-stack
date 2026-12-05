@@ -28,8 +28,9 @@ Native EQEmu binaries pinned in `fixture.NATIVE_RELEASES` run in the
 journey's rootless container (central-92xq): `scripts/qeynos2-journey
 prepare-native` assembles a bundle for `run --native` and `stock-run --native`.
 A candidate native build uses the same builder image and recipe as the pinned
-release (`~/.local/share/eqemu-login/records/release-manifest.json`:
-`build_location` and `builder_image_id`). Its hashes are recorded as the pin in
+release: `tools/qeynos2-journey/build-native-release.sh REPO COMMIT OUT`, which
+rebuilds bf50825 with only build-timestamp differences and writes the hashes to
+`OUT/release-manifest.json`. Its hashes are recorded as the pin in
 `fixture.NATIVE_RELEASES` on the PR branch that moves the pin, and it runs in
 the journey from that branch. That PR's review covers the pin together with its
 proof runs.

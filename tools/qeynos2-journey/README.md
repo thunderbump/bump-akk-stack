@@ -219,7 +219,8 @@ the binary.
 
 The pinned native server is the reference for the Rust port (central-yzof).
 Native binaries pinned in `fixture.NATIVE_RELEASES` run in this container.
-A candidate native build uses the pinned release's builder image and recipe;
+A candidate native build uses the pinned release's builder image and recipe,
+`build-native-release.sh REPO COMMIT OUT` in this folder;
 its hashes become the pin on the PR branch that moves it, it runs from that
 branch, and that PR's review covers the pin with its proof runs (central-6480).
 
