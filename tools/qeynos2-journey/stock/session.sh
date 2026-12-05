@@ -378,15 +378,16 @@ loot_round(){
   taken=$(chat | grep -c 'You have looted')
   T target_corpse_$1; xdotool keydown 94; sleep 0.3; xdotool keyup 94
   sleep 0.3; T loot_open_$1; cmd "/loot"
-  for i in $(seq 8); do
+  deadline=$(( $(date +%s) + 12 ))
+  while :; do
     if chat | grep -qi 'Mouse control .*activated'; then fail loot_key_side_effect; fi
     if [ "$(chat | grep -c 'You must first target a corpse to loot!')" -gt "$empty" ]; then
       S "loot$1=empty"; T loot_empty_$1; return
     fi
     inventory_open && break
+    [ "$(date +%s)" -lt "$deadline" ] || fail loot_window_$1
     sleep 0.3
   done
-  if ! inventory_open; then fail loot_window_$1; fi
   # Loot All closes both windows itself after the final item. With two clients on the CPU a click can go
   # unregistered (native exploration 20261205T054123Z: Clientcd's only Loot All took nothing), so it is retried
   # while the windows stay open, up to 3 clicks.
