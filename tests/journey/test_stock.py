@@ -843,6 +843,7 @@ class TwoZoning(unittest.TestCase):
         rows = two_zoning_rows()
         hills = bytearray(24)
         hills[22] = 1
+        rows.append(app(67, "zone", "s2c", "OP_PlayerProfile", hills.hex(), client=13))
         rows.append(app(72.1, "qeytoqrg", "s2c", "OP_PlayerProfile", hills.hex(), client=33))
         row = next(r for r in rows if r.get("opcode") == OPS["OP_PlayerProfile"] and r["client"] == 43)
         body = bytearray(7000)
@@ -855,6 +856,14 @@ class TwoZoning(unittest.TestCase):
         struct.pack_into("<Q", body, 5112 + 202, 1688)
         struct.pack_into("<I", body, len(body) - 1046, 2)
         row["body"] = body.hex()
+        # Re-enter at the return camp, with the same level-up profile and no second fight.
+        for r in rows:
+            if r["client"] == 43 and r.get("opcode") == OPS["OP_ClientUpdate"] and r["dir"] == "c2s":
+                r["body"] = update(77)
+        rows += [dict(r, client=53, t=r["t"] + 50) for r in rows if r["client"] == 43]
+        rows += [app(140, "zone", "s2c", "OP_HPUpdate", struct.pack("<hIi", 77, 48, 58).hex(), client=43),
+                 app(140, "zone", "s2c", "OP_EnduranceUpdate", struct.pack("<IIH", 36, 43, 77).hex(), client=43)]
+        rows.sort(key=lambda r: r["t"])
         native = self.facts(rows)
         profile = native["clients"]["Clientab"]["sessions"][2]["profile"]
         self.assertEqual([profile[k] for k in ("level1", "points", "exp", "level3")], [2, 10, 1688, 2])
@@ -868,8 +877,20 @@ class TwoZoning(unittest.TestCase):
         self.assertEqual([d["check"] for d in SC.compare_two_zoning(run, [native])],
                          ["Clientab.session3.profile_points", "Clientab.session3.profile_skill_9"])
 
+        relog = next(r for r in rows if r.get("opcode") == OPS["OP_PlayerProfile"] and r["client"] == 53)
+        relog["body"] = body.hex()
+        run = self.facts(rows)
+        self.assertTrue(stock.two_zoning_complete(run["clients"], run["characters"], relog=True))
+        session = run["clients"]["Clientab"]["sessions"][3]
+        session["camped"] = False
+        self.assertFalse(stock.two_zoning_complete(run["clients"], run["characters"], relog=True))
+        session["first_position"][1] += 1.1
+        self.assertEqual([d["check"] for d in SC.compare_two_zoning(run, [native])][-3:],
+                         ["Clientab.session4.profile_points", "Clientab.session4.profile_skill_9",
+                          "Clientab.session4.relog_xy_within_1"])
+        session["first_position"][1] -= 1.1
         flat = copy.deepcopy(native)
-        flat["clients"]["Clientab"]["sessions"][1]["profile"]["level"] = 2
+        flat["clients"]["Clientab"]["sessions"][0]["profile"]["level"] = 2
         self.assertEqual(SC.compare_two_zoning(run, [native, flat]), [])
 
     def test_missing_crossing_wrong_reply_and_missing_kill_are_named(self):
@@ -1018,15 +1039,16 @@ class Copy(unittest.TestCase):
             with self.assertRaises(host.UsageError):
                 stock.stock_run(args)
 
-    def test_zoning_refuses_relog_with_either_client_count(self):
+    def test_zoning_relog_requires_two_clients_and_its_own_references(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "stock-client"
-            root.mkdir()
-            (root / "prepared.json").write_text("{}")
-            for clients in ("1", "2"):
-                args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--native", "/n", "--zoning",
-                                                "--relog", "--clients", clients])
-                with self.assertRaisesRegex(host.UsageError, "--zoning"):
+            (root / "client2/pristine").mkdir(parents=True)
+            for name in ("prepared.json", "client2/pristine/files.json", "patch_RoF2.conf"):
+                (root / name).write_text("")
+            for clients, error in (("1", "--zoning"), ("2", "references-two-zoning-relog")):
+                args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--server", "/s", "--zoning",
+                                                 "--relog", "--clients", clients])
+                with self.assertRaisesRegex(host.UsageError, error):
                     stock.stock_run(args)
 
     def test_a_rust_zoning_run_needs_a_reference_with_the_zoning_path(self):

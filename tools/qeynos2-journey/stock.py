@@ -278,15 +278,18 @@ def command_stock_run(args) -> int:
         return stock_run(args)
 
 
-def two_zoning_path(clients: dict, characters: list[str]) -> bool:
+def two_zoning_path(clients: dict, characters: list[str], relog: bool = False) -> bool:
     paths = [clients.get(c, {}).get("path") for c in characters]
-    return paths == [["zone", F.HILLS_ZONE_NAME, "zone"], ["zone"]]
+    return paths == [SC.ZONING_PATH + (["zone"] if relog else []), ["zone"]]
 
 
-def two_zoning_complete(clients: dict, characters: list[str]) -> bool:
-    if not two_zoning_path(clients, characters):
+def two_zoning_complete(clients: dict, characters: list[str], relog: bool = False) -> bool:
+    if not two_zoning_path(clients, characters, relog):
         return False
-    replies = [s.get("zone_change_reply") or {} for s in clients[characters[0]].get("sessions", [])[:2]]
+    sessions = clients[characters[0]].get("sessions", [])
+    if relog and (len(sessions) != 4 or not sessions[3].get("camped")):
+        return False
+    replies = [s.get("zone_change_reply") or {} for s in sessions[:2]]
     if [(r.get("zone_id"), r.get("success")) for r in replies] != [(F.HILLS_ZONE_ID, 1), (F.ZONE_ID, 1)]:
         return False
     for character in characters:
@@ -334,10 +337,10 @@ def stock_run(args) -> int:
     if (kick or retarget) and (two or zoning or args.relog or (kick and retarget)):
         raise H.UsageError("--kick and --target-change are one-client modes: not together, nor with --clients 2, "
                            "--zoning or --relog")
-    if zoning and args.relog:
-        raise H.UsageError("--zoning cannot be used with --relog")
-    if two and args.relog:
-        raise H.UsageError("--relog is a one-client session: not with --clients 2")
+    if zoning and args.relog and not two:
+        raise H.UsageError("--zoning --relog requires --clients 2")
+    if two and args.relog and not zoning:
+        raise H.UsageError("--clients 2 --relog requires --zoning")
     if two and not (instance(root, 2) / "pristine/files.json").is_file():
         raise H.UsageError(f"{instance(root, 2)} is not prepared: run stock-prepare again for the second client")
     names = SC.opcode_names(root / "patch_RoF2.conf")
@@ -346,6 +349,8 @@ def stock_run(args) -> int:
     rounds = 2 if args.relog else 1
     # The references that play the rounds asked for, parsed once: the same set is checked here, compared and reported.
     suffix = ("-two" if two else "") + ("-zoning" if zoning else "")
+    if two_zoning and args.relog:
+        suffix += "-relog"
     if shared:
         suffix = "-two-shared"
     if kick or retarget:
@@ -364,7 +369,7 @@ def stock_run(args) -> int:
         eligible = [(p, f) for p, f in parsed if f["shared_kill"] and f["mid_entry"]["reached"]]
     elif two_zoning:
         parsed = [(p, SC.two_zoning_facts(p / "transcript.jsonl", names, characters, args.fight_cap, roster)) for p in found]
-        eligible = [(p, f) for p, f in parsed if two_zoning_path(f["clients"], characters)]
+        eligible = [(p, f) for p, f in parsed if two_zoning_path(f["clients"], characters, args.relog)]
     elif two:
         eligible = [(p, SC.two_facts(p / "transcript.jsonl", names, characters, roster)) for p in found]
     elif zoning:
@@ -442,7 +447,7 @@ def stock_run(args) -> int:
                     "--env", "HOME=/state/home", "--env", "WINEPREFIX=/state/prefix64", "--env", "WINEARCH=win64",
                     "--env", f"LP_NUM_THREADS={args.cpus}", "--env", "WINEDLLOVERRIDES=winemenubuilder.exe=d;mscoree=d;mshtml=d",
                     "--env", "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json", "--env", f"FIGHT_CAP={args.fight_cap}",
-                    "--env", f"RELOG={1 if args.relog else 0}"]
+                    "--env", f"RELOG={1 if args.relog and n == 1 else 0}"]
             if two:  # its own display (X's abstract socket is per network namespace), the barrier, the other client
                 argv += ["--env", f"DISPLAY_NUM={98 + n}", "--env", f"PEER={characters[2 - n]}",
                          "--env", f"AFTER_PEER={1 if n == 2 else 0}",
@@ -522,7 +527,7 @@ def stock_run(args) -> int:
                       and all(client_facts[c]["zone_sessions"] == 1 and client_facts[c]["peer_seen"]
                               and client_facts[c]["shared"].get("camp_to_logout_s") is not None for c in characters))
         elif two_zoning:  # and Clientab crossed during Clientcd's fight, measured
-            played = (two_zoning_complete(client_facts, characters)
+            played = (two_zoning_complete(client_facts, characters, args.relog)
                       and ((result.get("facts") or {}).get("stagger") or {}).get("zoned_during_peer_fight") is True)
         else:
             played = [c.get("peer_seen") for c in client_facts.values()] == [True, True]

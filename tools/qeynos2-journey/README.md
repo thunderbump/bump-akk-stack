@@ -602,7 +602,7 @@ Spawn 4326 (a field or giant field rat, by roll) is 87 units from the arrival, 4
     `OP_EnduranceUpdate` (`profile_hp_carried`, `profile_endurance_carried`), because the fight's damage is a roll;
     on the first entry, exact where every reference agrees (31 HP, endurance 0). In the exploration run
     (`20261204T190405Z`) the return carried 35 of 58 HP and 43 endurance, the Hills' last values. Each is its own
-    check, so a varying HP never hides the level. When every reference's level increases from the previous
+    check, so a varying HP never hides the level. When every reference's level is higher than its first
     session, compare each agreed field in the RoF2 body: level1 (byte 23), unspent skill points (u32 at 940),
     each of the 100 u32 skills (count at 4612, array at 4616), exp (u64 at the name length field + 202), and
     level3 (u32 at body length - 1046). Single-client zoning stays at level 1;
@@ -688,6 +688,12 @@ The hold is `run --variant hold --sealed --second-account --zoning`: both accoun
 | Return after the level-up (central-4ahh, for central-lhyc) | The kill brings Clientab to level 2. It then waits until Clientcd is back at character select after its camp (`barrier/Clientcd.camped`), backs up south over the Hills line (hold Down until the next `Zone Connect -- 0`, `BACK_CAP` 40 s) and arrives in Qeynos2 at (x kept, 1395, 4), as `--zoning`'s return. It camps there. | Brian asked for a step after the level-up that zones back or relogs. Zoning back reaches the same zone-entry profile with no third character select for the client, where the known lavapipe crash happens, and takes about 20 s instead of a 30 s camp and a log-in. Waiting for Clientcd keeps the return from meeting the other player, so Qeynos2's second session is the same in every run. In the exploration run (`20261204T190405Z`) the return took about 20 s from about 80 units north of the arrival. |
 | Fight end | The "target gone" check reads the health bar's first 6 pixels, not the whole bar, in every mode. | An 11 HP rat at 1 HP (9%) left the whole bar's mean below the threshold: Clientab took it for a despawn, camped mid-fight and the camp was abandoned (native run 5, `20261204T000743Z`). The first pixels stay red to the last hit point and read -0.03 to -0.06 with no target. |
 | Clicks | Hover 0.4 s and hold 0.3 s (was 0.25 s and 0.12 s), in every mode; the routine's target step is tried up to 3 times until the red target bar shows. | Two clients share the CPU: in zone Clientcd ran at 10-12 fps and its single rat click sent nothing (native run 1, `20261203T234136Z`); at 5 fps character select its Quit press went unanswered (run 2). |
+
+With `--clients 2 --zoning --relog` (central-6uof), Clientab enters Qeynos2 a fourth time after
+camping at level 2. Its first position must be within one unit in the horizontal plane of its last
+position before camp. The fourth entry gets the same level-up profile checks as the third.
+Clientab camps again without fighting and quits. PASS requires this fourth session and its camp.
+Use `stock-client/references-two-zoning-relog/` for this combination.
 
 - **Status:** `PASS` when both sessions passed, the hold passed, each saw the other in Qeynos2 (`peer_seen`), the
   paths are Clientab `zone, qeytoqrg, zone` and Clientcd `zone`, Clientab's crossings got native's success replies to

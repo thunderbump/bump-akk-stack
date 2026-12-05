@@ -826,8 +826,8 @@ def zoning_facts(transcript: Path, names: dict[str, str], roster: dict) -> dict:
     return out
 
 
-def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None, previous_levels: list,
-                          check, prefix: str) -> None:
+def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None, initial_levels: list,
+                          check, prefix: str, relog: bool = False) -> None:
     """Check a zone transfer and the position where the session started."""
     # The entry profile (central-lhyc): the level where native agrees; HP and endurance as the previous session
     # last told the client (native saves them at the zone change; the fight's damage is a roll), or, on the first
@@ -836,8 +836,8 @@ def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None,
     native_profiles = [s.get("profile", {}) for s in theirs]
     levels = [p.get("level") for p in native_profiles]
     check_agreed(check, f"{prefix}.profile_level", profile.get("level"), levels)
-    if previous is not None and previous_levels and all(
-        old is not None and new is not None and new > old for old, new in zip(previous_levels, levels)
+    if previous is not None and initial_levels and all(
+        old is not None and new is not None and new > old for old, new in zip(initial_levels, levels)
     ):
         for field in ("level1", "points", "exp", "level3"):
             check_agreed(check, f"{prefix}.profile_{field}", profile.get(field), [p.get(field) for p in native_profiles])
@@ -861,6 +861,10 @@ def zoning_session_checks(mine: dict, theirs: list[dict], previous: dict | None,
         reply = mine.get("zone_change_reply_s")
         check(f"{prefix}.zone_change_reply_within_1s", reply is not None and reply <= ZONE_CHANGE_REPLY_S, True)
     first = mine.get("first_position") or []
+    if relog:
+        last = previous.get("last_position") or []
+        check(f"{prefix}.relog_xy_within_1", bool(first and last) and math.dist(first[:2], last[:2]) <= RELOG_XY, True)
+        return
     # y and z exactly where every reference agrees, except a start pose's z, which may be one 1/8 step lower
     # (FIRST_Z_STEP). Arrivals stay exact: native's were all z 4.0.
     ok, expected = agreed([(s.get("first_position") or [])[1:] for s in theirs])
@@ -895,8 +899,8 @@ def compare_zoning(run: dict, references: list[dict]) -> list[dict]:
         for key in ("target", "target_answered", "camped"):
             check_agreed(check, f"{prefix}.{key}", mine.get(key), [s.get(key) for s in theirs])
         previous = run["sessions"][i - 2] if i > 1 else None
-        previous_levels = [r["sessions"][i - 2].get("profile", {}).get("level") for r in references] if i > 1 else []
-        zoning_session_checks(mine, theirs, previous, previous_levels, check, prefix)
+        initial_levels = [r["sessions"][0].get("profile", {}).get("level") for r in references] if i > 1 else []
+        zoning_session_checks(mine, theirs, previous, initial_levels, check, prefix)
     last = (run["sessions"] or [{}])[-1]
     check_agreed(check, "logout_set", last.get("logout_set"),
                  [(r["sessions"] or [{}])[-1].get("logout_set") for r in references])
@@ -1102,6 +1106,7 @@ def two_zoning_facts(transcript: Path, names: dict[str, str], characters: list[s
             if session["camped"] and fight:
                 fight_zone, fight_port, fight_labels = fight
                 mine["round"] = round_facts(fight_zone, world, fight_port, nm, fight_cap, fight_labels, camp_zone=zone)
+                fight = None
             mine["sessions"].append(session)
         mine["path"] = [session["stream"] for session in mine["sessions"]]
         clients[character] = mine
@@ -1158,9 +1163,9 @@ def compare_two_zoning(run: dict, references: list[dict]) -> list[dict]:
             if any(len(t["sessions"]) <= i for t in theirs):
                 break
             previous = mine["sessions"][i - 1] if i else None
-            previous_levels = [t["sessions"][i - 1].get("profile", {}).get("level") for t in theirs] if i else []
-            zoning_session_checks(session, [t["sessions"][i] for t in theirs], previous, previous_levels,
-                                  check, f"session{i + 1}")
+            initial_levels = [t["sessions"][0].get("profile", {}).get("level") for t in theirs] if i else []
+            zoning_session_checks(session, [t["sessions"][i] for t in theirs], previous, initial_levels,
+                                  check, f"session{i + 1}", relog=i == 3)
         for diff in server_type_differences(mine, theirs, ZONING_STREAMS):
             out.append({**diff, "check": f"{character}.{diff['check']}"})
     return out
