@@ -380,7 +380,12 @@ def stock_run(args) -> int:
     evidence = {n: out / ("client" if n == 1 else f"client{n}") for n in clients}
     for n in clients:
         evidence[n].mkdir(parents=True, mode=0o700)
-        reset_game(instance(root, n))
+        client_root = instance(root, n)
+        reset_game(client_root)
+        if shared or two_zoning or not (two or zoning):
+            ini = client_root / "game/eqclient.ini"
+            # The prepared client has no corpse binding. X keycode 94 is DirectInput OEM_102.
+            ini.write_bytes(ini.read_bytes().replace(b"[KeyMaps]", b"[KeyMaps]\r\nKEYMAPPING_TARGETCORPSE_1=86", 1))
     if two:
         (out / "barrier").mkdir(mode=0o700)
     server = (["--native", args.native] if args.native else

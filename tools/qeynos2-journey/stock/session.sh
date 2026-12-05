@@ -360,6 +360,33 @@ change_round(){
   fight 1 noattack
 }
 
+# The Inventory tab has yellow lettering at this pixel in the saved 1024x768 layout.
+inventory_open(){ xwd -root -silent | convert xwd:- -format '%[fx:p{149,112}.r>.9&&p{149,112}.g>.9&&p{149,112}.b<.1]' info: | grep -qx 1; }
+loot_round(){
+  stamp=$(chat | sed -n 's/^\[\([^]]*\)\] You have slain .*/\1/p' | tail -1)
+  [ -n "$stamp" ] || return 0
+  wait_after_slain "$(date -u -d "$stamp" +%s)" 2.5 loot  # chat rounds down to whole seconds
+  empty=$(chat | grep -c 'You must first target a corpse to loot!')
+  taken=$(chat | grep -c 'You have looted')
+  T target_corpse_$1; xdotool keydown 94; sleep 0.3; xdotool keyup 94
+  sleep 0.3; T loot_open_$1; cmd "/loot"
+  for i in $(seq 8); do
+    if chat | grep -qi 'Mouse control .*activated'; then fail loot_key_side_effect; fi
+    if [ "$(chat | grep -c 'You must first target a corpse to loot!')" -gt "$empty" ]; then
+      S "loot$1=empty"; T loot_empty_$1; return
+    fi
+    inventory_open && break
+    sleep 0.3
+  done
+  if ! inventory_open; then S "loot$1=no_window"; return; fi
+  T loot_all_$1; click 63 432; sleep 1.5
+  T loot_done_$1; click 63 458; sleep 0.4
+  if inventory_open; then T loot_close_inventory_$1; click 502 91; sleep 0.4; fi
+  inventory_open && fail loot_inventory_open
+  S "loot$1=$(($(chat | grep -c 'You have looted') - taken))"
+  T loot_finished_$1
+}
+
 if [ "${KICK:-0}" = 1 ]; then
   kick_round
 elif [ "${TARGET_CHANGE:-0}" = 1 ]; then
@@ -368,6 +395,7 @@ elif [ "$shared" = 1 ]; then
   if [ "$AFTER_PEER" = 0 ]; then
     peerwait charselect 600 || fail peer_charselect
     fight solo
+    loot_round solo
     wait_after_slain "$(cat /barrier/$CHAR.slain)" 12 respawn
     target_rat target_respawn
     approach 1269.5 1269.5 0.05
@@ -381,6 +409,7 @@ elif [ "$shared" = 1 ]; then
 else
   fight 1
 fi
+if [ "$shared" != 1 ]; then loot_round 1; fi
 # Two zones (central-4ahh, for central-lhyc): Clientab, level 2 after its Hills kill, backs up over the Hills line
 # into Qeynos2 once Clientcd is back at character select, so the return meets no other player, and camps there.
 if [ "${TWO_ZONES:-0}" = 1 ] && [ "${ZONING:-0}" = 1 ]; then
@@ -413,5 +442,6 @@ RED=$(convert $E/12-targeted-2.png -crop 150x4+412+510 -format "%[fx:mean.r-mean
 S "target_bar_redness_2=$RED"
 [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] || fail target_2
 fight 2
+[ "$kill" != seen ] || loot_round 2
 camp 2
 leave
