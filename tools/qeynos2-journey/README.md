@@ -692,10 +692,10 @@ The hold is `run --variant hold --sealed --second-account --zoning`: both accoun
   - each zone session under the zoning rules (`zoning_session_checks`): the start pose, the crossing's zone and whole
     reply, the reply within 1 s, each arrival's y and z, x kept within 1 unit, and the entry profile's level, HP
     and endurance. In Clientab's third session every reference shows a level-up since the Hills, so the
-    entry-profile checks above also compare level1, points, each skill, exp and level3. All 13 native level-up
+    entry-profile checks above also compare level1, points, each skill, exp and level3. All 14 native level-up
     runs agreed on level 2, level1 2, 10 unspent points, skill 9 (Bind Wound, u32 at 4652) at 1, exp 1688,
     and level3 2. These include references `20261204T233355Z-b47936`, `20261205T000719Z-c09a6e` and
-    `20261205T004059Z-cc21ea`, plus ten other runs including `20261204T190405Z`;
+    `20261205T004059Z-cc21ea`, plus eleven other runs including `20261204T190405Z`;
   - the path, `peer_seen`, the login and world disconnects answered, and server packet types per stream (login,
     world, zone, qeytoqrg), without the timer types.
   - the stagger, measured (`stagger`): Clientab's `OP_ZoneChange` request falls between Clientcd's last
