@@ -309,6 +309,7 @@ def spawn(name: str, entity: int) -> str:
     body[n + 5] = 1
     body[n + 10] = 0 if player else 1
     body[n + 24] = 1  # one body type
+    body[n + 29] = 100  # HP percent
     struct.pack_into("<I", body, n + 65, 36)  # NPC race with weapon-only equipment
     return body.hex()
 

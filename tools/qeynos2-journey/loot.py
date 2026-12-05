@@ -39,7 +39,7 @@ def spawn_offsets(body):
 def spawn_loot_fields(body):
     """Decode an NPC's loot values and the byte offsets used for the exact comparison."""
     end, appearance, race, equipment, full = spawn_offsets(body)
-    offsets = {"light": appearance + 56, "state": equipment - 24}
+    offsets = {"hp": appearance, "light": appearance + 56, "state": equipment - 24}
     for slot in (range(9) if full else (7, 8)):
         if full:
             offsets[f"tint{slot}"] = equipment + 4 * slot
@@ -47,7 +47,7 @@ def spawn_loot_fields(body):
             offsets[f"elite{slot}"] = offsets[f"material{slot}"] + 8
         else:
             offsets[f"material{slot}"] = equipment + 20 * (slot - 6)
-    values = {k: body[i] if k == "light" else struct.unpack_from("<I", body, i)[0] for k, i in offsets.items()}
+    values = {k: body[i] if k in ("hp", "light") else struct.unpack_from("<I", body, i)[0] for k, i in offsets.items()}
     return dict(name=body[:end].decode("latin1"), id=struct.unpack_from("<I", body, end + 1)[0],
                 level=body[end + 5], race=race, full=full, values=values, offsets=offsets)
 
@@ -146,6 +146,10 @@ class Roll:
             self.empty = low == 0 and (high == 0 or own["avgcoin"] != high)
         self.nonempty = bool(own and max(own["mincash"], own["maxcash"]) > 0)
         self.guaranteed = False
+        # An equipped item's HP raises max HP after the spawn's HP is set (NPC:UseItemBonusesForNonPets, NPC::CalcBonuses):
+        # the spawn's HP percent drops below 100 until regeneration catches up (a Hills skeleton at 68%, native
+        # 20261204T235930Z).
+        self.hp_items = False
         groups = defaultdict(list)
         for r in roster["drops"]:
             if (r["loottable_id"] not in tables or not active(r, "drop_") or not active(r)
@@ -154,6 +158,8 @@ class Roll:
                     or not r["npc_min_level"] <= npc["level"] <= (r["npc_max_level"] or 255)):
                 continue
             self.nonempty = True
+            if r["equip_item"] > 0 and not r["nopet"] and r["hp"] > 0 and r["slots"] & ((1 << 22) - 1):
+                self.hp_items = True
             choices = list(item_slots(npc, self.base, r))
             for i, value in choices:
                 self.slots[i].add(value)
@@ -235,6 +241,9 @@ def loot_allowed(spawn, rolls, slots):
             bit = WEAPON_BITS[i - 7]
             if spawn["values"]["state"] & bit and not any(v.damage > 0 for v in possible):
                 state_errors.append(violation(spawn, f"state bit {bit}", True, [False]))
+    hp = spawn["values"]["hp"]
+    if hp != 100 and not (hp < 100 and any(r.hp_items for r in rolls)):
+        state_errors.append(violation(spawn, "hp", hp, "100, or under 100 with an equippable HP item"))
     return state_errors + [violation(spawn, k, spawn["values"][k], sorted(options)) for k, options in allowed.items()
                            if spawn["values"][k] not in options]
 
@@ -316,7 +325,7 @@ def masked_body(body, spawn, variable_armor):
     for field, offset in spawn["offsets"].items():
         if field == "state":
             masked[offset] &= ~192
-        elif field == "light":
+        elif field in ("hp", "light"):
             masked[offset] = 0
         elif variable_armor or field not in {f"material{i}" for i in range(7)}:
             masked[offset:offset + 4] = bytes(4)

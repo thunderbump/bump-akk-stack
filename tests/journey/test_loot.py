@@ -13,6 +13,7 @@ def spawn(full=False, material=0, state=0, light=0, color=0, name="guard000", en
     """Encode both layouts with a property and a last name to exercise variable offsets."""
     head = name.encode() + b"\0" + struct.pack("<IBfB", entity, 3, 6., 1) + bytes(13)
     appearance = bytearray(58)
+    appearance[0] = 100  # HP percent
     struct.pack_into("<I", appearance, 36, 1 if full else 71)
     appearance[56] = light
     equip = bytearray(216 if full else 60)
@@ -31,7 +32,7 @@ def roster(full=False):
     table = dict(expansion, id=2, mincash=0, maxcash=0, avgcoin=0)
     drop = dict(expansion, drop_min_expansion=-1, drop_max_expansion=-1, item_name="Sword", slots=1 << 13,
         idfile="IT123", damage=2, itemtype=0, color=20, material=0, elitematerial=0, light=12, nopet=0,
-        equip_item=1, loottable_id=2, lootdrop_id=3, multiplier=1, item_multiplier=1, mindrop=0, droplimit=0,
+        equip_item=1, hp=0, loottable_id=2, lootdrop_id=3, multiplier=1, item_multiplier=1, mindrop=0, droplimit=0,
         chance=100, probability=100, npc_min_level=3, npc_max_level=3)
     return dict(npcs=[npc], tables=[table], drops=[drop], tints=[], **{"global": []})
 
@@ -173,5 +174,13 @@ class Loot(unittest.TestCase):
         body = bytearray(spawn())
         s = loot.spawn_loot_fields(bytes(body))
         struct.pack_into("<I", body, s["offsets"]["material8"], 123)  # shown without the dual-wield bit
+        self.assertEqual(check([packet("OP_ZoneEntry", bytes(body))], db), set())
+
+    def test_hp_below_full_needs_an_equippable_hp_item(self):
+        db = roster()
+        body = bytearray(spawn(material=123, state=64, light=12))
+        body[loot.spawn_loot_fields(bytes(body))["offsets"]["hp"]] = 68
+        self.assertEqual(check([packet("OP_ZoneEntry", bytes(body))], db), {"loot_allowed"})
+        db["drops"][0]["hp"] = 25  # the sword now raises max HP after the spawn's HP was set
         self.assertEqual(check([packet("OP_ZoneEntry", bytes(body))], db), set())
 
