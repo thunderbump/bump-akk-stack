@@ -1012,7 +1012,8 @@ death set, `OP_MobRename` and the experience are unchanged, and `corpse_removed_
 In the central-trsp references, F8 in `--relog` round 2 and in the shared fight picks the respawned rat, not the corpse
 beside it (exploration runs `224855Z`, `231012Z`); the corpse in a later spawn list is handled as above.
 
-**References** (Stack c5f4cb5, no_loot off), recorded in three rounds over the seven folders on 2026-12-04/05.
+**References** until central-6zzx (Stack c5f4cb5, no_loot off, no looting; now in `references-retired/pre-6zzx/`; the
+current ones are under [Looting](#looting-central-6zzx)), recorded in three rounds over the seven folders on 2026-12-04/05.
 Each was checked before promotion: PASS, the capture dropped nothing, no loot violation, and (shared fight) the
 shared kill and the mid-entry case reached. Each compared with the other two lists no differences. Across them native's
 kills left 15 corpses kept and 12 deleted, 7 corpses in later spawn lists and 329 NPC wear changes: the `corpse` and
@@ -1065,6 +1066,22 @@ Per-corpse facts list offered and landed item IDs, roster names, quantities and 
 appearance checks end at death. Corpse wear, the final loot target and the delete following
 LootComplete belong to the loot exchange. A later client can see the corpse if it enters before
 deletion. The nonempty corpse in the earlier open-only probe stayed after Done.
+
+**References** (Stack 96d2d9c's flows, native bf50825), recorded round-robin over the seven folders on 2026-12-05.
+Each was checked before promotion: PASS, the capture dropped nothing, and each compared with the other two of its
+folder lists no differences under 6adfa16's rules. One `--kick` hold failed its cleanup at native's exit
+(central-jlnx; `20261205T082632Z`, comparison clean) and was replaced. `20261205T072723Z` met a lore refusal in
+round 2 (a held Rat Foot). The references before central-6zzx are in `references-retired/pre-6zzx/`.
+
+| Folder | Runs |
+| --- | --- |
+| `references/` (one client and `--relog`) | `20261205T072723Z-74be5c`, `080111Z-74c05c`, `083512Z-7fd0db` |
+| `references-zoning/` | `20261205T073240Z-fac980`, `080621Z-3ab29b`, `084011Z-b41a6a` |
+| `references-two/` | `20261205T073624Z-4101b4`, `081002Z-91896e`, `084355Z-8b232a` |
+| `references-two-zoning/` | `20261205T074031Z-05e350`, `081409Z-222ba6`, `084802Z-8d6ba6` |
+| `references-two-shared/` | `20261205T074716Z-fc2706`, `082051Z-1bea97`, `085443Z-d8ea68` |
+| `references-kick/` | `20261205T075256Z-5f05e4`, `090026Z-8cde34`, `091529Z-46ec5e` |
+| `references-target-change/` | `20261205T075706Z-94cc57`, `083107Z-1c6d3a`, `090432Z-02b451` |
 
 ## Transcripts
 
