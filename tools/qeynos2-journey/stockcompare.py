@@ -1343,6 +1343,11 @@ def peer_damage_sent(shared):
 
 def compare_shared(run, references):
     differences = loot_differences(run)
+    # One corpse, one fate: both clients were in the zone through the empty corpse's 1 s decay.
+    fates = {c["fate"] for v in run["clients"].values() for c in (v.get("loot") or {}).get("corpses", [])
+             if c["id"] == (v.get("shared") or {}).get("target_id")}
+    if len(fates) > 1:
+        differences.append(dict(check="corpse_agreed", run=sorted(fates), native="one fate"))
     if not references:
         return differences
 

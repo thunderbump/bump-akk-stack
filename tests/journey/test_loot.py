@@ -32,7 +32,7 @@ def roster(full=False):
     table = dict(expansion, id=2, mincash=0, maxcash=0, avgcoin=0)
     drop = dict(expansion, drop_min_expansion=-1, drop_max_expansion=-1, item_name="Sword", slots=1 << 13,
         idfile="IT123", damage=2, itemtype=0, color=20, material=0, elitematerial=0, light=12, nopet=0,
-        equip_item=1, hp=0, loottable_id=2, lootdrop_id=3, multiplier=1, item_multiplier=1, mindrop=0, droplimit=0,
+        equip_item=1, hp=0, item_id=7, loottable_id=2, lootdrop_id=3, multiplier=1, item_multiplier=1, mindrop=0, droplimit=0,
         chance=100, probability=100, npc_min_level=3, npc_max_level=3)
     return dict(npcs=[npc], tables=[table], drops=[drop], tints=[], **{"global": []})
 
@@ -183,4 +183,33 @@ class Loot(unittest.TestCase):
         self.assertEqual(check([packet("OP_ZoneEntry", bytes(body))], db), {"loot_allowed"})
         db["drops"][0]["hp"] = 25  # the sword now raises max HP after the spawn's HP was set
         self.assertEqual(check([packet("OP_ZoneEntry", bytes(body))], db), set())
+        unarmed = bytearray(spawn())
+        unarmed[loot.spawn_loot_fields(bytes(unarmed))["offsets"]["hp"]] = 68
+        db["drops"][0]["chance"] = 50  # not guaranteed, and not shown: nothing equipped raised the max HP
+        self.assertEqual(check([packet("OP_ZoneEntry", bytes(unarmed))], db), {"loot_allowed"})
+
+    def test_limited_drop_with_a_certain_entry_is_guaranteed(self):
+        db = roster()
+        db["drops"][0] |= dict(droplimit=1, chance=100)  # loot.cpp:189-215: the chance >= 100 entry bypasses the roll
+        self.assertEqual(check([packet("OP_ZoneEntry", spawn())], db), {"loot_guaranteed"})
+
+    def test_one_weapon_takes_the_primary_first_and_one_hand_only(self):
+        db = roster()
+        db["drops"][0] |= dict(slots=1 << 13 | 1 << 14, light=0)
+        def body(primary, secondary):
+            raw = bytearray(spawn(material=primary, state=64 if primary else 0))
+            struct.pack_into("<I", raw, loot.spawn_loot_fields(bytes(raw))["offsets"]["material8"], secondary)
+            return packet("OP_ZoneEntry", bytes(raw))
+        self.assertEqual(check([body(123, 0)], db), set())
+        self.assertIn("loot_consistent", check([body(0, 123)], db))  # secondary with the primary empty
+        self.assertIn("loot_consistent", check([body(123, 123)], db))  # one sword in both hands
+        db["drops"][0]["item_multiplier"] = 2  # two copies can roll
+        self.assertEqual(check([body(123, 123)], db), set())
+
+    def test_shared_clients_agree_on_the_corpse(self):
+        client = lambda fate: dict(shared=dict(target_id=9), loot=dict(violations={}, corpses=[dict(id=9, fate=fate)]))
+        run = dict(clients=dict(Clientab=client("kept"), Clientcd=client("deleted")))
+        self.assertEqual([d["check"] for d in sc.compare_shared(run, [])], ["corpse_agreed"])
+        run["clients"]["Clientab"] = client("deleted")
+        self.assertEqual(sc.compare_shared(run, []), [])
 

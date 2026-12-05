@@ -94,6 +94,9 @@ class Appearance:
     damage: int
     light: int
     wear_material: int
+    item: int = 0  # 0 for the NPC's own appearance
+    hp: int = 0
+    fits_primary: bool = False
 
 
 def base_slots(npc, tint_set):
@@ -122,7 +125,8 @@ def item_slots(npc, base, item):
         wear = (int(model) if model.isdecimal() else 0) if i >= 7 else item["material"]
         mat = base[i].material if i < 7 and npc["texture"] != 255 else wear
         yield i, Appearance(mat, base[i].color or item["color"], item["elitematerial"],
-                            item["damage"], item["light"], wear)
+                            item["damage"], item["light"], wear, item["item_id"], item["hp"],
+                            bool(item["slots"] & 1 << SLOTS[7]))
 
 
 class Roll:
@@ -149,7 +153,9 @@ class Roll:
         # An equipped item's HP raises max HP after the spawn's HP is set (NPC:UseItemBonusesForNonPets, NPC::CalcBonuses):
         # the spawn's HP percent drops below 100 until regeneration catches up (a Hills skeleton at 68%, native
         # 20261204T235930Z).
-        self.hp_items = False
+        self.hidden_hp = False  # an HP item that can be worn where no packet shows it
+        # Most copies of each item the tables can roll (loot.cpp:117-131, 150-166, 206-246).
+        self.copies = defaultdict(int)
         groups = defaultdict(list)
         for r in roster["drops"]:
             if (r["loottable_id"] not in tables or not active(r, "drop_") or not active(r)
@@ -158,8 +164,11 @@ class Roll:
                     or not r["npc_min_level"] <= npc["level"] <= (r["npc_max_level"] or 255)):
                 continue
             self.nonempty = True
-            if r["equip_item"] > 0 and not r["nopet"] and r["hp"] > 0 and r["slots"] & ((1 << 22) - 1):
-                self.hp_items = True
+            if r["equip_item"] > 0 and not r["nopet"] and r["hp"] > 0 and r["slots"] & HIDDEN_SLOTS:
+                self.hidden_hp = True
+            limit = max(r["droplimit"], r["mindrop"])
+            self.copies[r["item_id"]] += r["multiplier"] * (
+                limit * max(1, r["item_multiplier"]) if limit else r["item_multiplier"])
             choices = list(item_slots(npc, self.base, r))
             for i, value in choices:
                 self.slots[i].add(value)
@@ -182,7 +191,8 @@ class Roll:
             certain = any(c >= 100 for c, _ in entries)
             if minimum or certain:
                 self.empty = False
-            mandatory_choice = minimum and all(visible for _, visible in entries)
+            # A limited lootdrop always picks when it has a mindrop or an entry of chance >= 100 (loot.cpp:189-215).
+            mandatory_choice = (minimum or (limit and certain)) and all(visible for _, visible in entries)
             mandatory_entry = not limit and not minimum and any(c >= 100 and visible for c, visible in entries)
             if mandatory_choice or mandatory_entry:
                 self.guaranteed = True
@@ -242,15 +252,16 @@ def loot_allowed(spawn, rolls, slots):
             if spawn["values"]["state"] & bit and not any(v.damage > 0 for v in possible):
                 state_errors.append(violation(spawn, f"state bit {bit}", True, [False]))
     hp = spawn["values"]["hp"]
-    if hp != 100 and not (hp < 100 and any(r.hp_items for r in rolls)):
-        state_errors.append(violation(spawn, "hp", hp, "100, or under 100 with an equippable HP item"))
+    shown_hp = any(x.hp > 0 for slot in slots if slot.base.isdisjoint(slot.matches) for x in slot.matches)
+    if hp != 100 and not (hp < 100 and (shown_hp or any(r.hidden_hp for r in rolls))):
+        state_errors.append(violation(spawn, "hp", hp, "100, or under 100 with an HP item shown or hidden"))
     return state_errors + [violation(spawn, k, spawn["values"][k], sorted(options)) for k, options in allowed.items()
                            if spawn["values"][k] not in options]
 
 
-def loot_consistent(spawn, slots):
-    """Check weapon bits and the minimum light implied by the observed equipment."""
-    errors = []
+def loot_consistent(spawn, slots, rolls):
+    """Check weapon bits, the minimum light implied by the observed equipment, and the weapons' slot order."""
+    errors = weapon_order(spawn, slots, rolls)
     values = spawn["values"]
     level = LIGHT_LEVEL[values["light"]] if values["light"] < len(LIGHT_LEVEL) else 0
     for slot in slots:
@@ -265,6 +276,24 @@ def loot_consistent(spawn, slots):
         if level < minimum:
             errors.append(violation(spawn, f"slot {slot.index} light level", level, f">= {minimum}"))
     return errors
+
+
+def weapon_order(spawn, slots, rolls):
+    """An item takes the first empty slot it fits, primary before secondary (loot.cpp:390-436): a secondary weapon
+    that also fits the primary needs the primary taken, by another item or a second copy."""
+    by_index = {slot.index: slot for slot in slots}
+    primary, secondary = by_index.get(7), by_index.get(8)
+    shown = lambda slot: slot.base.isdisjoint(slot.matches)
+    if not (primary and secondary and shown(secondary)):
+        return []
+    if not shown(primary):
+        if any(not x.fits_primary for x in secondary.matches):
+            return []
+        return [violation(spawn, "secondary", "shown with an empty primary", "primary first")]
+    copies = lambda item: max(r.copies.get(item, 0) for r in rolls)
+    if any(a.item != b.item or copies(a.item) >= 2 for a in primary.matches for b in secondary.matches):
+        return []
+    return [violation(spawn, "secondary", "one item in both hands", "a second item or copy")]
 
 
 def loot_guaranteed(spawn, rolls, visible):
@@ -401,7 +430,7 @@ def session(zone, nm, roster, zone_id, entries):
         visible = (s["values"]["light"] not in {r.npc["light"] for r in rolls} or bool(s["values"]["state"] & 192)
                    or any(slot.base.isdisjoint(slot.matches) for slot in slots))
         errors["loot_allowed"].extend(loot_allowed(s, rolls, slots))
-        errors["loot_consistent"].extend(loot_consistent(s, slots))
+        errors["loot_consistent"].extend(loot_consistent(s, slots, rolls))
         errors["loot_guaranteed"].extend(loot_guaranteed(s, rolls, visible))
         errors["wear_changes"].extend(wear_changes(s, slots, [w for w in packets if "bytes" not in w]))
         for d in deaths[entity]:
