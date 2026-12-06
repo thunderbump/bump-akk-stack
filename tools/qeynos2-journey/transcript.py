@@ -72,6 +72,7 @@ import zlib
 
 import observer as obs
 
+# Long stock-client holds need a 400,000-datagram budget across all their sessions.
 MAX_DATAGRAMS = 400000
 # A server's zone-in burst (central-w70t: Rust sent about 225 datagrams in 0.5 ms) overran the default socket
 # buffer and the kernel dropped the burst's tail. The capture asks for a large buffer and fails on any drop.
