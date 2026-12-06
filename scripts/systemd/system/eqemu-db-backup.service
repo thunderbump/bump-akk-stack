@@ -1,15 +1,15 @@
 # System (root) variant for bump-test, where bump is not in the docker group
-# and only root can write the NAS mount. Installed to /etc/systemd/system/.
+# and the primary NAS mount requires root for writes. Installed to /etc/systemd/system/.
 [Unit]
-Description=Back up the Bump Staging database to the NAS
-# A failed night (for example the NAS briefly away) gets up to six attempts, 30 minutes apart.
+Description=Back up the Bump Staging database to both storage boxes
+# A failed night (for example one mount unavailable) gets up to six attempts, 30 minutes apart.
 # The 6 h window ends long before the next night, so it never blocks that run.
 StartLimitIntervalSec=6h
 StartLimitBurst=6
 
 [Service]
 Type=oneshot
-Environment=BACKUP_MOUNT=/mnt/backups-bump-test
+Environment="BACKUP_MOUNT=/mnt/backups-bump-test /mnt/eqemu-nas"
 Environment=BACKUP_TARGETS=eqemu-staging-mariadb-1:peq:staging-peq
 ExecStart=/usr/local/bin/backup-live-db
 Restart=on-failure

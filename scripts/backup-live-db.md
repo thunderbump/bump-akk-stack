@@ -15,13 +15,46 @@ The archive skips these paths relative to the live tree.
 - `releases/spire-assets-v1.0.2.zip`, a public Spire download.
 - `private/production-source.sql.gz`, a stray database export.
 
-Each day's directory under `/mnt/eqemu-nas/db-dumps/YYYY-MM-DD/` contains a
+`BACKUP_MOUNT` accepts a space-separated list of mountpoints and defaults to
+`/mnt/eqemu-nas`. Each destination gets its own run in list order, including
+fresh dumps, the configured file archive and pruning. If one run returns an
+error, the script continues and reports failure so systemd retries both.
+If I/O hangs on a hard NFS mount, the next run waits for it to return.
+
+Each successful day's directory under `<mount>/db-dumps/YYYY-MM-DD/` contains a
 `SHA256SUMS` file. After a successful run, the script removes directories
 dated more than 14 days before today. A missing mount, failed dump or failed archive skips pruning.
 
-## Install as bump
+## Add the second mount on each host
 
-The user needs Docker access, write access to the mounted NAS, and zstd.
+On bump-ai, create `/mnt/backups-bump-ai` with `sudo mkdir -p` and add this
+line to `/etc/fstab`. The export allows only 192.168.1.230 and maps all users
+to nas-backup (994:980). The service writes to `/mnt/eqemu-nas` first.
+
+```fstab
+192.168.1.240:/backups-bump-ai /mnt/backups-bump-ai nfs vers=4.2,proto=tcp,hard,nosuid,nodev,noexec,_netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30s 0 0
+```
+
+On bump-test, confirm the .210 export path at install, create `/mnt/eqemu-nas`
+with `sudo mkdir -p`, and add this line to `/etc/fstab`.
+
+```fstab
+192.168.1.210:/volume1/backups-bump-test /mnt/eqemu-nas nfs rw,vers=3,proto=tcp,hard,nosuid,nodev,noexec,_netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30s 0 0
+```
+
+On each host, set `mnt` to its new mountpoint, run `sudo systemctl daemon-reload`
+and `sudo systemctl start "$(systemd-escape -p --suffix=automount "$mnt")"`.
+Install the script and service for that host as described below.
+
+To undo the second copy, reinstall the host's previous service unit and reload
+its manager (user on bump-ai, system on bump-test). Remove the added fstab line,
+run `sudo systemctl daemon-reload`, stop the automount with
+`sudo systemctl stop "$(systemd-escape -p --suffix=automount "$mnt")"`, run
+`sudo umount "$mnt"` if still mounted, then `sudo rmdir "$mnt"`.
+
+## Install as bump on bump-ai
+
+The user needs Docker access, write access to both mounts, and zstd.
 Enable lingering with `loginctl enable-linger bump` so the timer runs after logout.
 
 ```sh
@@ -42,7 +75,7 @@ To rerun a night by hand, use `systemctl --user start eqemu-db-backup`, not the
 bare script. The service sets the file-archive variables; a bare run would write
 SQL-only checksums next to that day's earlier archive.
 
-For a scratch run, set `BACKUP_MOUNT` to a writable mountpoint and
+For a scratch run, set `BACKUP_MOUNT` to your scratch mountpoints and
 `BACKUP_TARGETS` to space-separated `container:database:name` entries.
 `BACKUP_FILES=name:/absolute/directory` adds one file archive. Leave it unset
 or empty for SQL dumps only. `BACKUP_FILES_EXCLUDE` takes space-separated
@@ -78,8 +111,8 @@ The archive holds both; restore them together.
 ## bump-test (Bump Staging)
 
 bump-test runs the root variant in `scripts/systemd/system/`, because bump is not
-in the docker group there and only root can write the NAS mount. It dumps
-`eqemu-staging-mariadb-1/peq` to `/mnt/backups-bump-test/db-dumps/` at 03:30
+in the docker group there and the primary NAS mount requires root for writes. It dumps
+`eqemu-staging-mariadb-1/peq` to `/mnt/backups-bump-test` and `/mnt/eqemu-nas` at 03:30
 America/Los_Angeles (the host is on UTC, so its directory names are UTC dates).
 
 ```sh
