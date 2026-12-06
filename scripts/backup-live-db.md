@@ -76,7 +76,7 @@ for ext in service timer; do
 done
 
 sudo mkdir -p "$mnt"
-printf '%s\n' "$entry" | sudo tee -a /etc/fstab
+grep -qxF -- "$entry" /etc/fstab || printf '%s\n' "$entry" | sudo tee -a /etc/fstab
 sudo systemctl daemon-reload
 sudo systemctl start "$(systemd-escape -p --suffix=automount "$mnt")"
 
@@ -88,9 +88,11 @@ sudo systemctl start "$(systemd-escape -p --suffix=automount "$mnt")"
 "${ctl[@]}" enable --now "${instances[@]/%/.timer}"
 
 "${ctl[@]}" start "${instances[@]/%/.service}"
+ok=1
 for path in "${mounts[@]}"; do
-    "${admin[@]}" sh -c 'cd "$1" && sha256sum -c SHA256SUMS' sh "$path/db-dumps/$(date +%F)"
+    "${admin[@]}" sh -c 'cd "$1" && sha256sum -c SHA256SUMS' sh "$path/db-dumps/$(date +%F)" || ok=0
 done
+(( ok ))
 ```
 
 For manual reruns, start the specific service instance. Its unit supplies
