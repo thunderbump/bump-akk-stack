@@ -364,10 +364,10 @@ def sequence(zone: list[dict], nm, target, out: dict, logout_t) -> list[str]:
     if target is None:
         return []
     # The target by the name the server spawned it under: the current references were recorded while native's hold
-    # logged a headless seed client in first, which took an entity ID, so every later ID there (the stock client, a
-    # respawned rat) is one higher than on the Rust server and in native runs on the SQL seed (central-ewof). The
-    # offset ends when the references are next re-recorded. The whole 4-byte ID must name a spawn; anything else
-    # stays a raw ID.
+    # logged headless seed clients in first, each taking an entity ID in that zone process, so later IDs there are
+    # higher than on the Rust server and in native runs on the SQL seed (central-ewof): the one-client stock client
+    # is 259, not 258. The offset ends when the references are next re-recorded. The whole 4-byte ID must name a
+    # spawn; anything else stays a raw ID.
     entity = r_entity(target)
     who = out["target"]
     events = [(target["t"], f"c2s {nm(target)} ({who}; {bytes.fromhex(target['body'])[4:].hex()})")]
