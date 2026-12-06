@@ -453,11 +453,15 @@ class Zoning(unittest.TestCase):
         rows = [r for r in rows if r["stream"] != "qeytoqrg" or r.get("opcode") != OPS["OP_ZoneChange"]]
         corpse = spawn("fixture_rat`s_corpse42", 42)
         rows.extend([app(6.1, "qeytoqrg", "s2c", "OP_ZoneEntry", corpse, client=13),
-                     app(6.3, "qeytoqrg", "c2s", "OP_ClientReady", client=13)])
+                     app(6.3, "qeytoqrg", "c2s", "OP_ClientReady", client=13),
+                     app(6.6, "qeytoqrg", "s2c", "OP_HPUpdate", struct.pack("<hIi", 77, 0, 58).hex(), client=13)])
+        death = struct.pack("<III20x", 42, 77, 42).hex()
+        final_pose = struct.pack("<H22x", 42).hex()
         body = struct.pack("<4IB3x", 77, 42, 1, 3, 0).hex()
         for t, direction, op, payload in [
             (4.1, "c2s", "OP_Consider", body), (4.2, "s2c", "OP_Consider", body),
-            (4.3, "c2s", "OP_AutoAttack", "01"), (4.4, "s2c", "OP_DeleteSpawn", "2a000000"),
+            (4.3, "c2s", "OP_AutoAttack", "01"), (4.35, "s2c", "OP_ClientUpdate", final_pose),
+            (4.4, "s2c", "OP_Death", death),
             (4.5, "c2s", "OP_Camp", ""), (5, "c2s", "OP_Logout", "")]:
             rows.append(app(t, "qeytoqrg", direction, op, payload, client=14))
         native = self.facts(sorted(rows, key=lambda r: r["t"]), 90)
@@ -469,9 +473,12 @@ class Zoning(unittest.TestCase):
         self.assertIn("consider", [d["check"] for d in SC.compare_zoning(changed, [native])])
         entry = changed["sessions"][2]["entry_corpses"]
         self.assertEqual((entry[0]["name"], entry[0]["before_ready"]), ("fixture_rat", True))
+        self.assertTrue(entry[0]["at_death_pose"])
+        changed["sessions"][2]["vitals"]["ready_hp"] = 1
         entry[0]["updates"].append("00")
         entry[0]["body"] += "ff"
         checks = [d["check"] for d in SC.compare_zoning(changed, [native])]
+        self.assertIn("session3.ready_hp", checks)
         self.assertIn("entry_corpse.body", checks)
         self.assertIn("entry_corpse.updates", checks)
         entry.clear()
