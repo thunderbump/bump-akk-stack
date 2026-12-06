@@ -160,15 +160,15 @@ def differences(native, rust, others) -> list[dict]:
     for phase in PHASES:
         gn, gr = groups(native[phase]), groups(rust[phase])
         other_groups = [groups(ref[phase]) for ref in others]
-        for key in sorted(set(gn) | set(gr)):
-            group = "/".join(key[:3])
-            a, b = gn.get(key, []), gr.get(key, [])
-            samples = [g.get(key, []) for g in other_groups]
+        for group_key in sorted(set(gn) | set(gr)):
+            group = "/".join(group_key[:3])
+            a, b = gn.get(group_key, []), gr.get(group_key, [])
+            samples = [g.get(group_key, []) for g in other_groups]
             ca, cb, *counts = [collections.Counter(r["opcode"] for r in rows) for rows in (a, b, *samples)]
-            exact = phase in EXACT_PHASES and key[2] == "reliable"
+            exact = phase in EXACT_PHASES and group_key[2] == "reliable"
             base = {"phase": phase, "group": group}
-            if key[3]:
-                base["character"] = key[3]
+            if group_key[3]:
+                base["character"] = group_key[3]
             for op in sorted(set(ca) | set(cb)):
                 observed = [c[op] for c in [ca, *counts]]
                 low, high = min(observed), max(observed)
@@ -200,10 +200,14 @@ def differences(native, rust, others) -> list[dict]:
                         if x["len"] == y["len"] and not (x.get("redacted") or y.get("redacted")):
                             bx, by = bytes.fromhex(x["body"]), bytes.fromhex(y["body"])
                             floor[(op, selector(op, x))] |= {i for i in range(len(bx)) if bx[i] != by[i]}
-            for op in sorted(shared):
+            body_ops = set(shared)
+            if group_key[1] == "s2c":
+                # The baseline can lack a chance spawn opcode that another native run sends.
+                body_ops.update(op for op in SPAWN_OPCODES if cb[op] and any(c[op] for c in counts))
+            for op in sorted(body_ops):
                 pairs, only_native, only_rust = pairs_for(op, a, b)
                 native_a_only, native_b_only = set(), set()
-                if op in SPAWN_OPCODES and key[1] == "s2c":
+                if op in SPAWN_OPCODES and group_key[1] == "s2c":
                     for c in samples:
                         _, missing, extra = pairs_for(op, a, c)
                         native_a_only.update(missing)

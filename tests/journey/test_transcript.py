@@ -213,6 +213,17 @@ class CompareTest(unittest.TestCase):
         self.assertIn(("missing", "a_moth"),  # both native runs send it: a real difference
                       [(d["kind"], d.get("spawn")) for d in compare.differences(compare.phases(native), compare.phases(rust), [compare.phases(native)])])
 
+    def test_rust_only_name_when_the_baseline_lacks_a_spawn_opcode(self):
+        usual = row("0x0001", "00", 0)
+        def spawn(name):
+            return row("0x6097", (name + bytes(276)).hex(), 1)
+        native = compare.phases([usual])
+        chance = compare.phases([usual, spawn(b"a_moth000")])
+        self.assertEqual(compare.differences(native, chance, [chance]), [])
+        rust = compare.phases([usual, spawn(b"a_bat000")])
+        self.assertEqual([(d["kind"], d.get("spawn")) for d in compare.differences(native, rust, [chance])],
+                         [("extra", "a_bat")])
+
     def test_range_rule_checks_the_rust_value(self):
         rust = self.rust + [row("0x0002", "0099", 0.25)]  # Rust sends 0x0002 twice, native once
         rows = self.rows() + [{"phases": ["entry"], "group": "zone/s2c/reliable", "opcode": "0x0002",
