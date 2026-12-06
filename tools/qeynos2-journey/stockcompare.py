@@ -101,7 +101,7 @@ def facts(transcript: Path, names: dict[str, str], fight_cap: float, roster: dic
 
 
 def stream_facts(rows: list[dict], app: list[dict], nm, streams: tuple[str, ...]) -> dict:
-    # Rows without a checked CRC are the seed client's leftovers.
+    # Older native references include traffic from sessions that started before capture.
     out = {"server_types": {s: sorted({nm(r) for r in app if r["stream"] == s and r["dir"] == "s2c"
                                      and r.get("crc") is not None and not loot.loot_tag(r, nm(r))}) for s in streams}}
     # Match replies within the requesting session even if the new process reuses a port.
@@ -363,9 +363,7 @@ def sequence(zone: list[dict], nm, target, out: dict, logout_t) -> list[str]:
     native's logout set)."""
     if target is None:
         return []
-    # The target by the name the server spawned it under: native's hold logs its seed client in first, which takes
-    # spawn ID 76, so every later ID (the stock client, a respawned rat) is one higher on native than on the Rust
-    # server. The whole 4-byte ID must name a spawn; anything else stays a raw ID.
+    # Match targets by spawn name across runs. Keep the raw value unless the whole 4-byte ID names a spawn.
     entity = r_entity(target)
     who = out["target"]
     events = [(target["t"], f"c2s {nm(target)} ({who}; {bytes.fromhex(target['body'])[4:].hex()})")]
@@ -979,7 +977,7 @@ def split(rows: list[dict], names: dict[str, str], characters: list[str]) -> dic
       server select), within LOGIN_WORLD_GAP_S.
     - Otherwise login and world sessions go by time: those that start before the first client's first zone
       session are its own, the rest the second's (the second launches only after the first is in the zone).
-    Sessions without a checked CRC are the native seed clients' leftovers: in neither. Each session ends at its
+    Sessions without a checked CRC belong to neither client. Each session ends at its
     client's last packet (Brian, 2026-12-03), plus DISCONNECT_REPLY_S for the server's answer to a final
     session_disconnect: what the server sends later went to a client that had exited, such as native's
     world-shutdown kick (OP_GMKick, OP_SimpleMessage) at the hold's stop.

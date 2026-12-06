@@ -32,12 +32,7 @@ import stockcompare as SC
 
 SOURCE = Path("/home/bump/Projects/eqclient/Everquest-RoF2")
 DEFAULT_IMAGE = "eqemu-stock-client:1"
-# The hold's own headless client and maps (central-2m8p). The native hold needs them: its seed client logs in once so
-# native creates Clientab (native.py, client0-seed) and must reach Ready with the maps. The Rust server seeds Clientab
-# itself. The client is the fixture's pin (a run folder kept with .keep);
-# the maps folder holds the pinned qeynos2 files and, for --zoning, the pinned qeytoqrg files (fixture.ZONING_MAPS).
-DEFAULT_CLIENT = "/home/bump/.local/state/runs/bump-akk-stack/20261129-client-eb68b87/eqoxide-headless-eb68b87"
-DEFAULT_CLIENT_REVISION = "eb68b874a8cc2eb785511f712b4a572e23616e1c"
+# Maps loaded by the native zones.
 DEFAULT_MAPS = "/home/bump/.local/state/eqemu-rust-journey/maps"
 EQGAME_SHA256 = "2a8702ad9f722704f01355c0750be7d6f164a8b9c9128ba0cf286ea32b405b0e"  # the build Brian played
 STOCK_DIR = H.HERE / "stock"
@@ -424,12 +419,8 @@ def stock_run(args) -> int:
         hold_argv.append("--second-account")
     if zoning:
         hold_argv.append("--zoning")
-    # The pinned revision goes only with the pinned client; another client's revision is the caller's to give.
-    revision = args.client_revision or (DEFAULT_CLIENT_REVISION if args.client == DEFAULT_CLIENT else None)
     if args.native:
-        hold_argv += ["--client", args.client, "--maps", args.maps]
-    if args.native and revision:
-        hold_argv += ["--client-revision", revision]
+        hold_argv += ["--maps", args.maps]
     prepared = json.loads((root / "prepared.json").read_text())
     result = {"schema": "qeynos2-stock-run/v1", "started_utc": H.utc(), "dir": str(out), "image": args.image,
               "server": "native" if args.native else "rust", "server_revision": args.server_revision,
