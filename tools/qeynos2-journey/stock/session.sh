@@ -86,13 +86,15 @@ cross(){
 # camp ROUND: /loc before the first camp of a relog run, /camp, then character select (the (ROUND+1)-th char select of the run).
 camp(){
   r=$1
-  if [ "${RELOG:-0}" = 1 ] && [ $r = 1 ]; then  # where the camp leaves the client, as evidence for the relog round
+  if { [ "${RELOG:-0}" = 1 ] || [ "${RESTART:-0}" = 1 ]; } && [ $r = 1 ]; then  # where the camp leaves the client, as evidence for the relog round
     cmd "/loc"; sleep 1.5
     S "camp_loc$r=$(chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is //' | tr -d ' ')"
   fi
   T camp_$r; cmd "/camp"
-  waitfor dbg "completed camping" $r 60 || fail camp_$r
-  waitfor dbg "Starting char select" $((r + 1)) 60 || fail charselect_after_camp_$r
+  process_round=$r
+  [ "${RESTART:-0}" = 1 ] && process_round=1
+  waitfor dbg "completed camping" "$process_round" 60 || fail camp_$r
+  waitfor dbg "Starting char select" $((process_round + 1)) 60 || fail charselect_after_camp_$r
   T charselect_after_camp_$r
   if [ -n "$loot_attempted" ]; then
     if chat | grep -qi 'Mouse control .*activated'; then fail loot_key_side_effect; fi
@@ -114,26 +116,34 @@ leave(){
   for try in 1 2 3; do T server_select_$try; click 132 749; waitfor dbg "Quitting normally" 1 5 && break; done
   dbg | grep -q "Quitting normally" || fail server_select
   sleep 6; wineserver -k
+  wait "$wine_pid"
   collect
+  [ "$1" = restart ] && return
   S "result=pass"; exit 0
 }
 
 Xvfb :$D -screen 0 1024x768x24 -nolisten tcp >/dev/null 2>&1 &
 sleep 2
 if [ "${AFTER_PEER:-0}" = 1 ]; then T wait_peer_zone; peerwait zone 600 || fail peer_zone_before_launch; fi
-mkdir -p $G/Logs; : > $G/Logs/dbg.txt
-cd $G; T launch
-( DXVK_HUD=fps DXVK_LOG_PATH=$E WINEDEBUG=-all wine eqgame.exe patchme > $E/wine.log 2>&1; echo $? > $X ) &
-waitfor dbg "INI file ./eqlsUIConfig.ini loaded" 1 60 || fail launch
-sleep 6; shot 01-eula; click 677 608; sleep 3
-for i in 1 2 3 4; do click 512 300; sleep 2.5; done; sleep 3
-shot 02-mainmenu; click 641 358; sleep 4
-click 700 357; sleep 0.4; for i in $(seq 14); do xdotool key --delay 50 BackSpace; done; xdotool type --delay 70 "$ACCOUNT"
-click 645 420; sleep 0.4; printf %s "$PW" | xdotool type --delay 70 --file -; sleep 0.5
-T login_click; click 641 473; sleep 6; shot 03-serverselect
-click 322 301; sleep 1; T play_click; click 694 578
-waitfor dbg "Starting char select" 1 150 || fail charselect
-sleep 25; shot 04-charselect; T charselect
+login(){
+  mkdir -p $G/Logs; : > $G/Logs/dbg.txt
+  rm -f "$X"
+  cd $G; T launch
+  ( DXVK_HUD=fps DXVK_LOG_PATH=$E WINEDEBUG=-all wine eqgame.exe patchme >> $E/wine.log 2>&1; echo $? > $X ) &
+  wine_pid=$!
+  waitfor dbg "INI file ./eqlsUIConfig.ini loaded" 1 60 || fail launch
+  sleep 6; shot 01-eula; click 677 608; sleep 3
+  for i in 1 2 3 4; do click 512 300; sleep 2.5; done; sleep 3
+  shot 02-mainmenu; click 641 358; sleep 4
+  click 700 357; sleep 0.4; for i in $(seq 14); do xdotool key --delay 50 BackSpace; done; xdotool type --delay 70 "$ACCOUNT"
+  click 645 420; sleep 0.4; printf %s "$PW" | xdotool type --delay 70 --file -; sleep 0.5
+  T login_click; click 641 473; sleep 6; shot 03-serverselect
+  click 322 301; sleep 1; T play_click; click 694 578
+  waitfor dbg "Starting char select" 1 150 || fail charselect
+  sleep 25; shot 04-charselect; T charselect
+}
+cd "$G"
+login
 shared=${SHARED_FIGHT:-0}
 # Schedule against the chat timestamp, which is UTC with whole-second precision.
 wait_after_slain(){
@@ -442,17 +452,32 @@ if [ "$shared" = 1 ]; then
   else T wait_peer_camp; peerwait camp 120 || fail peer_camp; sleep "${CAMP_STAGGER:-5}"; fi
 fi
 camp 1
-[ "${RELOG:-0}" = 1 ] || leave
+if [ "${RESTART:-0}" = 1 ]; then
+  leave restart
+  cp "$E/dbg.txt" "$E/dbg-round1.txt"
+  touch "$E/restart-request"
+  for i in $(seq 200); do
+    [ -e "$E/restart-failed" ] && fail restart
+    [ -e "$E/restart-done" ] && break
+    sleep 1
+  done
+  [ -e "$E/restart-done" ] || fail restart
+  login
+elif [ "${RELOG:-0}" != 1 ]; then
+  leave
+fi
 
 # Round 2, the log-back-in path (central-expg): Enter World again, at the camp position, kill the respawned spawn 10865
 # (both rats respawn after 10 s in a stock hold), camp again, then leave character select for server select.
 entry=2
 connect="Zone Connect"
 if [ "${TWO_ZONES:-0}" = 1 ]; then entry=4; connect="Zone Connect -- 0"; fi
+chat_entry=$entry
+[ "${RESTART:-0}" = 1 ] && entry=1
 click 112 147; sleep 1.5
 for try in 1 2 3; do T enter_world_2_click_$try; click 126 630; waitfor dbg "$connect" "$entry" 15 && break; done
 [ "$(dbg | grep -c "$connect")" -ge "$entry" ] || fail enter_world_2
-waitfor chat "You have entered" "$entry" 150 || fail zonein_2
+waitfor chat "You have entered" "$chat_entry" 150 || fail zonein_2
 T zonein_2_logged; sleep 10; xdotool mousemove 700 250; shot 11-inzone-2
 cmd "/loc"; sleep 1.5
 S "relog_loc=$(chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is //' | tr -d ' ')"

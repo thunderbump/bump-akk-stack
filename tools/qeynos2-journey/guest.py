@@ -488,7 +488,16 @@ class Journey:
         """Capture a hand-played session until the host creates the stop file (central-9lwd, central-ojv4.3)."""
         ev["address"] = self.hold_address
         ev["ready_utc"] = utc()
-        self.wait(HOLD_STOP.exists, HOLD_TIMEOUT, "the host's hold-stop file", interval=1.0, watch=self.hold_watch)
+        def finished():
+            if (self.out / "hold-restart").exists() and "restart" not in ev:
+                self.capture.mark("restart")
+                restart = ev["restart"] = {"started_utc": utc()}
+                self.restart_server(restart)
+                restart["ready_utc"] = utc()
+                self.save_evidence("restart", restart)
+            return HOLD_STOP.exists()
+
+        self.wait(finished, HOLD_TIMEOUT, "the host's hold-stop file", interval=1.0, watch=self.hold_watch)
         ev["stop_utc"] = utc()
 
     def m_server_start(self, ev):
@@ -761,14 +770,11 @@ class Journey:
         require(pose["xyz"] != list(F.SEED_XYZ), "saved pose equals seed")
         self.pose, self.pose_raw = pose, raw
 
-    def m_restart(self, ev):
-        snapshot = self.wire_source.snapshot()
-        ev["first_observation"] = self.save_evidence("wire-session1", snapshot)
-        self.wire_source = None
+    def restart_server(self, ev):
         self.server.exit = self.server.stop(F.SERVER_STOP_TIMEOUT)
         ev["server1_exit"] = self.server.exit
         require(self.server.exit["exit"] in (0, -signal.SIGTERM), f"server1 exit {self.server.exit['exit']}")
-        require(self.server.exit["group_absent"] and self.client.exit["group_absent"], "first processes remain")
+        require(self.server.exit["group_absent"], "first processes remain")
         server, trace = self.start_server("server2")
         self.server = server
         endpoints = trace.endpoints()
@@ -776,10 +782,8 @@ class Journey:
         load = trace.lines[1]
         ev["load"] = load.raw
         require(load.kind == "persistence" and load.stage == "load" and load.outcome == "ok", f"load {load.raw}")
-        require(checks.pose_line_matches(load, self.pose), "loaded pose differs from saved pose")
-        self.endpoints = endpoints
-        self.start_observer()
-        self.start_transcript(endpoints)
+        require(endpoints == self.endpoints, "server ports changed on restart")
+        self.hold_watch[:] = [server]
 
     def m_relog(self, ev):
         self.client = self.start_client("client2", self.endpoints)

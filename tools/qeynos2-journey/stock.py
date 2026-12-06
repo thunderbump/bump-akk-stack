@@ -264,6 +264,23 @@ def hold_running(run_dir: Path) -> bool:
     return any(m.get("name") == "hold" and m.get("status") == "running" for m in progress.get("milestones", []))
 
 
+def relay_restart(client, output, session, hold, deadline):
+    while session.poll() is None and time.monotonic() < deadline:
+        if hold.poll() is not None:
+            (client / "restart-failed").touch()
+            return
+        if (client / "restart-request").exists():
+            (output / "hold-restart").touch()
+            try:
+                wait_for((output / "evidence/restart.json").is_file, 180, "server restart", hold)
+            except H.EnvironmentFailure:
+                (client / "restart-failed").touch()
+            else:
+                (client / "restart-done").touch()
+            return
+        time.sleep(0.5)
+
+
 def summary(path: Path) -> dict:
     out = {}
     for line in (path.read_text().splitlines() if path.is_file() else []):
@@ -330,6 +347,9 @@ def stock_run(args) -> int:
     two = getattr(args, "clients", 1) == 2
     zoning = getattr(args, "zoning", False)
     shared = getattr(args, "shared_fight", False)
+    restart = getattr(args, "restart", False)
+    if restart and (args.relog or two or zoning or shared or args.kick or args.target_change):
+        raise H.UsageError("--restart requires a solo run without another mode")
     if shared and (not two or zoning or args.relog):
         raise H.UsageError("--shared-fight requires --clients 2 and cannot be used with --zoning or --relog")
     two_zoning = two and zoning
@@ -346,7 +366,7 @@ def stock_run(args) -> int:
     names = SC.opcode_names(root / "patch_RoF2.conf")
     characters = [F.CHARACTER, H.HOLD_CHARACTER_2]
     # Native runs promoted by hand (README): with none, a native run still plays and reports, without comparing.
-    rounds = 2 if args.relog else 1
+    rounds = 2 if args.relog or restart else 1
     # The references that play the rounds asked for, parsed once: the same set is checked here, compared and reported.
     suffix = ("-two" if two else "") + ("-zoning" if zoning else "")
     if two_zoning and args.relog:
@@ -355,6 +375,8 @@ def stock_run(args) -> int:
         suffix = "-two-shared"
     if kick or retarget:
         suffix = "-kick" if kick else "-target-change"
+    if restart:
+        suffix = "-restart"
     reference_dir = root / f"references{suffix}"
     found = sorted(p for p in reference_dir.glob("*") if (p / "transcript.jsonl").is_file())
     roster = read_roster(found[0]) if found else None
@@ -408,7 +430,7 @@ def stock_run(args) -> int:
     prepared = json.loads((root / "prepared.json").read_text())
     result = {"schema": "qeynos2-stock-run/v1", "started_utc": H.utc(), "dir": str(out), "image": args.image,
               "server": "native" if args.native else "rust", "server_revision": args.server_revision,
-              "relog": bool(args.relog), "clients": len(clients),
+              "restart": restart, "kick": kick, "target_change": retarget, "relog": bool(args.relog), "clients": len(clients),
               # The client build: Brian's eqgame.exe and the copy's (the large-address-aware flag, if set, changes it).
               "client_build": {k: v for k, v in prepared.items()
                                if k in ("eqgame_sha256_source", "eqgame_sha256", "large_address_aware")},
@@ -452,6 +474,8 @@ def stock_run(args) -> int:
                 argv += ["--env", f"DISPLAY_NUM={98 + n}", "--env", f"PEER={characters[2 - n]}",
                          "--env", f"AFTER_PEER={1 if n == 2 else 0}",
                          "--mount", f"type=bind,src={out / 'barrier'},dst=/barrier"]
+            if restart:
+                argv += ["--env", "RESTART=1"]
             if shared:
                 argv += ["--env", "SHARED_FIGHT=1"]
                 if "ENTER_DELAY" in os.environ:
@@ -465,7 +489,9 @@ def stock_run(args) -> int:
             argv += ["--entrypoint", "/stock/session.sh", args.image]
             result["client_argv" if n == 1 else f"client{n}_argv"] = argv
             sessions[n] = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        deadline = time.monotonic() + SESSION_TIMEOUT
+        deadline = time.monotonic() + SESSION_TIMEOUT + (600 if restart else 0)
+        if restart:
+            relay_restart(evidence[1], run_dir / "output", sessions[1], hold, deadline)
         for n, session in sessions.items():
             key = "client_exit" if n == 1 else f"client{n}_exit"
             try:

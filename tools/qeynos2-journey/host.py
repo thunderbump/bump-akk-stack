@@ -514,7 +514,7 @@ def hold_manifest(result: dict, guest_rows) -> dict:
         "fixture": F.HOLD_FIXTURE,
         **({"zoning_fixture": F.ZONING_FIXTURE} if result.get("zoning") else {}),
         "published": ((result.get("environment") or {}).get("daemon") or {}).get("published"),
-        "hold": {k: (hold.get("evidence") or {}).get(k) for k in ("address", "ready_utc", "stop_utc")},
+        "hold": {k: (hold.get("evidence") or {}).get(k) for k in ("address", "ready_utc", "stop_utc", "restart")},
         "transcript": ((result.get("guest") or {}).get("transcript")),
     }
 
@@ -1098,6 +1098,7 @@ def parser() -> argparse.ArgumentParser:
                            "or fight and camp in separate zones with --zoning. --relog only together with --zoning.")
     srun.add_argument("--cpus", type=int, default=16, help="CPU quota for each client's software rendering")
     srun.add_argument("--fight-cap", type=int, default=90, help="seconds from attack on before the script moves on")
+    srun.add_argument("--restart", action="store_true", help="restart the server and client between two rounds")
     srun.add_argument("--relog", action="store_true", help="also play the log-back-in round (central-expg): Enter "
                       "World again, kill the respawned rat, camp again. With --clients 2 --zoning, Clientab instead Enters "
                       "World again after its return camp and camps without a fight (central-6uof). The client can crash at "

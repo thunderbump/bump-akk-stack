@@ -522,12 +522,13 @@ class NativeJourney(guest.Journey):
         self.check_exit_line(self.client, code, status="camped", command_id="journey-camp-1",
                              observed="server_disconnect", check_reason=True)
 
-    def m_restart(self, ev):
+    def restart_server(self, ev):
         for child in (self.zone, self.world):
             child.exit = child.stop(F.SERVER_STOP_TIMEOUT)
             ev[child.name + "_exit"] = child.exit
             require(child.exit["group_absent"], f"{child.name} processes remain")
         self.start_world_and_zone("2")
+        self.hold_watch[:] = [self.login, self.world, self.zone]
 
     def m_relog(self, ev):
         self.client = self.start_client("client2", self.endpoints)
