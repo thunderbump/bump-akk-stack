@@ -710,7 +710,7 @@ def session(zone, nm, roster, zone_id, entries, player=None, loot_kills=None):
                 inventory=seed, ready=ready or (zone[0]["t"] if zone else None), zone=zone_id, start=zone[0]["t"] if zone else None)
 
 
-def corpse_carried(evidence):
+def corpse_carried(evidence, restart_at=None):
     """Across every client session of a run: a corpse in a zone-in spawn list is one a client saw kept in that zone,
     and a kept corpse is in every later zone-in to that zone before it decays (zone/corpse.cpp:158-174)."""
     # A corpse is its entity and the dead NPC's name (zone/corpse.cpp:155): a_large_rat003 leaves a_large_rat`s_corpse.
@@ -721,11 +721,13 @@ def corpse_carried(evidence):
         late = [c for c in e["corpse_spawns"] if not c["at_entry"]]
         errors += [dict(id=c["id"], zone=e["zone"], difference="sent after zone-in") for c in late]
         listed = {(c["id"], c["name"]) for c in e["corpse_spawns"] if c["at_entry"]}
-        earlier = {corpse for zone, corpse, death, delay in kept if zone == e["zone"] and death < e["start"]
+        # Native discards NPC corpses when the zone process stops.
+        lifetimes = [k for k in kept if restart_at is None or not k[2] < restart_at <= e["start"]]
+        earlier = {corpse for zone, corpse, death, delay in lifetimes if zone == e["zone"] and death < e["start"]
                    and (delay is None or e["start"] <= death + delay)}
         for entity, name in sorted(listed - earlier):
             errors.append(dict(id=entity, name=name, zone=e["zone"], difference="listed, never seen kept"))
-        for zone, corpse, death, delay in kept:
+        for zone, corpse, death, delay in lifetimes:
             if (zone == e["zone"] and death + EMPTY_CORPSE_S < e["start"] < death + CORPSE_CARRY_S and corpse not in listed
                     and (delay is None or death + delay > e.get("ready", e["start"]) + ENTRY_S)):
                 errors.append(dict(id=corpse[0], name=corpse[1], zone=zone, difference="kept, missing from a later zone-in"))

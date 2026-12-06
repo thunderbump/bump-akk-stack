@@ -63,6 +63,7 @@ FIRST_Z_STEP = 0.125
 STOCK_STREAMS = ("login", "world", "zone")
 ZONE_STREAMS = ("zone", HILLS_ZONE_NAME)
 ZONING_STREAMS = ("login", "world", *ZONE_STREAMS)
+HUNT_PATH = ["zone", HILLS_ZONE_NAME, HILLS_ZONE_NAME]
 ZONING_PATH = ["zone", HILLS_ZONE_NAME, "zone"]
 
 
@@ -104,6 +105,9 @@ def stream_facts(rows: list[dict], app: list[dict], nm, streams: tuple[str, ...]
     # Older native references include traffic from sessions that started before capture.
     out = {"server_types": {s: sorted({nm(r) for r in app if r["stream"] == s and r["dir"] == "s2c"
                                      and r.get("crc") is not None and not loot.loot_tag(r, nm(r))}) for s in streams}}
+    restart = next((r["t"] for r in rows if r.get("milestone") == "restart"), None)
+    if restart is not None:
+        out["restart_at"] = restart
     # Match replies within the requesting session even if the new process reuses a port.
     requests = {}
     for stream in ("login", "world"):
@@ -534,7 +538,7 @@ def loot_differences(run, prefix="", references=()):
             if len(bodies.get(key, ())) == 1 and digest not in bodies[key]:
                 differences.append(dict(check="loot_taken" if key[0] == "sequence" else "loot_item_body",
                                         item=key, run=digest, native=sorted(bodies[key])))
-    carried = loot.corpse_carried(list(loot_evidence(run))) if not prefix else []
+    carried = loot.corpse_carried(list(loot_evidence(run)), run.get("restart_at")) if not prefix else []
     if carried:
         differences.append(dict(check="corpse_carried", run=dict(count=len(carried), examples=carried[:20]),
                                 native="no violations"))
@@ -550,6 +554,14 @@ def loot_evidence(run):
     yield from run.get("other_session_loot", {}).values()
     if "loot" in run:
         yield run["loot"]
+
+
+def agreed_byte_difference(actual, peers):
+    """First byte (including a missing byte) that differs from every agreeing reference."""
+    for offset, (byte, *expected) in enumerate(zip_longest(actual, *peers)):
+        if len(set(expected)) == 1 and byte != expected[0]:
+            return dict(offset=offset, byte=byte, expected=expected[0])
+    return None
 
 
 def spawn_checks(mine, theirs, check, prefix=""):
@@ -572,10 +584,9 @@ def spawn_checks(mine, theirs, check, prefix=""):
         peers = [b for b in (bytes.fromhex(r[i]["body"]) for r in refs if i in r and r[i]["base"] == base)
                  if len(b) > level_offset and b[level_offset] == level]
         if peers:
-            for offset, (byte, *expected) in enumerate(zip_longest(actual, *peers)):
-                if len(set(expected)) == 1 and byte != expected[0]:
-                    bodies.append(dict(id=i, name=base, offset=offset, byte=byte, expected=expected[0]))
-                    break
+            difference = agreed_byte_difference(actual, peers)
+            if difference:
+                bodies.append(dict(id=i, name=base, **difference))
     for key, differences in (("spawn_ids", ids), ("spawn_names", names), ("spawn_bodies", bodies)):
         if differences:
             check(prefix + key, {"count": len(differences), "examples": differences[:20]}, "no differences")
@@ -768,7 +779,7 @@ def entry_profile(zone, nm):
                 endurance=struct.unpack_from("<I", body, name_length - 12)[0] if name_length >= 12 else None)
 
 
-def vitals(zone, nm):
+def vitals(zone, nm, reentry=False):
     """The player's HP and endurance as this session told the client: the max HP of the first own OP_HPUpdate after
     OP_ClientReady, and the last own OP_HPUpdate's and OP_EnduranceUpdate's current values (RoF2 SpawnHPUpdate_Struct,
     bf50825 common/patches/rof2_structs.h:1679: spawn id, cur_hp, max_hp; EnduranceUpdate: cur_end first)."""
@@ -779,8 +790,16 @@ def vitals(zone, nm):
     hp = [(t, cur, top) for t, (who, cur, top) in hp if who == player]
     end = [struct.unpack_from("<I", bytes.fromhex(r["body"]))[0] for r in zone if r["dir"] == "s2c"
            and nm(r) == "OP_EnduranceUpdate" and len(r.get("body") or "") >= 8]
-    return dict(ready_max_hp=next((top for t, _, top in hp if ready is not None and t >= ready), None),
-                last_hp=hp[-1][1] if hp else None, last_endurance=end[-1] if end else None)
+    out = dict(ready_max_hp=next((top for t, _, top in hp if ready is not None and t >= ready), None),
+               last_hp=hp[-1][1] if hp else None, last_endurance=end[-1] if end else None)
+    if reentry:
+        out["ready_hp"] = next((cur for t, cur, _ in hp if ready is not None and t >= ready), None)
+        own_end = [bytes.fromhex(r["body"]) for r in zone if ready is not None and r["t"] >= ready
+                   and r["dir"] == "s2c" and nm(r) == "OP_EnduranceUpdate" and len(r.get("body") or "") == 20]
+        pair = next((struct.unpack_from("<II", b) for b in own_end if int.from_bytes(b[8:], "little") == player),
+                    (None, None))
+        out["ready_endurance"], out["ready_max_endurance"] = pair
+    return out
 
 
 def looted_coin(zone, nm):
@@ -796,7 +815,7 @@ def looted_coin(zone, nm):
     return total
 
 
-def zoning_session(zone: list[dict], stream: str, port: int, nm, labels: dict, initial: dict) -> dict:
+def zoning_session(zone: list[dict], stream: str, port: int, nm, labels: dict, initial: dict, reentry=False) -> dict:
     changes = [r for r in zone if nm(r) == "OP_ZoneChange"]
     request = next((r for r in reversed(changes) if r["dir"] == "c2s"), None)
     reply = next((r for r in changes if r["dir"] == "s2c" and request and r["t"] >= request["t"]), None)
@@ -804,7 +823,7 @@ def zoning_session(zone: list[dict], stream: str, port: int, nm, labels: dict, i
                for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate"]
     return {
         "profile": entry_profile(zone, nm), "looted_coin": looted_coin(zone, nm),
-        "vitals": vitals(zone, nm), "entry_spawns": initial, "stream": stream, "client": port,
+        "vitals": vitals(zone, nm, reentry), "entry_spawns": initial, "stream": stream, "client": port,
         "zone_change": zone_change(request) if request else None,
         "zone_change_reply": zone_change(reply) if reply else None,
         "zone_change_reply_s": round(reply["t"] - request["t"], 4) if reply else None,
@@ -836,7 +855,71 @@ def zone_sessions(rows: list[dict], streams: tuple[str, ...]) -> list[tuple[tupl
     return sessions
 
 
-def zoning_facts(transcript: Path, names: dict[str, str], roster: dict) -> dict:
+def consider_facts(zone, nm, labels):
+    """The RoF2 Consider_Struct exchange before auto attack, with both entity IDs resolved."""
+    entities = dict(labels)
+    entities[player_spawn_id(zone, nm)] = "self"
+    exchange = []
+    for r in zone:
+        if nm(r) == "OP_AutoAttack" and r["dir"] == "c2s" and r["body"].startswith("01"):
+            break
+        if nm(r) != "OP_Consider":
+            continue
+        body = bytes.fromhex(r["body"])
+        if len(body) == 20:
+            player, target, faction, level, pvp = struct.unpack_from("<4IB", body)
+            fields = dict(player=entities.get(player, player), target=entities.get(target, target),
+                          faction=faction, level=level, pvp=pvp, padding=body[17:].hex())
+        else:
+            fields = dict(body=body.hex())
+        exchange.append(dict(direction=r["dir"], **fields))
+    return exchange
+
+
+def hunt_corpses(zone, nm, fight_zone, evidence):
+    """Native sends an OP_ZoneEntry at the dead rat's final pose and no ClientReady update for its corpse."""
+    ready = next((r["t"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientReady"), None)
+    corpses = []
+    for r in zone:
+        if r["dir"] != "s2c" or nm(r) not in ("OP_ZoneEntry", "OP_NewSpawn"):
+            continue
+        body = bytes.fromhex(r["body"])
+        name = body.split(b"\0", 1)[0].decode("latin1")
+        match = loot.CORPSE.fullmatch(name)
+        if not match:
+            continue
+        entity = spawn_entity(r)
+        # Compare the spawn bytes after its name and ID. Corpse carry checks the ID and name suffix.
+        fields = bytearray(body[len(name) + 5:])
+        pose = None
+        try:
+            _, _, _, equipment, full = loot.spawn_offsets(body)
+            at = equipment + (216 if full else 60)
+            words = struct.unpack_from("<5I", body, at)
+            pose = O._position(words) + [(words[2] >> 19) & 4095]
+            # Compare position and heading with this run's rat. Preserve every other bit.
+            struct.pack_into("<5I", fields, at - len(name) - 5, words[0] & ~(0x7ffff << 12),
+                             words[1], words[2] & 0x80000000, words[3] & ~(0x7ffff << 10), words[4])
+        except (ValueError, IndexError, struct.error):
+            pass
+        death = next((c["death_t"] for c in evidence["corpses"] if c["id"] == entity), None)
+        last_pose = None
+        for row in fight_zone:
+            if death is None or row["t"] > death or row["dir"] != "s2c" or nm(row) != "OP_ClientUpdate":
+                continue
+            update = bytes.fromhex(row["body"])
+            if len(update) >= 24 and int.from_bytes(update[:2], "little") == entity:
+                words = struct.unpack_from("<5I", update, 4)
+                last_pose = O._position(words) + [(words[2] >> 19) & 4095]
+        updates = [row["body"][4:] for row in zone if ready is not None and row["t"] <= ready + loot.ENTRY_S
+                   and row["dir"] == "s2c" and nm(row) == "OP_ClientUpdate"
+                   and int.from_bytes(bytes.fromhex(row["body"])[:2], "little") == entity]
+        corpses.append(dict(name=match[1], opcode=nm(r), before_ready=ready is not None and r["t"] <= ready,
+                            body=fields.hex(), at_death_pose=pose is not None and pose == last_pose, updates=updates))
+    return corpses
+
+
+def zoning_facts(transcript: Path, names: dict[str, str], roster: dict, hunt_cap=None) -> dict:
     """Trace the zone sessions and transfers, then the camp on the final session."""
     rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
     nm = lambda r: names.get(r["opcode"], r["opcode"])
@@ -845,10 +928,17 @@ def zoning_facts(transcript: Path, names: dict[str, str], roster: dict) -> dict:
     sessions = zone_sessions(rows, ZONE_STREAMS)
     first_players = first_player_ids(sessions, nm)
     out["sessions"] = []
-    for (stream, port), zone in sessions:
+    for i, ((stream, port), zone) in enumerate(sessions):
         labels, initial = session_spawns(zone, nm, roster, stream, first_players.get(stream))
-        out["sessions"].append(dict(zoning_session(zone, stream, port, nm, labels, initial),
-                                    loot=session_loot(zone, nm, roster, stream)))
+        session = zoning_session(zone, stream, port, nm, labels, initial, reentry=hunt_cap is not None and i == 2)
+        session["loot"] = session_loot(zone, nm, roster, stream, 0 if hunt_cap is not None else None)
+        if hunt_cap is not None and i == 1:
+            session["consider"] = consider_facts(zone, nm, labels)
+            session["level_update"] = [r["body"] for r in zone if r["dir"] == "s2c" and nm(r) == "OP_LevelUpdate"]
+            session["fight"] = round_facts(zone, app, port, nm, hunt_cap, labels)
+        if hunt_cap is not None and i == 2:
+            session["entry_corpses"] = hunt_corpses(zone, nm, sessions[1][1], out["sessions"][1]["loot"])
+        out["sessions"].append(session)
     out["path"] = [s["stream"] for s in out["sessions"]]
     if sessions:
         out["sessions"][-1].update(camp_facts(app, sessions[-1][1], nm))
@@ -945,7 +1035,34 @@ def compare_zoning(run: dict, references: list[dict]) -> list[dict]:
             check_agreed(check, f"{prefix}.{key}", mine.get(key), [s.get(key) for s in theirs])
         previous = run["sessions"][i - 2] if i > 1 else None
         initial_levels = [r["sessions"][0].get("profile", {}).get("level") for r in references] if i > 1 else []
-        zoning_session_checks(mine, theirs, previous, initial_levels, check, prefix)
+        zoning_session_checks(mine, theirs, previous, initial_levels, check, prefix, relog="entry_corpses" in mine)
+        if "fight" in mine:
+            exchange = mine["consider"]
+            native = [s["consider"] for s in theirs]
+            check_agreed(check, "consider", [r["direction"] for r in exchange],
+                         [[r["direction"] for r in ref] for ref in native])
+            for packet, *peers in zip(exchange, *native):
+                for field in ("player", "target", "faction", "level", "pvp", "padding", "body"):
+                    check_agreed(check, f"consider.{packet['direction']}.{field}", packet.get(field),
+                                 [ref.get(field) for ref in peers])
+            check_agreed(check, "level_update", mine["level_update"], [s["level_update"] for s in theirs])
+            round_checks(mine["fight"], [s["fight"] for s in theirs], check, "fight.")
+        if "entry_corpses" in mine:
+            for field, profile_field in (("ready_hp", "cur_hp"), ("ready_endurance", "endurance")):
+                # Camp HP varies with the fight. Native's first update repeats its saved value.
+                if all(s["vitals"][field] is not None and s["vitals"][field] == s["profile"][profile_field] for s in theirs):
+                    check(f"{prefix}.{field}", mine["vitals"][field], mine["profile"][profile_field])
+            check_agreed(check, f"{prefix}.ready_max_endurance", mine["vitals"]["ready_max_endurance"],
+                         [s["vitals"]["ready_max_endurance"] for s in theirs])
+            corpses = mine["entry_corpses"]
+            refs = [s["entry_corpses"] for s in theirs]
+            check_agreed(check, "entry_corpse_count", len(corpses), [len(cs) for cs in refs])
+            for corpse, *native in zip(corpses, *refs):
+                for field in ("name", "opcode", "before_ready", "at_death_pose", "updates"):
+                    check_agreed(check, "entry_corpse." + field, corpse[field], [c[field] for c in native])
+                difference = agreed_byte_difference(bytes.fromhex(corpse["body"]), [bytes.fromhex(c["body"]) for c in native])
+                if difference:
+                    check("entry_corpse.body", difference, "no differences")
     last = (run["sessions"] or [{}])[-1]
     check_agreed(check, "logout_set", last.get("logout_set"),
                  [(r["sessions"] or [{}])[-1].get("logout_set") for r in references])

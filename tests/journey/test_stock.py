@@ -24,7 +24,7 @@ NAMES = {"0x000d": "OP_ZoneEntry", "0x000c": "OP_ExpUpdate", "0x000b": "OP_Clien
          "0x0009": "OP_WorldClientReady", "0x000a": "OP_Damage", "0x000e": "OP_ZoneChange", "0x000f": "OP_SendCharInfo"}
 NAMES.update({"0x0010": "OP_CombatAbility", "0x0011": "OP_Animation", "0x0012": "OP_TargetCommand",
               "0x0013": "OP_SimpleMessage", "0x0014": "OP_PlayerProfile", "0x0015": "OP_HPUpdate",
-              "0x0016": "OP_EnduranceUpdate", "0x0017": "OP_MoneyOnCorpse"})
+              "0x0016": "OP_EnduranceUpdate", "0x0017": "OP_MoneyOnCorpse", "0x0018": "OP_Consider", "0x0019": "OP_ClientReady"})
 OPS = {v: k for k, v in NAMES.items()}
 
 
@@ -401,11 +401,11 @@ def zoning_rows() -> list[dict]:
 
 
 class Zoning(unittest.TestCase):
-    def facts(self, rows):
+    def facts(self, rows, hunt_cap=None):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "transcript.jsonl"
             path.write_text("".join(json.dumps(r) + "\n" for r in rows))
-            return SC.zoning_facts(path, NAMES, ROSTER)
+            return SC.zoning_facts(path, NAMES, ROSTER, hunt_cap)
 
     def test_the_path_crossings_target_and_camp_are_measured(self):
         facts = self.facts(zoning_rows())
@@ -444,6 +444,53 @@ class Zoning(unittest.TestCase):
         expected = [{"check": "session3.profile_coin_carried", "run": [5, 1, 14, 15], "native": [4, 11, 14, 15]}]
         self.assertEqual(differences(), expected)
         self.assertIn(expected[0], SC.compare_zoning(facts, []))
+
+    def test_hunt_checks_consider_before_attack_and_camps_in_the_hills(self):
+        rows = zoning_rows()
+        for r in rows:
+            if r["t"] >= 6 and r["stream"] == "zone":
+                r["stream"] = "qeytoqrg"
+        rows = [r for r in rows if r["stream"] != "qeytoqrg" or r.get("opcode") != OPS["OP_ZoneChange"]]
+        corpse = spawn("fixture_rat`s_corpse42", 42)
+        rows.extend([app(6.1, "qeytoqrg", "s2c", "OP_ZoneEntry", corpse, client=13),
+                     app(6.3, "qeytoqrg", "c2s", "OP_ClientReady", client=13),
+                     app(6.6, "qeytoqrg", "s2c", "OP_HPUpdate", struct.pack("<hIi", 77, 0, 58).hex(), client=13)])
+        death = struct.pack("<III20x", 42, 77, 42).hex()
+        final_pose = struct.pack("<H22x", 42).hex()
+        body = struct.pack("<4IB3x", 77, 42, 1, 3, 0).hex()
+        for t, direction, op, payload in [
+            (4.1, "c2s", "OP_Consider", body), (4.2, "s2c", "OP_Consider", body),
+            (4.3, "c2s", "OP_AutoAttack", "01"), (4.35, "s2c", "OP_ClientUpdate", final_pose),
+            (4.4, "s2c", "OP_Death", death),
+            (4.5, "c2s", "OP_Camp", ""), (5, "c2s", "OP_Logout", "")]:
+            rows.append(app(t, "qeytoqrg", direction, op, payload, client=14))
+        native = self.facts(sorted(rows, key=lambda r: r["t"]), 90)
+        self.assertTrue(stock.hunt_complete(native))
+        con = native["sessions"][1]["consider"]
+        self.assertEqual([r["direction"] for r in con], ["c2s", "s2c"])
+        self.assertEqual((con[1]["player"], con[1]["target"]), ("self", "fixture_rat"))
+        self.assertTrue(stock.hunt_complete(native, reference=True))
+        changed = self.facts(sorted((r for r in rows if r["t"] != 4.2), key=lambda r: r["t"]), 90)
+        # A run without the reply still played the hunt, but it cannot be a native reference.
+        self.assertTrue(stock.hunt_complete(changed))
+        self.assertFalse(stock.hunt_complete(changed, reference=True))
+        unconsidered = self.facts(sorted((r for r in rows if r["t"] not in (4.1, 4.2)), key=lambda r: r["t"]), 90)
+        self.assertFalse(stock.hunt_complete(unconsidered))
+        self.assertIn("consider", [d["check"] for d in SC.compare_zoning(changed, [native])])
+        entry = changed["sessions"][2]["entry_corpses"]
+        self.assertEqual((entry[0]["name"], entry[0]["before_ready"]), ("fixture_rat", True))
+        self.assertTrue(entry[0]["at_death_pose"])
+        changed["sessions"][2]["vitals"]["ready_hp"] = 1
+        entry[0]["updates"].append("00")
+        entry[0]["body"] += "ff"
+        checks = [d["check"] for d in SC.compare_zoning(changed, [native])]
+        self.assertIn("session3.ready_hp", checks)
+        self.assertIn("entry_corpse.body", checks)
+        self.assertIn("entry_corpse.updates", checks)
+        entry.clear()
+        self.assertIn("entry_corpse_count", [d["check"] for d in SC.compare_zoning(changed, [native])])
+        changed["sessions"][1]["fight"]["camp_to_logout_s"] = None
+        self.assertFalse(stock.hunt_complete(changed))
 
     def test_the_whole_reply_is_compared_name_and_unknown_words_included(self):
         native = self.facts(zoning_rows())
@@ -1068,7 +1115,7 @@ class Copy(unittest.TestCase):
             root = Path(tmp) / "stock-client"
             root.mkdir()
             (root / "prepared.json").write_text("{}")
-            for extra in (["--clients", "2"], ["--zoning"], ["--kick"], ["--target-change"], ["--relog"],
+            for extra in (["--clients", "2"], ["--zoning", "--relog"], ["--kick"], ["--target-change"], ["--relog"],
                           ["--shared-fight"]):
                 args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--native", "/n",
                                                  "--restart", *extra])
@@ -1103,15 +1150,17 @@ class Copy(unittest.TestCase):
             with self.assertRaises(host.UsageError):
                 stock.stock_run(args)
 
-    def test_zoning_relog_requires_two_clients_and_its_own_references(self):
+    def test_hills_hunts_and_two_client_relog_require_their_own_references(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "stock-client"
             (root / "client2/pristine").mkdir(parents=True)
             for name in ("prepared.json", "client2/pristine/files.json", "patch_RoF2.conf"):
                 (root / name).write_text("")
-            for clients, error in (("1", "--zoning"), ("2", "references-two-zoning-relog")):
+            for clients, flag, error in (("1", "--relog", "references-zoning-relog"),
+                                         ("1", "--restart", "references-zoning-restart"),
+                                         ("2", "--relog", "references-two-zoning-relog")):
                 args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--server", "/s", "--zoning",
-                                                 "--relog", "--clients", clients])
+                                                 flag, "--clients", clients])
                 with self.assertRaisesRegex(host.UsageError, error):
                     stock.stock_run(args)
 

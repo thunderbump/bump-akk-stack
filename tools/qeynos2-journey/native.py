@@ -416,12 +416,14 @@ class NativeJourney(guest.Journey):
         ev["endpoints"] = ENDPOINTS._asdict()
 
     def restart_server(self, ev):
-        for child in (self.zone, self.world):
+        for child in reversed(self.hold_watch[1:]):
             child.exit = child.stop(F.SERVER_STOP_TIMEOUT)
             ev[child.name + "_exit"] = child.exit
             require(child.exit["group_absent"], f"{child.name} processes remain")
         self.start_world_and_zone("2")
         self.hold_watch[:] = [self.login, self.world, self.zone]
+        if self.zoning:
+            self.hold_watch.append(self.hills)
 
     def cleanup(self):
         super().cleanup()

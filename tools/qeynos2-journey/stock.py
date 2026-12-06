@@ -9,7 +9,8 @@ namespace, runs ``stock/session.sh``, stops the hold, and compares the transcrip
 
 ``stock-run --clients 2`` (central-enys) plays two clients on two accounts in one hold: the second client has its
 own instance under ``STATE_ROOT/stock-client/client2/`` (``instance``), which stock-prepare makes from the first.
-With ``--zoning`` (central-iezo), Clientab crosses into Qeynos Hills during Clientcd's fight in Qeynos2. Each
+One client with ``--zoning --relog`` or ``--zoning --restart`` hunts a field rat and re-enters the Hills.
+With two clients and ``--zoning`` (central-iezo), Clientab crosses into Qeynos Hills during Clientcd's fight in Qeynos2. Each
 client plays one fight; Clientcd camps in Qeynos2, and Clientab returns to Qeynos2 after its level-up and camps there
 (central-4ahh). Both refuse to start outside a loopback-only namespace, run
 eqgame.exe directly without LaunchPad.exe, and use software rendering in user space with their prepared binaries.
@@ -314,6 +315,21 @@ def two_zoning_complete(clients: dict, characters: list[str], relog: bool = Fals
     return True
 
 
+def hunt_complete(facts, reference=False):
+    """The Hills hunt was played: the client considered the rat before attacking (a native reference also has the
+    reply), killed it within the cap, camped, and re-entered and camped again."""
+    if facts.get("path") != SC.HUNT_PATH:
+        return False
+    outbound, hills, reentry = facts["sessions"]
+    reply = outbound.get("zone_change_reply") or {}
+    fight = hills["fight"]
+    considered = {r["direction"] for r in hills["consider"]}
+    return bool(outbound["zone_change"] and (reply.get("zone_id"), reply.get("success")) == (F.HILLS_ZONE_ID, 1)
+                and considered >= ({"c2s", "s2c"} if reference else {"c2s"})
+                and fight.get("kill_within_cap") and fight.get("camp_to_logout_s") is not None
+                and reentry["camped"] and reentry["first_position"])
+
+
 def read_roster(directory: Path) -> dict:
     path = directory / "spawn-roster.json"
     try:
@@ -344,8 +360,8 @@ def stock_run(args) -> int:
     zoning = getattr(args, "zoning", False)
     shared = getattr(args, "shared_fight", False)
     restart = getattr(args, "restart", False)
-    if restart and (args.relog or two or zoning or shared or args.kick or args.target_change):
-        raise H.UsageError("--restart requires a solo run without another mode")
+    if restart and (args.relog or two or shared or args.kick or args.target_change):
+        raise H.UsageError("--restart requires one client, optionally with --zoning")
     if shared and (not two or zoning or args.relog):
         raise H.UsageError("--shared-fight requires --clients 2 and cannot be used with --zoning or --relog")
     two_zoning = two and zoning
@@ -353,8 +369,8 @@ def stock_run(args) -> int:
     if (kick or retarget) and (two or zoning or args.relog or (kick and retarget)):
         raise H.UsageError("--kick and --target-change are one-client modes: not together, nor with --clients 2, "
                            "--zoning or --relog")
-    if zoning and args.relog and not two:
-        raise H.UsageError("--zoning --relog requires --clients 2")
+    hunt = zoning and not two and (args.relog or restart)
+    hunt_cap = args.fight_cap if hunt else None
     if two and args.relog and not zoning:
         raise H.UsageError("--clients 2 --relog requires --zoning")
     if two and not (instance(root, 2) / "pristine/files.json").is_file():
@@ -365,14 +381,14 @@ def stock_run(args) -> int:
     rounds = 2 if args.relog or restart else 1
     # The references that play the rounds asked for, parsed once: the same set is checked here, compared and reported.
     suffix = ("-two" if two else "") + ("-zoning" if zoning else "")
-    if two_zoning and args.relog:
+    if zoning and args.relog:
         suffix += "-relog"
     if shared:
         suffix = "-two-shared"
     if kick or retarget:
         suffix = "-kick" if kick else "-target-change"
     if restart:
-        suffix = "-restart"
+        suffix += "-restart"
     reference_dir = root / f"references{suffix}"
     found = sorted(p for p in reference_dir.glob("*") if (p / "transcript.jsonl").is_file())
     roster = read_roster(found[0]) if found else None
@@ -391,8 +407,11 @@ def stock_run(args) -> int:
     elif two:
         eligible = [(p, SC.two_facts(p / "transcript.jsonl", names, characters, roster)) for p in found]
     elif zoning:
-        parsed = [(p, SC.zoning_facts(p / "transcript.jsonl", names, roster)) for p in found]
-        eligible = [(p, f) for p, f in parsed if f["path"] == SC.ZONING_PATH]
+        parsed = [(p, SC.zoning_facts(p / "transcript.jsonl", names, roster, hunt_cap)) for p in found]
+        if hunt:
+            eligible = [(p, f) for p, f in parsed if hunt_complete(f, reference=True) and ("restart_at" in f) == restart]
+        else:
+            eligible = [(p, f) for p, f in parsed if f["path"] == SC.ZONING_PATH]
     else:
         parsed = [(p, SC.facts(p / "transcript.jsonl", names, args.fight_cap, roster)) for p in found]
         eligible = [(p, f) for p, f in parsed if len(f.get("rounds", [])) >= rounds]
@@ -534,7 +553,7 @@ def stock_run(args) -> int:
         compare = SC.compare_shared if shared else SC.compare_two_zoning if two_zoning else SC.compare_two
         result["differences"] = compare(facts, [f for _, f in eligible])
     elif transcript and transcript.is_file():
-        facts = SC.zoning_facts(transcript, names, roster) if zoning else SC.facts(transcript, names, args.fight_cap, roster)
+        facts = SC.zoning_facts(transcript, names, roster, hunt_cap) if zoning else SC.facts(transcript, names, args.fight_cap, roster)
         result["facts"] = facts
         refs = [f for _, f in eligible]
         result["differences"] = SC.compare_zoning(facts, refs) if zoning else SC.compare(facts, refs, rounds=rounds)
@@ -553,6 +572,10 @@ def stock_run(args) -> int:
             played = [c.get("peer_seen") for c in client_facts.values()] == [True, True]
         if (client_summary.get("result") == "pass" and result["client2"].get("result") == "pass"
                 and result["hold_status"] == "PASS" and played):
+            result["status"] = "PASS"
+    elif hunt:
+        if (client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
+                and hunt_complete(result.get("facts") or {})):
             result["status"] = "PASS"
     elif zoning:
         facts = result.get("facts") or {}

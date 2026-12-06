@@ -28,6 +28,8 @@ Optional checks, only for changes that touch them (Brian, 2026-12-03):
   central-dhsr). See [Kick and target change](#kick-and-target-change-central-k2i1).
 - `--clients 2 --shared-fight`: both players fight the same NPC, and an NPC respawn reaches one of them mid-entry
   (central-0kxp, for central-166k); see [Two clients, one fight](#two-clients-one-fight-central-0kxp).
+- `--zoning --relog` and `--zoning --restart` check the level-up, consider reply and corpse on re-entry.
+  See [Hills hunt](#hills-hunt-central-azh0).
 - `--restart` checks persistence across a server restart. The second round starts with a fresh stock client.
 - `compare` checks wire differences against the Rust repository's `native-differences.json`. See
   [Native comparison](#native-comparison).
@@ -223,7 +225,7 @@ With `--restart`, the client quits to server select after the first camp and sto
 marks the transcript, restarts native zone and world against the same database, or restarts Rust on the
 same state directory and requires `load outcome=ok`. A fresh stock client logs in and plays round two
 from the saved pose. The hold records the exits, restart times and Rust load line in its result and manifest.
-Promote native captures of this mode to `stock-client/references-restart/`. Use this flag on its own.
+Promote native captures of this mode to `stock-client/references-restart/`. Use `--restart` alone for the Qeynos2 fight or with `--zoning` for the Hills hunt.
 
 ```sh
 # once: the image (system daemon, needs the network), then into the journey daemon
@@ -424,7 +426,7 @@ Spawn 4326 (a field or giant field rat, by roll) is 87 units from the arrival, 4
     check, so a varying HP never hides the level. When every reference's level is higher than its first
     session, compare each agreed field in the RoF2 body: level1 (byte 23), unspent skill points (u32 at 940),
     each of the 100 u32 skills (count at 4612, array at 4616), exp (u64 at the name length field + 202), and
-    level3 (u32 at body length - 1046). Single-client zoning stays at level 1;
+    level3 (u32 at body length - 1046). Plain `--zoning` stays at level 1;
   - `profile_coin_carried` compares each entry after the first with that character's previous entry plus
     every successful server `OP_MoneyOnCorpse` in the previous session. Native credits platinum, gold,
     silver and copper separately (bf50825 `zone/corpse.cpp:1292-1298`, `zone/client.cpp:2933-2959`).
@@ -438,6 +440,24 @@ Spawn 4326 (a field or giant field rat, by roll) is 87 units from the arrival, 4
     and the reverse, without the timer types;
   - reported, not checked: where the client sends its `OP_ZoneChange` from and the coordinates in it (the client's
     own zone-line data: it asks for y -340 in the Hills; native uses its zone point's -220).
+
+#### Hills hunt (central-azh0)
+
+With one client, `stock-run --zoning --relog` crosses from Qeynos2 into Qeynos Hills.
+Clientab targets the field rat with F8, sends `/consider`, kills it for level 2 and camps
+without looting. It enters the Hills again, records `/loc` and camps. The comparison
+checks the consider exchange, the fight, the saved profile and vitals, and the field
+rat's corpse in the entry packets. Native sends the corpse as an `OP_ZoneEntry` before
+`OP_ClientReady`, at the rat's final position and heading. It sends no `OP_ClientUpdate`
+for the corpse in the ready batch. A missing consider reply is recorded as a difference.
+Promote native runs to `stock-client/references-zoning-relog/`.
+
+`stock-run --zoning --restart` plays the same hunt, then restarts the server and client
+after the first camp. The level and earned experience persist. Native clears the NPC corpse
+at restart. This combination uses `stock-client/references-zoning-restart/`.
+
+With `--clients 2 --zoning --relog`, Clientcd fights in Qeynos2. Clientab fights in the
+Hills, loots, returns to Qeynos2 to camp, then re-enters Qeynos2.
 
 #### Two clients (central-enys)
 
@@ -851,7 +871,7 @@ lootdrops and items, and armour tint sets, as the native guest reads them after 
 | `loot_guaranteed` | An NPC type whose tables always roll an item that can only go to a displayed slot (a table entry of probability 100 whose lootdrop has droplimit 0 and mindrop 0 and an entry of chance 100, or whose lootdrop always picks, through a mindrop or an entry of chance 100 under a droplimit, among displayed items only) shows loot. | A server that rolls nothing passes the two checks above; the guards' swords cannot be missing. Roll probabilities are not bounded: a stock run sees too few rolls to tell a wrong chance from luck. |
 | `wear_changes` | Each NPC `OP_WearChange` matches an allowed item's material and colour for its slot and the spawn's tint or weapon; each loot tint or weapon a player-race spawn shows has one. | The zone-in appearance packets follow the roll. |
 | `corpse` | A corpse deleted within 1.5 s of `OP_Death` is empty: the NPC showed no loot and its tables allow an empty roll. One not deleted in the session holds loot, so its tables must allow an item or coin. A later delete follows the player emptying the corpse (central-6zzx). In the shared fight both clients see the same fate (`corpse_agreed`). | Corpse contents, as far as a stock run sees them without looting. Native's twelve empty deletes in the references came at 1.002-1.034 s; 1.5 s leaves room for a slow zone tick, and a corpse with loot stays 450 s. For the rats the flows kill, both fates are allowed (no visible loot, an optional roll), so this check mostly bounds the delete; `corpse_carried` ties the fate to what later clients see. |
-| `corpse_carried` | Across the run's sessions and clients: a corpse in a zone-in spawn list (by the client's `OP_ClientReady` + 2 s) is one a client saw kept in that zone, by entity and the dead NPC's name; a kept corpse is in each zone-in to that zone within 400 s of death until looting removes it; a corpse spawn later in a session is a violation. | A kept corpse stays in the zone (`--relog` round 2, the two-zone return and the shared fight's late entry meet it); an empty one is gone. |
+| `corpse_carried` | Across the run's sessions and clients: a corpse in a zone-in spawn list (by the client's `OP_ClientReady` + 2 s) is one a client saw kept in that zone, by entity and the dead NPC's name; a kept corpse is in each zone-in to that zone within 400 s of death until looting or a server restart removes it; a corpse spawn later in a session is a violation. | A kept corpse stays in the zone (`--relog` round 2, the two-zone return and the shared fight's late entry meet it); an empty one is gone. |
 | `corpse_spawns` | A corpse in a zone-in spawn list: its suffix is its spawn ID, its name is a zone NPC, whose tables allow loot. It is left out of `spawn_ids`, `spawn_names` and `spawn_bodies`. Its position is not checked. | A lingering corpse joins later spawn lists (`--relog` round 2, the two-zone return, the shared fight's late entry). Its position follows the NPC's settle in z, not loot. |
 
 These are absolute: they run on every run, a native run without references included. `spawn_bodies` compares the
@@ -924,6 +944,8 @@ round 2 (a held Rat Foot). The references before central-6zzx are in `references
 The three zoning folders were re-recorded for central-6uof and central-6t4s (Stack 02f5588, native 34865907d,
 round-robin on 2026-12-05; each compared with the other two lists no differences), because loottable 5283's cash
 changes the zoning rosters. Their central-6zzx runs are in `references-retired/pre-6t4s/`.
+The two Hills hunt folders were recorded for central-azh0 (Stack 013f255, native 34865907d, on 2026-12-06): each
+run passed and, compared with the other two of its folder under 6a1ee69's rules, lists no differences.
 
 | Folder | Runs |
 | --- | --- |
@@ -932,6 +954,8 @@ changes the zoning rosters. Their central-6zzx runs are in `references-retired/p
 | `references-two/` | `20261205T073624Z-4101b4`, `081002Z-91896e`, `084355Z-8b232a` |
 | `references-two-zoning/` (central-6t4s) | `20261205T220933Z-571291`, `222746Z-ea34d2`, `224615Z-7cff75` |
 | `references-two-zoning-relog/` (central-6uof) | `20261205T221614Z-1d4959`, `223425Z-1a6f85`, `225309Z-8b5fc9` |
+| `references-zoning-relog/` (central-azh0, one client) | `20261206T210057Z-2f40a4`, `211250Z-8735e9`, `212445Z-1d843c` |
+| `references-zoning-restart/` (central-azh0) | `20261206T210610Z-7a12d1`, `211803Z-642ed7`, `212955Z-a17bc6` |
 | `references-two-shared/` | `20261205T074716Z-fc2706`, `082051Z-1bea97`, `085443Z-d8ea68` |
 | `references-kick/` | `20261205T075256Z-5f05e4`, `090026Z-8cde34`, `091529Z-46ec5e` |
 | `references-target-change/` | `20261205T075706Z-94cc57`, `083107Z-1c6d3a`, `090432Z-02b451` |

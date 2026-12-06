@@ -314,6 +314,9 @@ class Loot(unittest.TestCase):
                          ["sent after zone-in", "kept, missing from a later zone-in"])
         self.assertEqual([e["difference"] for e in loot.corpse_carried([first, later()])],
                          ["kept, missing from a later zone-in"])
+        self.assertEqual(loot.corpse_carried([first, later()], restart_at=30), [])
+        self.assertEqual([e["difference"] for e in loot.corpse_carried([first, later(9)], restart_at=30)],
+                         ["listed, never seen kept"])
         first["corpses"][0]["fate"] = "deleted"
         self.assertEqual([e["difference"] for e in loot.corpse_carried([first, later(9)])],
                          ["listed, never seen kept"])

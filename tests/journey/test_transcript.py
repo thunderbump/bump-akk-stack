@@ -317,6 +317,20 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(compare.phases(rows, True)["relog"], [world, second, ready])
         self.assertEqual(compare.phases(rows)["relog"], [])
 
+    def test_hills_hunt_splits_at_the_hills_camp(self):
+        world = row("0x1234", "", 6, stream="world")
+        login = row("0x5678", "", 8, stream="login")
+        ready = row(compare.READY, "", 2, direction="c2s", stream="qeytoqrg")
+        camp = row(compare.CAMP, "", 4, direction="c2s", stream="qeytoqrg")
+        def connect(stream, t):
+            return dict(layer="session", kind="session_request", stream=stream, t=t)
+        rows = [ready, camp, connect("world", 5), world, connect("login", 7), login,
+                connect("qeytoqrg", 9), ready, camp]
+        self.assertEqual(compare.phases(rows, True)["relog"], [world, login, ready])
+        self.assertEqual(compare.phases(rows, True, 6.5)["relog"], [login, ready])
+        self.assertEqual(compare.stock_mode(dict(zoning=True, restart=True)), "zoning-restart")
+        self.assertEqual(compare.stock_mode(dict(zoning=True, relog=True)), "zoning-relog")
+
     def test_one_round_clips_run_and_reference_before_the_next_world_login(self):
         def request(t, stream, port):
             return dict(layer="session", t=t, stream=stream, kind="session_request", dir="c2s", client=port)
