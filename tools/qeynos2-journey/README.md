@@ -966,7 +966,7 @@ scripts/qeynos2-journey compare RUST_STOCK_RUN --references DIR \
 ```
 
 Use a passing Rust stock-run folder and at least two passing native references of its mode. Each reference
-contains a hold manifest and transcript. Older manifests use the standard reference folder name for the mode.
+contains a hold manifest and transcript. For older manifests the command reads the mode from the clients, zone crossings and combat commands in the native transcript.
 References may play more rounds than the run. For a one-round comparison, a longer reference ends at the start
 of the world session for its second round. The first reference in directory-name order is the baseline.
 Every additional reference contributes to the noise floor.

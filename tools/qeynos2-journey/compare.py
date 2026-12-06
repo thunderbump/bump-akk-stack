@@ -7,7 +7,6 @@ import re
 import struct
 from pathlib import Path
 
-
 import stockcompare as SC
 
 PHASES = ("entry", "gameplay", "relog")
@@ -402,8 +401,34 @@ def unlisted_rows(report: dict) -> list[dict]:
     return out
 
 
-def stock_phases(path, clients, second_round, restart, reference=False):
+def legacy_mode(rows):
+    """Older manifests omit the script mode. Identify its actions on the native wire."""
+    if any(r.get("milestone") == "restart" for r in rows):
+        return "restart"
+    split = SC.split(rows, {ZONE_ENTRY: "OP_ZoneEntry"}, ["Clientab", "Clientcd"])
+
+    def actions(mine):
+        return {r["opcode"] for r in mine if r.get("layer") == "app" and r["dir"] == "c2s"
+                and r["stream"] == "zone"}
+
+    first = actions(split["Clientab"])
+    two = ZONE_ENTRY in actions(split["Clientcd"])
+    zoning = any(r["stream"] == "qeytoqrg" for r in split["Clientab"])
+    if zoning:
+        return "two-zoning" if two else "zoning"
+    if two:
+        return "two-shared" if CAMP in first else "two"
+    if "0x3eba" in first:  # OP_CombatAbility
+        return "kick"
+    if "0x58e2" in first:  # OP_TargetCommand, the scripted /target switch
+        return "target-change"
+    return "default"
+
+
+def stock_phases(path, clients, second_round, restart, reference=False, legacy_expected=None):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
+    if legacy_expected is not None and legacy_mode(rows) != legacy_expected:
+        raise ValueError(f"{path}: native transcript does not play {legacy_expected}")
     mark = next((r["t"] for r in rows if r.get("milestone") == "restart"), None)
     if (mark is not None) != restart:
         raise ValueError(f"{path}: restart mark disagrees with requested mode")
@@ -446,8 +471,6 @@ def stock_mode(result):
     parts = ["two"] if result.get("clients") == 2 else []
     if result.get("zoning"):
         parts.append("zoning")
-        if result.get("relog"):
-            parts.append("relog")
     return "-".join(parts) or "default"
 
 
@@ -464,11 +487,12 @@ def command_compare(args) -> int:
         references = []
         for ref in sorted(p for p in directory.iterdir() if p.is_dir()):
             manifest = json.loads((ref / "manifest.json").read_text())
-            legacy = directory.name.removeprefix("references").lstrip("-") or "default"
+            declared = manifest.get("stock_mode")
             if (manifest["server_kind"] != "native" or manifest["status"] != "PASS"
-                    or manifest.get("stock_mode", legacy) != mode):
+                    or declared is not None and declared.removesuffix("-relog") != mode):
                 raise ValueError(f"{ref}: need a passing native reference for {mode}")
-            references.append(stock_phases(ref / "transcript.jsonl", *options, reference=True))
+            references.append(stock_phases(ref / "transcript.jsonl", *options, reference=True,
+                                           legacy_expected=mode if declared is None else None))
         if len(references) < 2:
             raise ValueError("compare requires at least two native references")
         names = SC.opcode_names(Path(args.opcodes)) if args.opcodes else {}
