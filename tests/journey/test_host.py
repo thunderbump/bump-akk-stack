@@ -24,7 +24,6 @@ class Inputs(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         (self.root / "server").write_bytes(b"server-bytes")
-        (self.root / "client").write_bytes(b"client-bytes")
         self.maps = self.root / "maps"
         self.maps.mkdir()
         (self.maps / "qeynos2.map").write_bytes(b"map")
@@ -36,8 +35,8 @@ class Inputs(unittest.TestCase):
         self.tmp.cleanup()
 
     def args(self, **kw):
-        base = dict(server=str(self.root / "server"), client=str(self.root / "client"), maps=str(self.maps),
-                    server_revision="abc", client_revision=None, allow_unpinned_maps=False)
+        base = dict(server=str(self.root / "server"), maps=str(self.maps),
+                    server_revision="abc", allow_unpinned_maps=False)
         base.update(kw)
         return argparse.Namespace(**base)
 
@@ -53,13 +52,6 @@ class Inputs(unittest.TestCase):
         self.assertNotIn("client", identity)
         for name in host.HARNESS_FILES:
             self.assertTrue((self.run_dir / "harness" / name).is_file())
-
-    def test_validation_pin_recorded_not_enforced(self):
-        with mock.patch.object(host, "stage_native", return_value={}):
-            identity = host.stage_inputs(self.args(native="bundle", allow_unpinned_maps=True), self.run_dir)
-        self.assertIsNone(identity["client"]["validation_pin"])
-        roles = {v["role"] for v in F.VALIDATION_CLIENTS.values()}
-        self.assertEqual(roles, {"native_seed"})
 
     def test_missing_inputs(self):
         with self.assertRaises(host.UsageError):
@@ -179,13 +171,12 @@ class RunVerdict(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
-        for name in ("server", "client"):
-            (root / name).write_bytes(name.encode())
+        (root / "server").write_bytes(b"server")
         (root / "maps").mkdir()
         for name in F.PINNED_MAPS:
             (root / "maps" / name).write_bytes(b"x")
         self.argv = ["--state-root", str(root / "state"), "run", "--server", str(root / "server"),
-                     "--client", str(root / "client"), "--maps", str(root / "maps"), "--allow-unpinned-maps",
+                     "--maps", str(root / "maps"), "--allow-unpinned-maps",
                      "--output-root", str(root / "runs")]
         self.root = root
         self.saved = host.Daemon, host.Container
@@ -392,8 +383,8 @@ class RunVerdict(unittest.TestCase):
 class Cli(unittest.TestCase):
     def test_usage_exit_writes_result(self):
         with tempfile.TemporaryDirectory() as tmp:
-            code = quiet(host.main, ["--state-root", tmp, "run", "--server", "/nonexistent", "--client",
-                                     "/nonexistent", "--maps", tmp, "--stock-client", tmp, "--server-revision", "a" * 40,
+            code = quiet(host.main, ["--state-root", tmp, "run", "--server", "/nonexistent",
+                                     "--maps", tmp, "--stock-client", tmp, "--server-revision", "a" * 40,
                                      "--output-root", tmp + "/runs"])
             self.assertEqual(code, host.EXIT_USAGE)
             results = list(Path(tmp, "runs").glob("*/result.json"))
@@ -459,9 +450,6 @@ class NativeVariants(unittest.TestCase):
         "UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber IN (2,4) AND version=0;\n"
         "UPDATE rule_values SET rule_value='false' WHERE rule_name IN ('Zone:UseZoneController','Bots:Enabled',"
         "'Analytics:CrashReporting','Zone:StateSavingOnShutdown');\n"
-        "DELETE FROM start_zones WHERE zone_id=2 AND player_class=7 AND player_race=1 AND player_deity=396;\n"
-        "INSERT INTO start_zones (x,y,z,heading,zone_id,bind_id,player_choice,player_class,player_deity,player_race,"
-        "start_zone,bind_x,bind_y,bind_z) VALUES (-925.0,1194.0,3.125,0,2,2,0,7,396,1,2,-925.0,1194.0,3.125);\n"
         "UPDATE npc_types SET mindmg=1, maxdmg=1 WHERE id=2011;\n"
         "UPDATE npc_types SET special_abilities=IF(special_abilities IS NULL OR special_abilities='', "
         "'21,1', CONCAT(special_abilities, '^21,1')) WHERE id=2011;\n"
@@ -478,56 +466,37 @@ class NativeVariants(unittest.TestCase):
         import native
         self.assertEqual(native.content_sql(), self.HOLD_CONTENT_SQL)
 
-    def test_zoning_content_sql_moves_the_start_and_sets_up_the_hills_rat(self):
+    def test_zoning_content_sql_sets_up_the_hills_rat(self):
         import native
-        zoning_seed = self.ZONING_CONTENT_SQL.replace("-925.0,1194.0,3.125", "-625.0,1300.0,3.125")
-        self.assertEqual(native.content_sql(zoning=True), zoning_seed)
+        self.assertEqual(native.content_sql(zoning=True), self.ZONING_CONTENT_SQL)
         self.assertEqual(F.ZONING_FIXTURE["hills"]["rat"]["damage"], [1, 1])
 
-    def test_two_account_zoning_content_sql_seeds_both_monks_at_the_normal_start(self):
-        import native
-        self.assertEqual(native.content_sql(zoning=True, second_account=True),
-                         self.ZONING_CONTENT_SQL)
-
-    def test_two_account_zoning_moves_only_clientab_after_both_seeds_and_verifies_the_row(self):
+    def test_character_and_bind_positions(self):
         import guest
         import native
-        args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m",
-                                  launcher_contract="auto", server=None, zoning=True)
-        expected = "2\t-625\t1300\t3.125\t0"
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(guest, "HOLD_FILE_2", Path(tmp) / "hold2.json"):
-            guest.HOLD_FILE_2.write_text(json.dumps({"account": "stockcap2", "password": "p2", "character": "Clientcd"}))
-            for row in (expected, "", expected + "\n" + expected):
-                with self.subTest(row=row):
-                    journey = native.NativeJourney(args)
-                    journey.profile = {"login": {"character_name": "Clientab", "character_create": native.CREATE}}
-                    journey.zone, journey.endpoints = None, native.ENDPOINTS
-                    calls = mock.Mock()
-                    for seed in (calls.first, calls.second):
-                        seed.stop.return_value = {"group_absent": True}
-                    journey.start_client = mock.Mock(side_effect=[calls.first, calls.second])
-                    journey.await_ready = mock.Mock(return_value={"self": {"server_position": list(F.SEED_XYZ)}})
-                    journey.sql = calls.sql
-                    calls.sql.side_effect = ["", row]
-                    evidence = {}
-                    if row == expected:
-                        journey.seed_character(evidence)
-                    else:
-                        with self.assertRaisesRegex(guest.CheckFailed, "zoning start"):
-                            journey.seed_character(evidence)
-                    self.assertEqual(evidence["zoning_start"], row)
-                    self.assertEqual(calls.mock_calls, [
-                        mock.call.first.stop(F.CHILD_STOP_TIMEOUT), mock.call.second.stop(F.CHILD_STOP_TIMEOUT),
-                        mock.call.sql("UPDATE character_data SET x=-625.0, y=1300.0, z=3.125, heading=0 "
-                                      "WHERE name='Clientab';"),
-                        mock.call.sql("SELECT zone_id,x,y,z,heading FROM character_data WHERE name='Clientab';",
-                                      capture=True),
-                    ])
+        seed = (*F.SEED_XYZ, F.SEED_HEADING)
+        crossing = (*F.ZONING_START_XYZ, F.ZONING_START_HEADING)
+        for zoning, two, expected in (
+            (False, False, [(seed, seed)]), (True, False, [(crossing, crossing)]),
+            (False, True, [(seed, seed), (seed, seed)]), (True, True, [(crossing, seed), (seed, seed)]),
+        ):
+            with self.subTest(zoning=zoning, two=two), tempfile.TemporaryDirectory() as tmp:
+                second = Path(tmp) / "hold2.json"
+                if two:
+                    second.write_text(json.dumps({"account": "stockcap2", "password": "p2", "character": "Clientcd"}))
+                with mock.patch.object(guest, "HOLD_FILE_2", second):
+                    journey = native.NativeJourney(argparse.Namespace(output=tmp, server=None, native="/n",
+                                                                      maps="/m", zoning=zoning))
+                    journey.hold_login = lambda: ("stockcap", "p1")
+                    rows = iter(" ".join(map(str, (F.ZONE_ID, *pose))) for pose, _ in expected)
+                    journey.sql = lambda query, capture=False: next(rows) if capture else ""
+                    with mock.patch.object(native, "character_sql", wraps=native.character_sql) as builder:
+                        journey.seed_characters({})
+                    self.assertEqual([call.args[-2:] for call in builder.call_args_list], expected)
 
     def test_a_sealed_hold_advertises_loopback(self):
         import native  # noqa: E402
-        args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m",
-                                  launcher_contract="auto", server=None,
+        args = argparse.Namespace(output="/out", native="/n", maps="/m", server=None,
                                   hold_address="127.0.0.1")
         self.assertEqual(native.NativeJourney(args).address, "127.0.0.1")
 
@@ -537,7 +506,7 @@ class NativeVariants(unittest.TestCase):
             second = Path(tmp) / "hold2.json"
             saved, guest.HOLD_FILE_2 = guest.HOLD_FILE_2, second
             try:
-                args = argparse.Namespace(output="/out", server="/s", client="/c", maps="/m")
+                args = argparse.Namespace(output="/out", server="/s", maps="/m")
                 journey = guest.Journey(args)
                 self.assertEqual(journey.credentials_text("stockcap", "p1"), "stockcap\np1\n")  # one client
                 second.write_text(json.dumps({"account": "stockcap2", "password": "p2", "character": "Clientcd"}))

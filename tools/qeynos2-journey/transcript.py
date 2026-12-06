@@ -46,8 +46,7 @@ Rows (``transcript.jsonl``, one JSON object per line, in capture order):
   after a gap``, until a non-fragment packet.
 
 Every row but a mark names ``client``, the client's UDP port, so sessions
-can be told apart (in a hold run, the seed client's sessions outlive the
-seed). Every session, app and undecoded row after the session request and
+can be told apart. Every session, app and undecoded row after the session request and
 response also has ``crc`` and ``framing``. ``crc`` is ``ok``, ``bad``, or
 null when there is none to check: the session has no CRC, its session
 response was not captured (sessions that began before the capture), or the

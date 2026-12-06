@@ -17,17 +17,14 @@ import subprocess
 import sys
 import time
 import traceback
-import urllib.request
 from pathlib import Path
 
 import checks
 import fixture as F
-import launcher as L
 import transcript as T
-from checks import CheckFailed, require
+from checks import require
 from servertrace import startup
 
-API_PORT = 18766
 # The hold (central-9lwd, central-ojv4.3): one hand-played stock client session, no headless journey.
 HOLD_FILE = Path("/inputs/hold.json")  # {"account", "password"}: the stock client's throwaway login
 HOLD_FILE_2 = Path("/inputs/hold2.json")  # {"account", "password", "character"}: a second stock client's login
@@ -40,30 +37,18 @@ def utc() -> str:
 
 
 class Child:
-    """One owned process. With ``stdout_log`` its stdout and stderr go to separate files."""
+    """One owned process."""
 
-    def __init__(self, name: str, argv: list[str], log: Path, stdout_log: Path | None = None, cwd=None, env=None):
+    def __init__(self, name: str, argv: list[str], log: Path, cwd=None, env=None):
         self.name = name
         self.log = log
-        self.stdout_log = stdout_log
         self.handle = log.open("xb", buffering=0)
-        self.out_handle = stdout_log.open("xb", buffering=0) if stdout_log else None
         self.started = time.monotonic()
         self.process = subprocess.Popen(
-            argv, stdout=self.out_handle or self.handle,
-            stderr=self.handle if self.out_handle else subprocess.STDOUT, start_new_session=True, cwd=cwd, env=env
+            argv, stdout=self.handle, stderr=subprocess.STDOUT, start_new_session=True, cwd=cwd, env=env
         )
         self.exit = None
         self.signal_sent = None
-
-    def stdout(self, limit: int | None = None) -> str:
-        if not self.stdout_log:
-            return ""
-        with self.stdout_log.open("rb") as handle:
-            data = handle.read(limit + 1 if limit else -1)
-        if limit and len(data) > limit:
-            raise CheckFailed(f"{self.name} stdout exceeds {limit} bytes; the launcher contract allows three records")
-        return data.decode("utf-8", "replace")
 
     def alive(self) -> bool:
         return self.process.poll() is None
@@ -91,8 +76,6 @@ class Child:
         except PermissionError:
             group_absent = False
         self.handle.close()
-        if self.out_handle:
-            self.out_handle.close()
         return {
             "pid": self.process.pid,
             "exit": code,
@@ -101,20 +84,6 @@ class Child:
             "stop_seconds": round(time.monotonic() - at, 3),
             "group_absent": group_absent,
         }
-
-
-class Api:
-    def __init__(self, token: str):
-        self.token = token
-        self.fence = None
-
-    def state(self) -> dict:
-        request = urllib.request.Request(f"http://127.0.0.1:{API_PORT}/v2/player/state",
-                                         headers={"Authorization": "Bearer " + self.token})
-        with urllib.request.urlopen(request, timeout=2.0) as response:
-            data = json.load(response)
-        self.fence = data
-        return data.get("state", data)
 
 
 class Journey:
@@ -135,9 +104,7 @@ class Journey:
             "processes": {},
         }
         self.children: list[Child] = []
-        self.launcher_contract = getattr(args, "launcher_contract", "auto")
         self.secrets: list[str] = []
-        self.api = None
         self.capture = None  # the application-layer transcript
         self.hold_watch: list = []  # the server processes a hold run requires alive
 
@@ -168,8 +135,6 @@ class Journey:
             for child in watch:
                 require(child.alive(), f"{child.name} exited (code {child.process.poll()}) while waiting: {message}")
                 require(child.log.stat().st_size < F.LOG_LIMIT_BYTES, f"{child.name} log over budget")
-                if child.stdout_log:
-                    require(child.stdout_log.stat().st_size < F.LOG_LIMIT_BYTES, f"{child.name} stdout over budget")
             value = predicate()
             if value:
                 return value
@@ -286,52 +251,6 @@ class Journey:
 
         trace = self.wait(ready, F.SERVER_START_TIMEOUT, f"{name} endpoint and load lines", watch=[server])
         return server, trace
-
-    def start_client(self, name: str, endpoints) -> Child:
-        self.profile["login"]["login_port"] = endpoints.login
-        self.profile["login"]["world_port"] = endpoints.world
-        self.profile_path.write_text(json.dumps(self.profile))
-        self.profile_path.chmod(0o600)
-        client = Child(name, [self.client_bin, "--profile", str(self.profile_path)], self.logs / f"{name}.log",
-                       stdout_log=self.logs / f"{name}.stdout.log")
-        self.children.append(client)
-        return client
-
-    def await_ready(self, server: Child, client: Child) -> dict:
-        def ready():
-            try:
-                state = self.api.state()
-            except (OSError, ValueError):
-                return None
-            require(state.get("phase") != "failed", f"headless phase failed: {state.get('failure') or state.get('error')}")
-            return state if state.get("phase") == "ready" else None
-
-        state = self.wait(ready, F.READY_TIMEOUT, "client Ready", interval=0.1, watch=[server, client])
-        require(state["zone"]["id"] == F.ZONE_ID and state["zone"]["name"] == F.ZONE_NAME, f"zone {state['zone']}")
-        require(state["geometry"]["digest"] == self.geometry_digest, f"geometry {state['geometry']['digest']}")
-        require(state["geometry"]["region"]["status"] == "ready", "client region data not ready")
-        self.check_ready_line(client)
-        return state
-
-    def contract_required(self) -> bool:
-        return self.launcher_contract == "required"
-
-    def check_ready_line(self, client: Child) -> None:
-        """EQOXIDE_READY must agree with the state poll (contract clients only)."""
-        def line():
-            parsed = L.parse(client.stdout(F.STDOUT_LIMIT) if self.contract_required() else client.stdout()[:F.STDOUT_LIMIT])
-            return parsed if parsed["ready"] is not None else None
-        if self.contract_required():
-            parsed = self.wait(line, F.READY_LINE_TIMEOUT, "EQOXIDE_READY on client stdout", watch=[client])
-        else:
-            parsed = L.parse(client.stdout()[:F.STDOUT_LIMIT])
-        fence = self.api.fence or {}
-        problems = L.ready_problems(parsed, api_port=API_PORT, session=fence.get("session"),
-                                    zone_epoch=fence.get("zone_epoch"))
-        self.result.setdefault("launcher", {})[client.name + "_ready"] = {
-            "ready": parsed["ready"], "api_port": parsed["api_port"], "problems": problems}
-        if self.contract_required():
-            require(not problems, f"{client.name} launcher readiness: {problems}")
 
     @staticmethod
     def hold_login():
