@@ -76,7 +76,8 @@ for ext in service timer; do
 done
 
 sudo mkdir -p "$mnt"
-grep -qxF -- "$entry" /etc/fstab || printf '%s\n' "$entry" | sudo tee -a /etc/fstab
+grep -qxF -- "$entry" /etc/fstab ||
+    { printf '%s\n' "$entry" | sudo tee -a /etc/fstab && touch "$save/fstab-added"; }
 sudo systemctl daemon-reload
 sudo systemctl start "$(systemd-escape -p --suffix=automount "$mnt")"
 
@@ -114,8 +115,10 @@ done
 "${ctl[@]}" enable --now eqemu-db-backup.timer
 ```
 
-Remove the added `$entry` line from `/etc/fstab` with `sudoedit /etc/fstab`,
-then remove the new client mount.
+If `$save/fstab-added` exists, this install added the mount: remove the
+`$entry` line from `/etc/fstab` with `sudoedit /etc/fstab`, then remove the
+client mount as below. Without that file the mount was already there; leave
+it in place.
 
 ```bash
 sudo systemctl daemon-reload
