@@ -36,7 +36,7 @@ def phases(rows, second_round=False, restart_at=None):
         active_sessions.add(session)
         if r["layer"] == "app":
             out["gameplay" if session in previous_sessions else phase].append(r)
-            if r["dir"] == "c2s" and r["stream"] == "zone":
+            if r["dir"] == "c2s" and r["stream"] in SC.ZONE_STREAMS:
                 if r["opcode"] == READY:
                     phase = "gameplay"
                 if r["opcode"] == CAMP:
@@ -396,7 +396,7 @@ def stock_phases(path, second_round, restart, reference=False):
     mine = SC.split(rows, {ZONE_ENTRY: "OP_ZoneEntry"}, ["Clientab"])["Clientab"]
     # A zoning path can enter more than once before camp. Count entries after the first camp.
     camp = next((r["t"] for r in mine if r.get("opcode") == CAMP and r["dir"] == "c2s"), None)
-    ready = [r for r in mine if r.get("opcode") == READY and r["dir"] == "c2s" and r["stream"] == "zone"]
+    ready = [r for r in mine if r.get("opcode") == READY and r["dir"] == "c2s" and r["stream"] in SC.ZONE_STREAMS]
     later = [r for r in ready if camp is not None and r["t"] > camp]
     if not ready or (len(later) != int(second_round) and not (reference and not second_round)):
         raise ValueError(f"{path}: Clientab played different rounds")
@@ -408,6 +408,8 @@ def stock_phases(path, second_round, restart, reference=False):
 
 
 def stock_mode(result):
+    if result.get("zoning") and (result.get("restart") or result.get("relog")):
+        return "zoning-restart" if result.get("restart") else "zoning-relog"
     if result.get("restart"):
         return "restart"
     if result.get("kick"):
@@ -426,15 +428,17 @@ def command_compare(args) -> int:
         if run["clients"] != 1:
             raise ValueError("compare requires a single-client stock run")
         mode = stock_mode(run)
-        options = (bool(run["relog"] or run.get("restart")), mode == "restart")
+        options = (bool(run["relog"] or run.get("restart")), bool(run.get("restart")))
         rust = stock_phases(Path(run["hold_run"]) / "output/evidence/transcript.jsonl", *options)
         directory = Path(args.references)
         references = []
         for ref in sorted(p for p in directory.iterdir() if p.is_dir()):
             manifest = json.loads((ref / "manifest.json").read_text())
             declared = manifest.get("stock_mode")
+            if declared and mode not in ("zoning", "zoning-relog", "zoning-restart"):
+                declared = declared.removesuffix("-relog")
             if (manifest["server_kind"] != "native" or manifest["status"] != "PASS"
-                    or declared is not None and declared.removesuffix("-relog") != mode):
+                    or declared is not None and declared != mode):
                 raise ValueError(f"{ref}: need a passing native reference for {mode}")
             references.append(stock_phases(ref / "transcript.jsonl", *options, reference=True))
         if len(references) < 2:

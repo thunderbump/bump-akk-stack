@@ -1055,16 +1055,16 @@ def parser() -> argparse.ArgumentParser:
                            "or fight and camp in separate zones with --zoning. --relog only together with --zoning.")
     srun.add_argument("--cpus", type=int, default=16, help="CPU quota for each client's software rendering")
     srun.add_argument("--fight-cap", type=int, default=90, help="seconds from attack on before the script moves on")
-    srun.add_argument("--restart", action="store_true", help="restart the server and client between two rounds")
+    srun.add_argument("--restart", action="store_true", help="restart the server and one client between rounds, optionally with --zoning for the Hills hunt")
     srun.add_argument("--relog", action="store_true", help="also play the log-back-in round (central-expg): Enter "
-                      "World again, kill the respawned rat, camp again. With --clients 2 --zoning, Clientab instead Enters "
+                      "World again, kill the respawned rat, camp again. With --zoning, hunt and re-enter the Hills. With --clients 2 --zoning, Clientab instead Enters "
                       "World again after its return camp and camps without a fight (central-6uof). The client can crash at "
                       "its third character select under Wine/DXVK (central-igif)")
     srun.add_argument("--zoning", action="store_true",
                       help="cross into Qeynos Hills, target the fixture mob and cross back to camp. With --clients 2, "
                            "Clientab fights in the Hills while Clientcd fights and camps in Qeynos2, then returns to Qeynos2 "
                            "at its earned level and camps there. "
-                           "--relog only together with --clients 2.")
+                           "With one client and --relog or --restart, hunt and camp in the Hills, then re-enter.")
     srun.add_argument("--kick", action="store_true",
                       help="one client: close in on the rat, Kick it twice (the client's own reuse apart), then kill it (central-k2i1)")
     srun.add_argument("--target-change", action="store_true",

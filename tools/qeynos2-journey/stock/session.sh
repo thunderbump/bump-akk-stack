@@ -1,7 +1,7 @@
 #!/bin/sh
 # One unattended stock RoF2 client session, run inside the stock-client container that joins a sealed hold
-# (stock-run). Handed off by the stock-client automation thread (central-35hv); the steps are its
-# session.sh as used for the 2026-12-02 runs. After each solo kill, target the nearest corpse and loot it.
+# (stock-run). With ZONING and either RELOG or RESTART, a solo client considers and kills the Hills
+# field rat, leaves its corpse, camps and re-enters the Hills.
 #
 # Mounts: /state (game copy and Wine prefix), /out (evidence, rw), /hold.json (the hold's account, ro: account,
 # password and, for a second client, character; Clientab when absent).
@@ -170,7 +170,9 @@ waitfor chat "You have entered" 1 150 || fail zonein
 T zonein_logged; sleep 10; xdotool mousemove 700 250; shot 05-inzone
 S "hmd_failures=$(dbg | grep -c 'Failed to init HMD')"
 
+hunt=0
 if [ "${ZONING:-0}" = 1 ]; then
+  if [ -z "$PEER" ] && { [ "${RELOG:-0}" = 1 ] || [ "${RESTART:-0}" = 1 ]; }; then hunt=1; fi
   if [ "${TWO_ZONES:-0}" = 1 ]; then
     T wait_peer_attack
     peerwait attack 600 && [ ! -e /barrier/$PEER.failed ] || fail peer_attack
@@ -179,7 +181,7 @@ if [ "${ZONING:-0}" = 1 ]; then
   waitfor chat "You have entered" 2 150 || fail zonein_hills
   T zonein_hills_logged; sleep 10; shot 06-hills
 
-  if [ "${TWO_ZONES:-0}" != 1 ]; then
+  if [ "${TWO_ZONES:-0}" != 1 ] && [ "$hunt" = 0 ]; then
     T target_hills; xdotool key --delay 80 F8; sleep 1.5; xdotool mousemove 700 250; sleep 0.3; shot 08-targeted
     RED=$(convert $E/08-targeted.png -crop 150x4+412+510 -format "%[fx:mean.r-mean.b]" info:)
     S "target_bar_redness=$RED"
@@ -238,6 +240,14 @@ target_rat(){
   [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] || fail "$1"
 }
 target_rat target
+if [ "$hunt" = 1 ]; then
+  T consider; cmd "/consider"
+  if waitfor chat "a large field rat .* -- " 1 6; then
+    S consider_chat=seen
+  else
+    S consider_chat=missing
+  fi
+fi
 
 # fight ROUND: /attack on, then approach while the client says the target is too far (capped), until the kill.
 fight(){
@@ -438,7 +448,7 @@ elif [ "$shared" = 1 ]; then
 else
   fight 1
 fi
-if [ "$shared" != 1 ]; then loot_round 1; fi
+if [ "$shared" != 1 ] && [ "$hunt" = 0 ]; then loot_round 1; fi
 # Two zones (central-4ahh, for central-lhyc): Clientab, level 2 after its Hills kill, backs up over the Hills line
 # into Qeynos2 once Clientcd is back at character select, so the return meets no other player, and camps there.
 if [ "${TWO_ZONES:-0}" = 1 ] && [ "${ZONING:-0}" = 1 ]; then
@@ -469,11 +479,12 @@ elif [ "${RELOG:-0}" != 1 ]; then
   leave
 fi
 
-# Round 2, the log-back-in path (central-expg): Enter World again, at the camp position, kill the respawned spawn 10865
-# (both rats respawn after 10 s in a stock hold), camp again, then leave character select for server select.
+# Round 2: enter at the camp position. Zoning clients record /loc and camp. The solo Qeynos2 client
+# kills the respawned spawn 10865, loots and camps. Both leave character select for server select.
 entry=2
 connect="Zone Connect"
 if [ "${TWO_ZONES:-0}" = 1 ]; then entry=4; connect="Zone Connect -- 0"; fi
+if [ "$hunt" = 1 ]; then entry=3; connect="Zone Connect -- 0"; fi
 chat_entry=$entry
 [ "${RESTART:-0}" = 1 ] && entry=1
 click 112 147; sleep 1.5
@@ -483,7 +494,7 @@ waitfor chat "You have entered" "$chat_entry" 150 || fail zonein_2
 T zonein_2_logged; sleep 10; xdotool mousemove 700 250; shot 11-inzone-2
 cmd "/loc"; sleep 1.5
 S "relog_loc=$(chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is //' | tr -d ' ')"
-if [ "${TWO_ZONES:-0}" = 1 ]; then
+if [ "${TWO_ZONES:-0}" = 1 ] || [ "$hunt" = 1 ]; then
   camp 2
   leave
 fi
