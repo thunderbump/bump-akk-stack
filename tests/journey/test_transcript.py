@@ -306,7 +306,7 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(compare.phases(rows, True)["relog"], [world, second, ready])
         self.assertEqual(compare.phases(rows)["relog"], [])
 
-    def test_shorter_stock_run_clips_the_reference_before_the_next_world_login(self):
+    def test_one_round_clips_run_and_reference_before_the_next_world_login(self):
         def request(t, stream, port):
             return dict(layer="session", t=t, stream=stream, kind="session_request", dir="c2s", client=port)
         def app(t, op, stream, port, body=""):
@@ -335,6 +335,10 @@ class CompareTest(unittest.TestCase):
                 compare.stock_phases(path, 1, False, False)
             with self.assertRaisesRegex(ValueError, "restart mark"):
                 compare.stock_phases(path, 1, True, True)
+
+            quit_rows = rows[:9] + [request(9, "login", 14), app(10, "quit", "login", 14)]
+            path.write_text("".join(json.dumps(r) + "\n" for r in quit_rows))
+            self.assertEqual(compare.stock_phases(path, 1, False, False), one)
 
     def test_heading_is_circular(self):
         # Sol, PR 62 round 3: 4095 and 0 are one tick apart, and a one-tick native spread is not 4095.

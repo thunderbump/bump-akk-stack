@@ -445,12 +445,12 @@ def stock_phases(path, clients, second_round, restart, reference=False, legacy_e
         camp = next((r["t"] for r in mine if r.get("opcode") == CAMP and r["dir"] == "c2s"), None)
         ready = [r for r in mine if r.get("opcode") == READY and r["dir"] == "c2s" and r["stream"] == "zone"]
         later = [r for r in ready if camp is not None and r["t"] > camp]
-        if reference and later and not relog:
-            start = next(r["t"] for r in mine if r.get("kind") == "session_request" and
-                         r["stream"] == "world" and camp < r["t"] < later[0]["t"])
-            mine = [r for r in mine if r["t"] < start]
-        elif not ready or len(later) != int(relog):
+        if not ready or (len(later) != int(relog) and not (reference and not relog)):
             raise ValueError(f"{path}: {name} played different rounds")
+        if not relog and camp is not None:
+            end = next((i for i, r in enumerate(mine) if r["t"] > camp and r["stream"] == "world"
+                        and r.get("kind") == "session_request"), len(mine))
+            mine = mine[:end]
         for phase, app in phases(mine, relog, mark).items():
             if clients == 2:
                 for r in app:
