@@ -1,5 +1,5 @@
 [Unit]
-Description=Back up the live EQEmu databases to the NAS
+Description=Back up the live EQEmu databases and server files to the NAS
 # A failed night (for example the NAS briefly away) gets up to six attempts, 30 minutes apart.
 # The 6 h window ends long before the next night, so it never blocks that run.
 StartLimitIntervalSec=6h
@@ -7,6 +7,8 @@ StartLimitBurst=6
 
 [Service]
 Type=oneshot
+Environment=BACKUP_FILES=upstream-files:%h/.local/share/eqemu-upstream
+Environment="BACKUP_FILES_EXCLUDE=state/mariadb state/server/cache state/server/shared state/server/logs releases/spire-assets-v1.0.2.zip private/production-source.sql.gz"
 ExecStart=%h/.local/bin/backup-live-db
 Restart=on-failure
 RestartSec=30min

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run directly or from eqemu-db-backup.timer. See backup-live-db.md for overrides.
+# Run from eqemu-db-backup.service (systemctl --user start eqemu-db-backup on bump-ai),
+# which sets the file-archive variables. See backup-live-db.md for overrides.
 set -euo pipefail
 umask 077
 export LC_ALL=C
@@ -25,11 +26,40 @@ dump_target() {
     docker exec -i "$container" sh -c '
         MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mariadb-dump -uroot --single-transaction \
             --quick --routines --events --triggers --hex-blob --databases "$1"
-    ' sh "$db" | zstd -q -T0 > "$file.partial" || return 1
+    ' sh "$db"
+}
+
+archive_files() {
+    local path
+    local -a paths excludes=()
+    read -ra paths <<< "${BACKUP_FILES_EXCLUDE:-}"
+    for path in "${paths[@]}"; do
+        excludes+=("--exclude=./$path")
+    done
+    tar -C "$dir" --numeric-owner --anchored --no-wildcards "${excludes[@]}" -cf - .
+}
+
+publish() {
+    "$@" | zstd -q -T0 > "$file.partial" || return 1
     zstd -qt -- "$file.partial" && sync -- "$file.partial" && mv -T -- "$file.partial" "$file"
 }
 
+backup() {
+    local bytes start=$SECONDS
+    if publish "$@"; then
+        outputs+=("$file")
+        bytes=$(stat -c %s -- "$file")
+        printf '%s %s bytes %ss\n' "$name" "$bytes" "$((SECONDS - start))"
+    else
+        printf '%s failed, 0 bytes published, %ss\n' "$name" "$((SECONDS - start))" >&2
+        failed=1
+    fi
+}
+
+# Invalidate any earlier manifest before replacing files on a same-day retry.
+rm -f SHA256SUMS
 failed=0
+outputs=()
 read -ra entries <<< "$targets"
 (( ${#entries[@]} )) || { echo "Empty target list" >&2; exit 1; }
 for entry in "${entries[@]}"; do
@@ -40,20 +70,23 @@ for entry in "${entries[@]}"; do
     fi
     container=${BASH_REMATCH[1]} db=${BASH_REMATCH[2]} name=${BASH_REMATCH[3]}
     file=$name.sql.zst
-    start=$SECONDS
-    if dump_target; then
-        bytes=$(stat -c %s -- "$file")
-        printf '%s %s bytes %ss\n' "$name" "$bytes" "$((SECONDS - start))"
-    else
-        printf '%s failed, 0 bytes published, %ss\n' "$name" "$((SECONDS - start))" >&2
-        failed=1
-    fi
+    backup dump_target
 done
 
-# SHA256SUMS marks a day as complete: write it only when every target dumped.
-rm -f SHA256SUMS
+if [[ -n ${BACKUP_FILES:-} ]]; then
+    if [[ $BACKUP_FILES =~ ^([[:alnum:]][[:alnum:]_.-]*):(/.*)$ && -d ${BASH_REMATCH[2]} ]]; then
+        name=${BASH_REMATCH[1]} dir=${BASH_REMATCH[2]}
+        file=$name.tar.zst
+        backup archive_files
+    else
+        echo "Invalid BACKUP_FILES (expected name:/existing/directory)" >&2
+        failed=1
+    fi
+fi
+
+# SHA256SUMS marks a complete day.
 (( failed == 0 )) || exit 1
-sha256sum -- *.sql.zst > SHA256SUMS.partial
+sha256sum -- "${outputs[@]}" > SHA256SUMS.partial
 sync SHA256SUMS.partial
 mv -T SHA256SUMS.partial SHA256SUMS
 sync .
