@@ -1,5 +1,5 @@
 [Unit]
-Description=Back up the Bump Staging database nightly
+Description=Back up the Bump Staging database to %f nightly
 
 [Timer]
 # bump-test runs in UTC; pin the time to the players' night.

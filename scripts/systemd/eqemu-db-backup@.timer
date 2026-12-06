@@ -1,5 +1,5 @@
 [Unit]
-Description=Back up the live EQEmu databases nightly
+Description=Back up the live EQEmu databases and files to %f nightly
 
 [Timer]
 OnCalendar=*-*-* 03:30

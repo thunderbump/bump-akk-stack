@@ -15,72 +15,118 @@ The archive skips these paths relative to the live tree.
 - `releases/spire-assets-v1.0.2.zip`, a public Spire download.
 - `private/production-source.sql.gz`, a stray database export.
 
-`BACKUP_MOUNT` accepts a space-separated list of mountpoints and defaults to
-`/mnt/eqemu-nas`. Each destination gets its own run in list order, including
-fresh dumps, the configured file archive and pruning. If one run returns an
-error, the script continues and reports failure so systemd retries both.
-If I/O hangs on a hard NFS mount, the next run waits for it to return.
+Each mount has its own timer, service and retry budget. Each service writes
+fresh dumps, any configured file archive and a `SHA256SUMS` manifest under
+`<mount>/db-dumps/YYYY-MM-DD/`. A successful run prunes directories more than
+14 days old on that mount. Each service has a one-hour start timeout and
+retries after 30 minutes, with at most six starts per six hours.
 
-Each successful day's directory under `<mount>/db-dumps/YYYY-MM-DD/` contains a
-`SHA256SUMS` file. After a successful run, the script removes directories
-dated more than 14 days before today. A missing mount, failed dump or failed archive skips pruning.
+## Migrate the installed timers
 
-## Add the second mount on each host
+Run the block for the host, then the shared commands below in the same Bash
+shell from this checkout. Keep the printed save directory for rollback.
 
-On bump-ai, create `/mnt/backups-bump-ai` with `sudo mkdir -p` and add this
-line to `/etc/fstab`. The export allows only 192.168.1.230 and maps all users
-to nas-backup (994:980). The service writes to `/mnt/eqemu-nas` first.
+### bump-ai
 
-```fstab
-192.168.1.240:/backups-bump-ai /mnt/backups-bump-ai nfs vers=4.2,proto=tcp,hard,nosuid,nodev,noexec,_netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30s 0 0
+The user service needs Docker access, zstd, lingering and write access to both
+mounts. Keep the existing .210 mount. The new .240 export allows only
+192.168.1.230 and maps all users to nas-backup (994:980).
+
+```bash
+ctl=(systemctl --user)
+admin=()
+units=~/.config/systemd/user
+src=scripts/systemd
+mnt=/mnt/backups-bump-ai
+mounts=(/mnt/eqemu-nas /mnt/backups-bump-ai)
+instances=('eqemu-db-backup@mnt-eqemu\x2dnas' 'eqemu-db-backup@mnt-backups\x2dbump\x2dai')
+entry='192.168.1.240:/backups-bump-ai /mnt/backups-bump-ai nfs vers=4.2,proto=tcp,hard,nosuid,nodev,noexec,_netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30s 0 0'
 ```
 
-On bump-test, confirm the .210 export path at install, create `/mnt/eqemu-nas`
-with `sudo mkdir -p`, and add this line to `/etc/fstab`.
+### bump-test
 
-```fstab
-192.168.1.210:/volume1/backups-bump-test /mnt/eqemu-nas nfs rw,vers=3,proto=tcp,hard,nosuid,nodev,noexec,_netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30s 0 0
+The system service runs as root because bump is outside the docker group.
+It dumps `peq` from `eqemu-staging-mariadb-1` at 03:30 America/Los_Angeles.
+This host uses UTC dates for backup directories. Keep the existing .240 mount.
+
+```bash
+ctl=(sudo systemctl)
+admin=(sudo)
+units=/etc/systemd/system
+src=scripts/systemd/system
+mnt=/mnt/eqemu-nas
+mounts=(/mnt/backups-bump-test /mnt/eqemu-nas)
+instances=('eqemu-db-backup@mnt-backups\x2dbump\x2dtest' 'eqemu-db-backup@mnt-eqemu\x2dnas')
+entry='192.168.1.210:/volume1/backup-bump-test /mnt/eqemu-nas nfs rw,vers=3,proto=tcp,hard,nosuid,nodev,noexec,_netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30s 0 0'
 ```
 
-On each host, set `mnt` to its new mountpoint, run `sudo systemctl daemon-reload`
-and `sudo systemctl start "$(systemd-escape -p --suffix=automount "$mnt")"`.
-Install the script and service for that host as described below.
+### Install and verify
 
-To undo the second copy, reinstall the host's previous service unit and reload
-its manager (user on bump-ai, system on bump-test). Remove the added fstab line,
-run `sudo systemctl daemon-reload`, stop the automount with
-`sudo systemctl stop "$(systemd-escape -p --suffix=automount "$mnt")"`, run
-`sudo umount "$mnt"` if still mounted, then `sudo rmdir "$mnt"`.
+The instance names above use `systemd-escape -p` on each mount path.
+Keep the installed single-mount backup script. Run each step after the
+previous one succeeds.
 
-## Install as bump on bump-ai
+```bash
+runs=~/.local/state/runs/bump-akk-stack
+mkdir -p "$runs"
+save=$(mktemp -d "$runs/$(date +%Y%m%d)-backup-timers.XXXXXX")
+echo "$save"
+for ext in service timer; do
+    cp "$units/eqemu-db-backup.$ext" "$save/eqemu-db-backup.$ext.before"
+done
 
-The user needs Docker access, write access to both mounts, and zstd.
-Enable lingering with `loginctl enable-linger bump` so the timer runs after logout.
+sudo mkdir -p "$mnt"
+printf '%s\n' "$entry" | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload
+sudo systemctl start "$(systemd-escape -p --suffix=automount "$mnt")"
 
-```sh
-mkdir -p ~/.local/bin ~/.config/systemd/user
-install -m 0755 scripts/backup-live-db ~/.local/bin/
-install -m 0644 scripts/systemd/eqemu-db-backup.{service,timer} ~/.config/systemd/user/
-systemctl --user daemon-reload && systemctl --user enable --now eqemu-db-backup.timer
+"${ctl[@]}" disable --now eqemu-db-backup.timer
+"${ctl[@]}" stop eqemu-db-backup.service
+"${admin[@]}" rm "$units"/eqemu-db-backup.{service,timer}
+"${admin[@]}" install -m 0644 "$src"/eqemu-db-backup@.{service,timer} "$units/"
+"${ctl[@]}" daemon-reload
+"${ctl[@]}" enable --now "${instances[@]/%/.timer}"
+
+"${ctl[@]}" start "${instances[@]/%/.service}"
+for path in "${mounts[@]}"; do
+    "${admin[@]}" sh -c 'cd "$1" && sha256sum -c SHA256SUMS' sh "$path/db-dumps/$(date +%F)"
+done
 ```
 
-## Check
+For manual reruns, start the specific service instance. Its unit supplies
+the database and file-archive settings for that host.
 
-```sh
-systemctl --user list-timers eqemu-db-backup.timer
-journalctl --user -u eqemu-db-backup
+### Undo on either host
+
+Use that host's variables above and set `save` to its saved directory.
+Only the timers are enabled. Stop the services too, to cancel any retries.
+
+```bash
+"${ctl[@]}" disable --now "${instances[@]/%/.timer}"
+"${ctl[@]}" stop "${instances[@]/%/.service}"
+"${admin[@]}" rm "$units"/eqemu-db-backup@.{service,timer}
+for ext in service timer; do
+    "${admin[@]}" install -m 0644 "$save/eqemu-db-backup.$ext.before" "$units/eqemu-db-backup.$ext"
+done
+"${ctl[@]}" daemon-reload
+"${ctl[@]}" enable --now eqemu-db-backup.timer
 ```
 
-To rerun a night by hand, use `systemctl --user start eqemu-db-backup`, not the
-bare script. The service sets the file-archive variables; a bare run would write
-SQL-only checksums next to that day's earlier archive.
+Remove the added `$entry` line from `/etc/fstab` with `sudoedit /etc/fstab`,
+then remove the new client mount.
 
-For a scratch run, set `BACKUP_MOUNT` to your scratch mountpoints and
-`BACKUP_TARGETS` to space-separated `container:database:name` entries.
-`BACKUP_FILES=name:/absolute/directory` adds one file archive. Leave it unset
-or empty for SQL dumps only. `BACKUP_FILES_EXCLUDE` takes space-separated
-literal paths relative to that directory.
-`RETAIN_DAYS` overrides the retention period.
+```bash
+sudo systemctl daemon-reload
+sudo systemctl stop "$(systemd-escape -p --suffix=automount "$mnt")"
+if mountpoint -q "$mnt"; then sudo umount "$mnt"; fi
+sudo rmdir "$mnt"
+```
+
+For scratch backups, set `BACKUP_MOUNT` to one writable mountpoint (default
+`/mnt/eqemu-nas`) and `BACKUP_TARGETS` to space-separated
+`container:database:name` entries. `BACKUP_FILES=name:/absolute/directory`
+adds one file archive. `BACKUP_FILES_EXCLUDE` takes space-separated literal
+paths relative to that directory. `RETAIN_DAYS` overrides retention.
 
 ## Restore databases
 
@@ -89,7 +135,7 @@ Follow the runbook on the Operations site: bump-akk-stack documentation,
 (http://localhost:8081/projects/bump-akk-stack/documentation/live-database-backup.html).
 It covers the upstream world, the login database and Bump Staging, and stops
 before restarting a server if the checksum or the import fails. A day without
-`SHA256SUMS` is incomplete. A failed night makes up to six attempts, 30 minutes apart.
+`SHA256SUMS` is incomplete.
 
 ## Restore server files
 
@@ -107,27 +153,3 @@ Tar reports differences and returns nonzero when it finds any.
 The server binaries in `state/server/bin` (except `spire`) are links to
 `/home/eqemu/code/build/bin`, which compose mounts from `releases/4aceae/code`.
 The archive holds both; restore them together.
-
-## bump-test (Bump Staging)
-
-bump-test runs the root variant in `scripts/systemd/system/`, because bump is not
-in the docker group there and the primary NAS mount requires root for writes. It dumps
-`eqemu-staging-mariadb-1/peq` to `/mnt/backups-bump-test` and `/mnt/eqemu-nas` at 03:30
-America/Los_Angeles (the host is on UTC, so its directory names are UTC dates).
-
-```sh
-sudo install -m 0755 scripts/backup-live-db /usr/local/bin/
-sudo install -m 0644 scripts/systemd/system/eqemu-db-backup.{service,timer} /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now eqemu-db-backup.timer
-```
-
-Undo: `sudo systemctl disable --now eqemu-db-backup.timer`, then remove those
-three files and `sudo systemctl daemon-reload`.
-
-## Undo
-
-```sh
-systemctl --user disable --now eqemu-db-backup.timer
-rm ~/.config/systemd/user/eqemu-db-backup.{timer,service} ~/.local/bin/backup-live-db
-systemctl --user daemon-reload
-```

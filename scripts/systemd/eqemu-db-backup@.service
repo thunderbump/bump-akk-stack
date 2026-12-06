@@ -1,13 +1,14 @@
 [Unit]
-Description=Back up the live EQEmu databases and server files to both storage boxes
-# A failed night (for example one mount unavailable) gets up to six attempts, 30 minutes apart.
-# The 6 h window ends long before the next night, so it never blocks that run.
+Description=Back up the live EQEmu databases and server files to %f
+# Each destination allows six starts per six hours.
 StartLimitIntervalSec=6h
 StartLimitBurst=6
 
 [Service]
 Type=oneshot
-Environment="BACKUP_MOUNT=/mnt/eqemu-nas /mnt/backups-bump-ai"
+# Dumps take under a minute and the file archive takes about 15 seconds.
+TimeoutStartSec=1h
+Environment=BACKUP_MOUNT=%f
 Environment=BACKUP_FILES=upstream-files:%h/.local/share/eqemu-upstream
 Environment="BACKUP_FILES_EXCLUDE=state/mariadb state/server/cache state/server/shared state/server/logs releases/spire-assets-v1.0.2.zip private/production-source.sql.gz"
 ExecStart=%h/.local/bin/backup-live-db
