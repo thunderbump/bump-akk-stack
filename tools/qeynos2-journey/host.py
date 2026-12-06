@@ -553,7 +553,10 @@ def command_run(args) -> int:
         "argv": sys.argv[1:], "server_kind": "native" if args.native else "rust",
         "exit_code": None, "first_failed_milestone": None, "failure": None, "started_utc": utc(),
         "harness": harness_identity(), "fixture": fixture_identity(), "image": args.image,
-        "variant": "hold", "server_mode": None if args.native else F.SERVER_MODE,
+        "variant": "hold",
+        # The guest starts one-client zoning in the zoning mode (central-ujpq).
+        "server_mode": None if args.native else (F.ZONING_SERVER_MODE if getattr(args, "zoning", False)
+                                                 and not getattr(args, "second_account", False) else F.SERVER_MODE),
     }
     pre: dict = {}
     state = {"run_dir": None, "daemon": None, "container": None}
