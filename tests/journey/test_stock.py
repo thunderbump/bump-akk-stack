@@ -469,7 +469,13 @@ class Zoning(unittest.TestCase):
         con = native["sessions"][1]["consider"]
         self.assertEqual([r["direction"] for r in con], ["c2s", "s2c"])
         self.assertEqual((con[1]["player"], con[1]["target"]), ("self", "fixture_rat"))
+        self.assertTrue(stock.hunt_complete(native, reference=True))
         changed = self.facts(sorted((r for r in rows if r["t"] != 4.2), key=lambda r: r["t"]), 90)
+        # A run without the reply still played the hunt, but it cannot be a native reference.
+        self.assertTrue(stock.hunt_complete(changed))
+        self.assertFalse(stock.hunt_complete(changed, reference=True))
+        unconsidered = self.facts(sorted((r for r in rows if r["t"] not in (4.1, 4.2)), key=lambda r: r["t"]), 90)
+        self.assertFalse(stock.hunt_complete(unconsidered))
         self.assertIn("consider", [d["check"] for d in SC.compare_zoning(changed, [native])])
         entry = changed["sessions"][2]["entry_corpses"]
         self.assertEqual((entry[0]["name"], entry[0]["before_ready"]), ("fixture_rat", True))

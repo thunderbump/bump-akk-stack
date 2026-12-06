@@ -315,13 +315,17 @@ def two_zoning_complete(clients: dict, characters: list[str], relog: bool = Fals
     return True
 
 
-def hunt_complete(facts):
+def hunt_complete(facts, reference=False):
+    """The Hills hunt was played: the client considered the rat before attacking (a native reference also has the
+    reply), killed it within the cap, camped, and re-entered and camped again."""
     if facts.get("path") != SC.HUNT_PATH:
         return False
     outbound, hills, reentry = facts["sessions"]
     reply = outbound.get("zone_change_reply") or {}
     fight = hills["fight"]
+    considered = {r["direction"] for r in hills["consider"]}
     return bool(outbound["zone_change"] and (reply.get("zone_id"), reply.get("success")) == (F.HILLS_ZONE_ID, 1)
+                and considered >= ({"c2s", "s2c"} if reference else {"c2s"})
                 and fight.get("kill_within_cap") and fight.get("camp_to_logout_s") is not None
                 and reentry["camped"] and reentry["first_position"])
 
@@ -405,7 +409,7 @@ def stock_run(args) -> int:
     elif zoning:
         parsed = [(p, SC.zoning_facts(p / "transcript.jsonl", names, roster, hunt_cap)) for p in found]
         if hunt:
-            eligible = [(p, f) for p, f in parsed if hunt_complete(f) and ("restart_at" in f) == restart]
+            eligible = [(p, f) for p, f in parsed if hunt_complete(f, reference=True) and ("restart_at" in f) == restart]
         else:
             eligible = [(p, f) for p, f in parsed if f["path"] == SC.ZONING_PATH]
     else:
