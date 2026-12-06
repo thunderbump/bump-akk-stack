@@ -31,21 +31,12 @@ For a scratch run, set `BACKUP_MOUNT` to a writable mountpoint and
 
 ## Restore
 
-The full runbook is on the Operations site (bump-akk-stack documentation,
-"Restore the live game databases"). In short, for one day's directory:
-
-```sh
-cd /mnt/eqemu-nas/db-dumps/YYYY-MM-DD
-sha256sum -c SHA256SUMS   # no SHA256SUMS means that night failed; use another day
-docker compose -f ~/.local/share/eqemu-upstream/compose.yaml stop eqemu-server
-zstd -dc upstream-peq.sql.zst | docker exec -i eqemu-upstream-mariadb-1 \
-    sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mariadb -uroot'
-docker compose -f ~/.local/share/eqemu-upstream/compose.yaml start eqemu-server
-```
-
-Each dump carries its own `CREATE DATABASE` and `USE`, and drops and recreates
-every table. `login-eqemu_login.sql.zst` restores the same way into
-`eqemu-login-mariadb-1`. A failed night retries every 30 minutes, up to 6 times.
+Follow the runbook on the Operations site: bump-akk-stack documentation,
+"Restore the live game databases"
+(http://localhost:8081/projects/bump-akk-stack/documentation/live-database-backup.html).
+It covers the upstream world, the login database and Bump Staging, and stops
+before restarting a server if the checksum or the import fails. A day without
+`SHA256SUMS` is incomplete. A failed night makes up to six attempts, 30 minutes apart.
 
 ## bump-test (Bump Staging)
 

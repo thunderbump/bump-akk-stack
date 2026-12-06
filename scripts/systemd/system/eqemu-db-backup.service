@@ -2,8 +2,9 @@
 # and only root can write the NAS mount. Installed to /etc/systemd/system/.
 [Unit]
 Description=Back up the Bump Staging database to the NAS
-# Retry a failed night (for example the NAS briefly away) every 30 minutes, at most 6 times a day.
-StartLimitIntervalSec=1d
+# A failed night (for example the NAS briefly away) gets up to six attempts, 30 minutes apart.
+# The 6 h window ends long before the next night, so it never blocks that run.
+StartLimitIntervalSec=6h
 StartLimitBurst=6
 
 [Service]
