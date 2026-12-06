@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Run directly or from eqemu-db-backup.timer. See backup-live-db.md for overrides.
+set -euo pipefail
+umask 077
+export LC_ALL=C
+
+mount=${BACKUP_MOUNT:-/mnt/eqemu-nas}
+retain=${RETAIN_DAYS:-14}
+targets=${BACKUP_TARGETS:-eqemu-upstream-mariadb-1:peq:upstream-peq eqemu-login-mariadb-1:eqemu_login:login-eqemu_login}
+
+# Hold the mount as our working directory throughout the run.
+if ! cd -- "$mount" || ! mountpoint -q .; then
+    echo "Backup destination is not mounted: $mount" >&2
+    exit 1
+fi
+[[ $retain =~ ^[0-9]+$ ]] || { echo "Invalid RETAIN_DAYS: $retain" >&2; exit 1; }
+today=$(date +%F)
+cutoff=$(date -d "$today $retain days ago" +%F)
+mkdir -p "db-dumps/$today"
+cd "db-dumps/$today"
+exec 9>.backup.lock
+flock -n 9 || { echo "Backup already running for $today" >&2; exit 1; }
+
+dump_target() {
+    docker exec -i "$container" sh -c '
+        MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mariadb-dump -uroot --single-transaction \
+            --quick --routines --events --triggers --hex-blob --databases "$1"
+    ' sh "$db" | zstd -q -T0 > "$file.partial" || return 1
+    zstd -qt -- "$file.partial" && sync -- "$file.partial" && mv -T -- "$file.partial" "$file"
+}
+
+failed=0
+read -ra entries <<< "$targets"
+(( ${#entries[@]} )) || { echo "Empty target list" >&2; exit 1; }
+for entry in "${entries[@]}"; do
+    if [[ ! $entry =~ ^([[:alnum:]][[:alnum:]_.-]*):([[:alnum:]_]+):([[:alnum:]][[:alnum:]_.-]*)$ ]]; then
+        echo "Invalid backup target: $entry" >&2
+        failed=1
+        continue
+    fi
+    container=${BASH_REMATCH[1]} db=${BASH_REMATCH[2]} name=${BASH_REMATCH[3]}
+    file=$name.sql.zst
+    start=$SECONDS
+    if dump_target; then
+        bytes=$(stat -c %s -- "$file")
+        printf '%s %s bytes %ss\n' "$name" "$bytes" "$((SECONDS - start))"
+    else
+        printf '%s failed, 0 bytes published, %ss\n' "$name" "$((SECONDS - start))" >&2
+        failed=1
+    fi
+done
+
+# SHA256SUMS marks a day as complete: write it only when every target dumped.
+rm -f SHA256SUMS
+(( failed == 0 )) || exit 1
+sha256sum -- *.sql.zst > SHA256SUMS.partial
+sync SHA256SUMS.partial
+mv -T SHA256SUMS.partial SHA256SUMS
+sync .
+
+cd ..
+for day in ????-??-??; do
+    [[ -d $day && ! -L $day && $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $day < $cutoff ]] || continue
+    [[ $(date -d "$day" +%F 2>/dev/null) == "$day" ]] || continue
+    rm -rf --one-file-system -- "$day"
+done
