@@ -183,6 +183,7 @@ def differences(native, rust, others) -> list[dict]:
                 refs = [body_copies(rows, op) for rows in (a, *samples)]
                 actual = body_copies(b, op)
                 lengths, differing = collections.defaultdict(list), collections.defaultdict(set)
+                floor = collections.defaultdict(set)
                 for name in sorted(set().union(actual, *refs)):
                     copies = [ref.get(name, []) for ref in refs]
                     rust_copies = actual.get(name, [])
@@ -195,20 +196,23 @@ def differences(native, rust, others) -> list[dict]:
                             out.append({**base, "opcode": op, "kind": "extra", "spawn": spawn, "native": 0, "rust": 1})
                     else:
                         spawn = None
-                    for k, y in enumerate(rust_copies):
+                    for k in range(max(map(len, copies))):
                         matches = [rows[k] for rows in copies if k < len(rows)]
-                        if not matches:
-                            break
                         x = matches[0]
-                        if x["len"] != y["len"]:
-                            lengths[spawn].append([x["len"], y["len"]])
-                        elif not (x.get("redacted") or y.get("redacted")):
-                            bx, by = bytes.fromhex(x["body"]), bytes.fromhex(y["body"])
-                            offsets = {i for i in range(len(bx)) if bx[i] != by[i]}
+                        if not x.get("redacted"):
+                            bx = bytes.fromhex(x["body"])
                             for ref in matches[1:]:
                                 if ref["len"] == x["len"] and not ref.get("redacted"):
                                     body = bytes.fromhex(ref["body"])
-                                    offsets = {i for i in offsets if bx[i] == body[i]}
+                                    floor[spawn].update(i for i in range(len(bx)) if bx[i] != body[i])
+                        if k >= len(rust_copies):
+                            continue
+                        y = rust_copies[k]
+                        if x["len"] != y["len"]:
+                            lengths[spawn].append([x["len"], y["len"]])
+                        elif not (x.get("redacted") or y.get("redacted")):
+                            by = bytes.fromhex(y["body"])
+                            offsets = {i for i in range(len(bx)) if bx[i] != by[i]}
                             if spawn is not None:
                                 offsets -= spawn_volatile(x)
                             differing[spawn].update(offsets)
@@ -217,6 +221,7 @@ def differences(native, rust, others) -> list[dict]:
                     if lengths[key]:
                         out.append({**base, "opcode": op, "kind": "length", **who,
                                     "native": [n for n, _ in lengths[key]], "rust": [r for _, r in lengths[key]]})
+                    differing[key] -= floor[key]
                     if differing[key]:
                         out.append({**base, "opcode": op, "kind": "bytes", **who, "bytes": byte_ranges(differing[key])})
     return out

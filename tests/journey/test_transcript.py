@@ -289,7 +289,7 @@ class CompareTest(unittest.TestCase):
         native = compare.phases([row("0x0001", "010203", 1)])
         b = compare.phases([row("0x0001", "040203", 1)] * 2)
         c = compare.phases([row("0x0001", "010503", 1)] * 3)
-        rust = compare.phases([row("0x0001", body, 1) for body in ("090903", "090903", "010503")])
+        rust = compare.phases([row("0x0001", "090903", 1)] * 3)
         self.assertEqual(compare.differences(native, rust, [b, c]), [])
         self.assertTrue(compare.differences(native, rust, [b]))
 
