@@ -1,6 +1,11 @@
 [Unit]
 Description=Back up the live EQEmu databases to the NAS
+# Retry a failed night (for example the NAS briefly away) every 30 minutes, at most 6 times a day.
+StartLimitIntervalSec=1d
+StartLimitBurst=6
 
 [Service]
 Type=oneshot
 ExecStart=%h/.local/bin/backup-live-db
+Restart=on-failure
+RestartSec=30min

@@ -29,6 +29,24 @@ For a scratch run, set `BACKUP_MOUNT` to a writable mountpoint and
 `BACKUP_TARGETS` to space-separated `container:database:name` entries.
 `RETAIN_DAYS` overrides the retention period.
 
+## Restore
+
+The full runbook is on the Operations site (bump-akk-stack documentation,
+"Restore the live game databases"). In short, for one day's directory:
+
+```sh
+cd /mnt/eqemu-nas/db-dumps/YYYY-MM-DD
+sha256sum -c SHA256SUMS   # no SHA256SUMS means that night failed; use another day
+docker compose -f ~/.local/share/eqemu-upstream/compose.yaml stop eqemu-server
+zstd -dc upstream-peq.sql.zst | docker exec -i eqemu-upstream-mariadb-1 \
+    sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mariadb -uroot'
+docker compose -f ~/.local/share/eqemu-upstream/compose.yaml start eqemu-server
+```
+
+Each dump carries its own `CREATE DATABASE` and `USE`, and drops and recreates
+every table. `login-eqemu_login.sql.zst` restores the same way into
+`eqemu-login-mariadb-1`. A failed night retries every 30 minutes, up to 6 times.
+
 ## Undo
 
 ```sh

@@ -50,15 +50,13 @@ for entry in "${entries[@]}"; do
     fi
 done
 
-shopt -s nullglob
-files=(*.sql.zst)
-if (( ${#files[@]} )); then
-    sha256sum -- "${files[@]}" > SHA256SUMS.partial
-    sync SHA256SUMS.partial
-    mv -T SHA256SUMS.partial SHA256SUMS
-    sync .
-fi
+# SHA256SUMS marks a day as complete: write it only when every target dumped.
+rm -f SHA256SUMS
 (( failed == 0 )) || exit 1
+sha256sum -- *.sql.zst > SHA256SUMS.partial
+sync SHA256SUMS.partial
+mv -T SHA256SUMS.partial SHA256SUMS
+sync .
 
 cd ..
 for day in ????-??-??; do
