@@ -264,6 +264,7 @@ def hold_running(run_dir: Path) -> bool:
     return any(m.get("name") == "hold" and m.get("status") == "running" for m in progress.get("milestones", []))
 
 
+# Forward the client's restart request to the hold and signal when the server is ready or the restart fails.
 def relay_restart(client, output, session, hold, deadline):
     while session.poll() is None and time.monotonic() < deadline:
         if hold.poll() is not None:

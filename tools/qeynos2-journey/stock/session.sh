@@ -7,6 +7,8 @@
 # password and, for a second client, character; Clientab when absent).
 # Env: FIGHT_CAP (s), RAT_X RAT_Y (screen position of spawn 10865, a_large_rat003, after the walk), RUN_S WALK_S (s),
 # RELOG=1 to play the log-back-in round (stock-run --relog), DISPLAY_NUM (the X display number, 99).
+# RESTART=1 starts a fresh client for round two. It writes /out/restart-request after the first client exits
+# and waits for /out/restart-done or /out/restart-failed before the next login.
 # ZONING=1 to cross into the Hills and back, CROSS_CAP (seconds per crossing, default 20).
 # Two clients (stock-run --clients 2, central-enys): PEER names the other client's character and /barrier (rw) is
 # shared. Each client touches /barrier/CHARACTER.zone, .target or .failed; AFTER_PEER=1 (the second client) waits
@@ -83,7 +85,7 @@ cross(){
   fail "$2"
 }
 
-# camp ROUND: /loc before the first camp of a relog run, /camp, then character select (the (ROUND+1)-th char select of the run).
+# Record /loc before the first of two camps. After /camp, count character selects in the current client process.
 camp(){
   r=$1
   if { [ "${RELOG:-0}" = 1 ] || [ "${RESTART:-0}" = 1 ]; } && [ $r = 1 ]; then  # where the camp leaves the client, as evidence for the relog round

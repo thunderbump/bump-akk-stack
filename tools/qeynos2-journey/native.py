@@ -94,7 +94,7 @@ def content_sql(zoning: bool = False, second_account: bool = False) -> str:
         "start_zone,bind_x,bind_y,bind_z) VALUES ({0},{1},{2},{3},{4},{4},0,{5},{6},{7},{4},{0},{1},{2})".format(
             *start, heading, F.ZONE_ID, CREATE["class"], CREATE["deity"], CREATE["race"]),
     ]
-    # Native NPCs fight back: the rat (7 per hit) killed a level 1 monk about 21 s after the routine hit
+    # Native NPCs fight back: the rat (7 per hit) killed a level 1 monk about 21 s after the monk hit it
     # (run 044525Z-c96b1a), during the camp. A rat with min/max damage 1 (0-2 a hit on the wire) keeps native
     # combat (hate list, swings, experience and loot) while the monk survives the journey. This is a fixture rule.
     sql.append(f"UPDATE npc_types SET mindmg=1, maxdmg=1 WHERE id={F.RAT_NPC_TYPE}")
