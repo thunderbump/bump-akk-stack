@@ -10,10 +10,8 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import hashlib
 import json
 import os
-import secrets
 import signal
 import subprocess
 import sys
@@ -25,16 +23,11 @@ from pathlib import Path
 import checks
 import fixture as F
 import launcher as L
-import observer as obs
 import transcript as T
-import wire as W
 from checks import CheckFailed, require
-from servertrace import Trace
+from servertrace import startup
 
 API_PORT = 18766
-# The player's resolved swings. The Rust server logs a miss from central-yzof.13 (native misses about 15 %);
-# the rat's own swings are npc_hit and npc_miss and are never counted as the player's.
-SWINGS = ("melee_hit", "melee_miss")
 # The hold variant (central-9lwd, central-ojv4.3): one hand-played stock client session, no headless journey.
 HOLD_FILE = Path("/inputs/hold.json")  # {"account", "password"}: the stock client's throwaway login
 HOLD_FILE_2 = Path("/inputs/hold2.json")  # {"account", "password", "character"}: a second stock client's login
@@ -124,7 +117,6 @@ class Api:
     def __init__(self, token: str):
         self.token = token
         self.fence = None
-        self.receipts = []
 
     def call(self, path: str, body=None, timeout=2.0):
         request = urllib.request.Request(
@@ -141,19 +133,6 @@ class Api:
         self.fence = data
         return data.get("state", data)
 
-    def command(self, name: str, operation: dict) -> dict:
-        require(self.fence is not None, "no state fence before command")
-        payload = {
-            "session": self.fence["session"],
-            "zone_epoch": self.fence["zone_epoch"],
-            "operation": operation,
-        }
-        at = time.monotonic()
-        response = self.call("commands/" + name, payload)
-        self.receipts.append({"id": name, "operation": operation, "monotonic": at, "response": response})
-        return response
-
-
 class Journey:
     def __init__(self, args):
         self.out = Path(args.output)
@@ -162,31 +141,25 @@ class Journey:
         self.server_bin = args.server
         self.client_bin = args.client
         self.maps = Path(args.maps)
-        self.variant = getattr(args, "variant", "routine")
+        self.variant = getattr(args, "variant", "hold")
         self.zoning = getattr(args, "zoning", False)
         self.hold_address = getattr(args, "hold_address", F.HOLD_ADDRESS)  # a --sealed hold: 127.0.0.1
         self.server_mode = F.VARIANTS.get(self.variant, {}).get("server_mode")  # None for native-only variants
         self.milestones = F.VARIANTS.get(self.variant, {}).get("milestones")  # native.py sets its own
         self.result = {
             "schema": "qeynos2-journey-guest/v1",
-            "variant": getattr(args, "variant", "routine"),
+            "variant": getattr(args, "variant", "hold"),
             "started_utc": utc(),
             "milestones": [],
             "first_failed_milestone": None,
             "failure": None,
             "processes": {},
-            "trace_contract_violations": [],
         }
         self.children: list[Child] = []
-        self.wire_source = None
         self.launcher_contract = getattr(args, "launcher_contract", "auto")
         self.secrets: list[str] = []
         self.api = None
-        self.facts = {}
         self.capture = None  # the application-layer transcript
-        hold = self.variant == "hold"
-        self.max_datagrams = HOLD_MAX_DATAGRAMS if hold else T.MAX_DATAGRAMS
-        self.undecoded_fails = not hold  # a hold run keeps undecoded datagrams as findings
         self.hold_watch: list = []  # the server processes a hold run requires alive
 
     # ---- plumbing -------------------------------------------------------
@@ -224,40 +197,6 @@ class Journey:
             require(time.monotonic() < deadline, f"timed out after {timeout}s: {message}")
             time.sleep(interval)
 
-    def trace(self, server: Child) -> Trace:
-        trace = Trace(server.text())
-        bad = trace.malformed()
-        if bad:
-            self.result["trace_contract_violations"] = [l.as_dict() for l in bad]
-            raise CheckFailed(f"server trace contract violation: {bad[0].raw!r} ({bad[0].problem})")
-        rejected = trace.rejections()
-        corrected = trace.gameplay("position_corrected")
-        if corrected:  # no journey sends a position the server should correct
-            raise CheckFailed(f"server corrected a position: {corrected[0].raw!r}")
-        if rejected:
-            self.result["server_rejections"] = [l.raw for l in rejected]
-            raise CheckFailed(f"server rejected gameplay input: {rejected[0].raw!r}")
-        return trace
-
-    def wire(self, predicate, message: str) -> list[dict]:
-        """Wait until the selected rows are all ACKed by the client peer."""
-        source = self.wire_source
-        require(source is not None, "no wire evidence source is running")
-
-        def attempt():
-            error = source.error
-            if error:
-                raise obs.ObserverError(f"{source.mode} evidence error: {error}")
-            rows = source.rows
-            selected = predicate(rows)
-            if not selected:
-                return None
-            try:
-                return source.correlate(selected)
-            except obs.ObserverError:
-                return None
-        return self.wait(attempt, F.WIRE_ACK_TIMEOUT, message)
-
     def run(self):
         steps = [getattr(self, "m_" + name) for name in self.milestones]
         try:
@@ -279,7 +218,6 @@ class Journey:
                         "type": type(error).__name__,
                         "message": str(error),
                         "traceback": traceback.format_exc(),
-                        "last_command_receipt": self.api.receipts[-1] if self.api and self.api.receipts else None,
                     }
                     if not isinstance(error, Exception):
                         raise
@@ -306,7 +244,6 @@ class Journey:
             self.result["status"] = (
                 "PASS" if all(F.passing(m) for m in self.result["milestones"]) and not verdict else "FAIL"
             )
-            self.result["command_receipts"] = self.api.receipts if self.api else []
             self.write_json(self.out / "guest-result.json", self.result)
         return self.result
 
@@ -315,10 +252,7 @@ class Journey:
         ports = {endpoints.login: "login", endpoints.world: "world", endpoints.zone: "zone"}
         if self.zoning:
             ports[F.HILLS_PORT] = F.HILLS_ZONE_NAME
-        if self.capture:
-            self.capture.add_ports(ports)
-        else:
-            self.capture = T.Capture(ports, self.max_datagrams)
+        self.capture = T.Capture(ports, HOLD_MAX_DATAGRAMS)
 
     def save_transcript(self) -> None:
         capture, self.capture = self.capture, None
@@ -329,17 +263,9 @@ class Journey:
         self.result["transcript"] = {"file": str(path.relative_to(self.out)), "rows": len(rows),
                                      "datagrams": len(capture.datagrams), "undecoded": undecoded,
                                      "dropped": capture.dropped, "rcvbuf": capture.rcvbuf,
-                                     "error": capture.error or (f"{undecoded} undecoded datagrams"
-                                                                if undecoded and self.undecoded_fails else None)}
+                                     "error": capture.error}
 
     def cleanup(self):
-        if self.wire_source:
-            try:
-                snap = self.wire_source.snapshot()
-                self.save_evidence("wire-final", snap)
-            except Exception as error:  # evidence only
-                self.result["wire_snapshot_error"] = repr(error)
-            self.wire_source = None
         for child in reversed(self.children):
             if child.exit is None:
                 try:
@@ -375,8 +301,7 @@ class Journey:
         self.children.append(server)
 
         def ready():
-            trace = self.trace(server)
-            return trace if trace.endpoints() and len(trace.lines) >= 2 else None
+            return startup(server.text())
 
         trace = self.wait(ready, F.SERVER_START_TIMEOUT, f"{name} endpoint and load lines", watch=[server])
         return server, trace
@@ -427,49 +352,8 @@ class Journey:
         if self.contract_required():
             require(not problems, f"{client.name} launcher readiness: {problems}")
 
-    def check_exit_line(self, client: Child, code: int, *, status: str, command_id=None, reason=None,
-                        observed=None, check_reason=False) -> None:
-        parsed = L.parse(client.stdout(F.STDOUT_LIMIT) if self.contract_required() else client.stdout()[:F.STDOUT_LIMIT])
-        problems = L.exit_problems(parsed, code, status=status, command_id=command_id, reason=reason,
-                                   observed=observed, check_reason=check_reason)
-        self.result.setdefault("launcher", {})[client.name + "_exit"] = {
-            "exit": parsed["exit"], "code": code, "problems": problems}
-        if self.contract_required():
-            require(not problems, f"{client.name} launcher exit: {problems}")
-
-    def entry_stages(self, server: Child, evidence: dict) -> str:
-        # Client Ready can precede the server's final entry line by a tick.
-        def complete():
-            trace = self.trace(server)
-            return trace if trace.of("entry", stage="client_ready") else None
-
-        trace = self.wait(complete, 2.0, "server entry stage client_ready", watch=[server])
-        entries = trace.entry()
-        evidence["server_entry"] = [l.raw for l in entries]
-        require([l.stage for l in entries] == list(F.ENTRY_STAGES), f"entry stages {[l.stage for l in entries]}")
-        require(len({l.attempt for l in entries}) == 1, "entry stages span attempts")
-        require(all(l.outcome == "ok" for l in entries), "entry stage not ok")
-        return entries[0].attempt
-
-    def self_spawn(self, message: str) -> dict:
-        def spawn(rows):
-            return [r for r in checks.unique_replies(rows, "0x5089") if not r.get("npc")]  # not an NPC spawn
-        proof = self.wire(spawn, message)
-        require(len(proof) == 1, f"{len(proof)} self spawns")
-        return proof[0]
-
-    # ---- milestones ------------------------------------------------------
-    def m_observer_self_check(self, ev):
-        self.logs.mkdir(mode=0o700)
-        self.evidence_dir.mkdir(mode=0o700)
-        result = obs.self_check(F.CHARACTER)
-        ev["status"] = result["status"]
-        ev["file"] = self.save_evidence("observer-self-check", result)
-
-    def hold_login(self, user: str, password: str) -> tuple[str, str]:
-        """A hold run's account and password, which the host chose for the stock client; else the given ones."""
-        if self.variant != "hold":
-            return user, password
+    @staticmethod
+    def hold_login():
         hold = json.loads(HOLD_FILE.read_text())
         return hold["account"], hold["password"]
 
@@ -501,11 +385,8 @@ class Journey:
         ev["stop_utc"] = utc()
 
     def m_server_start(self, ev):
-        user, password = self.hold_login(
-            "jrny" + secrets.token_hex(8),
-            secrets.token_hex(24))
-        token = secrets.token_hex(32)
-        self.secrets = [user, password, token]
+        user, password = self.hold_login()
+        self.secrets = [user, password]
         private = Path("/tmp/journey")
         private.mkdir(mode=0o700)
         self.credentials = private / "credentials"
@@ -520,255 +401,24 @@ class Journey:
             pose = self.state_dir / F.POSE_FILE
             pose.write_text(f"{F.POSE_FORMATS[-1]} {F.CHARACTER} {F.ZONE_ID} {x:g} {y:g} {z:g} {heading} 0\n")
             pose.chmod(0o600)
-        map_bytes = (self.maps / "qeynos2.map").read_bytes()
-        self.geometry_digest = "sha256:" + hashlib.sha256(map_bytes).hexdigest()
-        self.profile_path = private / "client-profile.json"
-        self.profile = {
-            "login": {"login_host": "127.0.0.1", "login_port": 0, "world_port": 0,
-                      "username": user, "password": password, "character_name": F.CHARACTER},
-            "expected_world": {"name": F.WORLD_NAME, "host": F.WORLD_HOST},
-            "api_port": API_PORT,
-            "control_token": token,
-            "maps_dir": str(self.maps),
-        }
-        self.api = Api(token)
         server, trace = self.start_server("server1")
         self.server = server
-        endpoints = trace.endpoints()
+        endpoints, load = trace
         ev["endpoints"] = endpoints.raw
         require(endpoints.zone_id == F.ZONE_ID, f"zone_id {endpoints.zone_id}")
         if self.variant == "hold":  # the host publishes these ports; the stock client always uses world 9000
             ports = (endpoints.login, endpoints.world, endpoints.zone)
             require(ports == F.NATIVE_PORTS, f"hold ports {ports}, want {F.NATIVE_PORTS}")
             self.hold_watch = [server]
-        load = trace.lines[1]
         ev["load"] = load.raw
-        require(load.kind == "persistence" and load.stage == "load" and load.outcome == outcome,
+        require(load.outcome == outcome,
                 "zoning pose file did not report load ok" if self.zoning else
                 "empty state directory did not report load seeded")
-        require(load.fields["character"] == F.CHARACTER and int(load.fields["zone"]) == F.ZONE_ID
-                and load.xyz() == list(start) and int(load.fields["heading"]) == heading,
+        require(load.character == F.CHARACTER and load.zone == F.ZONE_ID
+                and load.xyz == start and load.heading == heading,
                 f"seed pose {load.raw}")
         self.endpoints = endpoints
-        self.start_observer()
         self.start_transcript(endpoints)
-
-    def start_observer(self):
-        self.wire_source = W.ObserverSource(self.endpoints.zone, F.CHARACTER)
-        require(self.wire_source.error is None, f"observer: {self.wire_source.error}")
-
-    def m_entry(self, ev):
-        self.client = self.start_client("client1", self.endpoints)
-        state = self.await_ready(self.server, self.client)
-        ev["client_ready"] = {k: state.get(k) for k in ("phase", "zone", "geometry", "self")}
-        self.attempt = self.entry_stages(self.server, ev)
-        ev["attempt"] = self.attempt
-        self.player = state["self"]["id"]
-        spawn = self.self_spawn("first self spawn ACKed")
-        ev["self_spawn"] = spawn
-        require(spawn["reply"]["entity"] == state["self"]["id"], f"self spawn entity {spawn['reply']['entity']}")
-        x, y, z = F.SEED_XYZ
-        require(spawn["reply"]["position"] == [x, y, z + F.SELF_SPAWN_Z_LIFT], f"spawn {spawn['reply']['position']}")
-        require(spawn["reply"]["heading"] == F.SEED_HEADING, "spawn heading")
-        self.start_state = state
-
-    def m_move(self, ev):
-        require(self.start_state["self"]["position"][:2] == list(F.SEED_XYZ[:2]),
-                f"client start {self.start_state['self']['position']}")
-        self.api.command("journey-move-1", F.MOVE)
-        moved_at = time.monotonic()
-        seen_active = False
-
-        # Never truncate the lease: wait for the client to start and then end
-        # the movement on its own before the explicit stop.
-        def expired():
-            nonlocal seen_active
-            active = self.api.state()["self"]["motion_active"]
-            seen_active = seen_active or active
-            lease_over = time.monotonic() - moved_at >= F.MOVE["duration_ms"] / 1000
-            return lease_over and not active
-
-        self.wait(expired, F.MOTION_EXPIRE_TIMEOUT + F.MOVE["duration_ms"] / 1000,
-                  "client movement lease expiry", interval=0.02, watch=[self.server, self.client])
-        ev["lease_seconds"] = round(time.monotonic() - moved_at, 3)
-        ev["client_motion_observed_active"] = seen_active
-        require(seen_active, "client never reported the movement active")
-        trace = self.wait(lambda: (t := self.trace(self.server)).gameplay("moved") and t,
-                          F.STOP_TIMEOUT, "server moved sample", watch=[self.server, self.client])
-        ev["first_moved"] = trace.gameplay("moved")[0].raw
-        # A client that reports its resting position itself can make the
-        # server report stop before the explicit stop command.
-        ev["stopped_before_stop_command"] = bool(self.trace(self.server).gameplay("stopped"))
-
-    def m_stop(self, ev):
-        self.api.command("journey-stop-1", {"kind": "stop"})
-        stop_at = time.monotonic()
-        self.wait(lambda: self.trace(self.server).gameplay("stopped"), F.STOP_TIMEOUT,
-                  "server stopped sample", watch=[self.server, self.client])
-        ev["stop_seconds"] = round(time.monotonic() - stop_at, 3)
-        time.sleep(F.STOP_QUIET)
-        trace = self.trace(self.server)
-        lines = trace.gameplay("moved", "stopped")
-        ev["server_samples"] = [l.raw for l in lines]
-        moves, stop = checks.ordered_movement(lines, self.attempt, F.SEED_XYZ)
-        self.stop_line = stop
-        self.stop_samples = [l.raw for l in lines]
-        # Accepted samples draw no reply (native, and bump-eqemu-rust from PR 22): none may be on the wire.
-        require(self.wire_source.error is None, f"observer: {self.wire_source.error}")
-        echoes = checks.no_self_updates(self.wire_source.rows, self.player)
-        ev["self_updates"] = echoes
-        require(not echoes, f"server sent the player {len(echoes)} reliable OP_ClientUpdate for accepted samples")
-        state = self.api.state()
-        ev["client_prediction"] = state["self"]
-        require(not state["self"]["motion_active"], "client still moving after stop")
-        self.stopped_state = state
-
-    def m_target(self, ev):
-        rats = F.fixture_rats(self.stopped_state["nearby"]["entities"])
-        require(len(rats) == 1, f"{len(rats)} live rats in received roster")
-        rat = rats[0]
-        self.rat = rat["id"]
-        ev["roster_target"] = rat
-        self.api.command("journey-target-1", {"kind": "target", "entity_id": rat["id"]})
-        line = self.wait(lambda: self.trace(self.server).gameplay("targeted"), F.TARGET_TIMEOUT,
-                         "server targeted line", watch=[self.server, self.client])[0]
-        ev["server"] = line.raw
-        require(line.attempt == self.attempt and int(line.fields["entity_id"]) == rat["id"]
-                and int(line.fields["incarnation"]) == F.RAT_INCARNATION
-                and int(line.fields["spawn_id"]) == F.RAT_SPAWN_ID
-                and int(line.fields["npc_type"]) == F.RAT_NPC_TYPE, f"target identity {line.raw}")
-        rat_id = rat["id"]
-        # Native answers OP_TargetMouse without OP_TargetCommand (native run 052320Z-24e45f), and from
-        # bump-eqemu-rust PR 23 so does the Rust zone: the client keeps its own target.
-        self.wait(lambda: self.api.state()["self"]["target_id"] == rat_id, F.TARGET_TIMEOUT, "client target set",
-                  watch=[self.server, self.client])
-        self.require_no_target_command(ev)
-
-    def require_no_target_command(self, ev) -> None:
-        """The server sent no OP_TargetCommand (0x58e2) this session, by a healthy observer."""
-        require(self.wire_source.error is None, f"{self.wire_source.mode} evidence error: {self.wire_source.error}")
-        sent = [r["sequence"] for r in checks.unique_replies(self.wire_source.rows, "0x58e2")]
-        ev["target_commands"] = sent
-        require(not sent, f"server sent OP_TargetCommand (sequences {sent}); native sends none")
-
-    def m_hit(self, ev):
-        attack_at = time.monotonic()
-        self.api.command("journey-attack-1", {"kind": "attack", "lease_ms": F.ATTACK_LEASE_MS})
-        try:
-            try:
-                self.wait(lambda: self.trace(self.server).gameplay(*SWINGS), F.HIT_TIMEOUT,
-                          "server melee_hit or melee_miss", interval=0.02, watch=[self.server, self.client])
-            except CheckFailed:
-                pass  # verdict below; attack_off is still sent
-        finally:
-            self.api.command("journey-attack-off-1", {"kind": "attack_off"})
-        time.sleep(max(0.0, attack_at + F.ATTACK_OBSERVE - time.monotonic()))
-        ev["observation_seconds"] = round(time.monotonic() - attack_at, 3)
-        trace = self.trace(self.server)
-        melee = trace.gameplay("attack_armed", *SWINGS, "melee_refused", "attack_off")
-        ev["server"] = [l.raw for l in melee]
-        swings = trace.gameplay(*SWINGS)
-        # One resolved swing: native (and the Rust server from central-yzof.13) can miss it.
-        require(len(swings) == 1, f"{len(swings)} resolved swings "
-                                  f"(refused: {[l.raw for l in trace.gameplay('melee_refused')]})")
-        swing = swings[0]
-        require(swing.attempt == self.attempt and int(swing.fields["source_entity"]) == self.player
-                and int(swing.fields["target_entity"]) == self.rat
-                and int(swing.fields["incarnation"]) == F.RAT_INCARNATION, f"swing attribution {swing.raw}")
-        hits = [swing] if swing.outcome == "melee_hit" else []
-        misses = [swing] if swing.outcome == "melee_miss" else []
-        expected = None
-        if hits:
-            damage = int(swing.fields["damage"])
-            before, after = int(swing.fields["hp_before"]), int(swing.fields["hp_after"])
-            require(int(swing.fields["spawn_id"]) == F.RAT_SPAWN_ID
-                    and int(swing.fields["npc_type"]) == F.RAT_NPC_TYPE, f"hit attribution {swing.raw}")
-            low, high = F.DAMAGE_RANGE
-            require(low <= damage <= high and before == F.RAT_MAX_HP and after == before - damage,
-                    f"hit arithmetic {swing.raw}")
-            expected = checks.hp_percent(after, F.RAT_MAX_HP)
-        ev["swing"] = swing.outcome
-        require([l for l in trace.gameplay("attack_off") if l.index > swing.index],
-                "server logged no attack_off after the swing")
-        state = self.api.state()
-        require(not state["self"]["attack_on"], "client attack still on")
-        def effects(rows):
-            damage_rows = [r for r in checks.player_damage(rows, self.player) if r["target"] == self.rat]
-            health_rows = [r for r in checks.unique_replies(rows, "0x37b1") if r["entity"] == self.rat]
-            landed = expected is None or any(h["percent"] == expected for h in health_rows)
-            return damage_rows + health_rows if damage_rows and landed else None
-
-        proof = self.wire(effects, "the swing's replies ACKed")
-        checks.melee_wire(hits, proof, player=self.player, rat=self.rat, max_hp=F.RAT_MAX_HP, misses=misses)
-        ev["wire"] = proof
-        # A target reply the server queued before its trace line is on the wire by the later ACKed swing.
-        self.require_no_target_command(ev)
-        if not hits:
-            return
-        needle = f"EQ: combat: {F.CHARACTER} hits "
-        applied = self.wait(lambda: [l for l in self.client.text().splitlines()
-                                     if needle in l and f"for {damage} damage" in l],
-                            F.TARGET_TIMEOUT, "client combat log hit")
-        ev["client_application"] = applied
-
-    def m_camp(self, ev):
-        # Final session-1 combat count: a late duplicate reply fails here.
-        trace = self.trace(self.server)
-        checks.combat_replies_match(self.wire_source.rows, trace.gameplay("melee_hit"), trace.gameplay("melee_miss"),
-                                    player=self.player)
-        # End of session 1: no inventory transaction is blocked, read just before
-        # the camp and again once the camp has started.
-        ev["transactions_at_session_end"] = checks.transactions_unblocked(self.api.state())
-        camp_at = time.monotonic()
-        self.api.command("journey-camp-1", {"kind": "camp"})
-        try:
-            during = self.api.state()
-        except (OSError, ValueError) as error:  # the client may already be logging out
-            ev["transactions_during_camp"] = {"read_error": repr(error)[:200]}
-        else:
-            ev["transactions_during_camp"] = checks.transactions_unblocked(during)
-        deadline = camp_at + F.CAMP_TIMEOUT
-        while True:
-            code = self.client.process.poll()
-            if code is not None:
-                break
-            if time.monotonic() > deadline:
-                raise CheckFailed(f"client did not exit within {F.CAMP_TIMEOUT}s of camp")
-            time.sleep(0.1)
-        exit_at = time.monotonic()
-        self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
-        ev["client_exit"] = {"exit": code, "seconds": round(exit_at - camp_at, 3), "signal_sent": None}
-        require(code == 0, f"client exited {code} after camp")
-        # The server closes the session right after OP_Logout, as native does (bump-eqemu-rust PR 37,
-        # central-ojv4.1), so the client records server_disconnect, as in the native journey.
-        self.check_exit_line(self.client, code, status="camped", command_id="journey-camp-1",
-                             observed="server_disconnect", check_reason=True)
-        require(self.server.alive(), "server exited during camp")
-        trace = self.wait(lambda: (t := self.trace(self.server)).persistence("save") and t, 2.0,
-                          "server save line", watch=[self.server])
-        ev["server"] = [l.raw for l in trace.lines if l.kind == "persistence" or (l.outcome or "").startswith("camp")]
-        camp = trace.gameplay("camp_started", "camp_completed", "camp_canceled", "camp_incomplete",
-                              "camp_interrupted", "logout_without_camp")
-        saves = trace.persistence("save")
-        require([l.outcome for l in camp] == ["camp_started", "camp_completed"],
-                f"camp sequence {[l.raw for l in camp]}")
-        require(len(saves) == 1 and saves[0].outcome == "ok", f"save {[l.raw for l in saves]}")
-        require(camp[0].index < camp[1].index < saves[0].index, "camp/save lines out of order")
-        require(all(l.attempt == self.attempt for l in camp + saves), "camp/save on another attempt")
-        # The movement record must be unchanged since stop (no late duplicate stop or move).
-        samples = [l.raw for l in trace.gameplay("moved", "stopped")]
-        require(samples == self.stop_samples, f"server samples changed after stop: {samples}")
-        pose_file = self.state_dir / F.POSE_FILE
-        raw = pose_file.read_bytes()
-        pose = checks.parse_pose(raw)
-        ev["saved_pose"] = {"raw_ascii": raw.decode(), "sha256": hashlib.sha256(raw).hexdigest(),
-                            "mode": oct(pose_file.stat().st_mode & 0o777)}
-        require(pose["format"] in F.POSE_FORMATS and pose["character"] == F.CHARACTER and pose["zone"] == F.ZONE_ID,
-                "pose record identity")
-        require(checks.pose_line_matches(saves[0], pose), "save line differs from pose file")
-        require(pose["xyz"] == self.stop_line.xyz(), f"saved {pose['xyz']} != stop {self.stop_line.xyz()}")
-        require(pose["xyz"] != list(F.SEED_XYZ), "saved pose equals seed")
-        self.pose, self.pose_raw = pose, raw
 
     def restart_server(self, ev):
         self.server.exit = self.server.stop(F.SERVER_STOP_TIMEOUT)
@@ -777,48 +427,12 @@ class Journey:
         require(self.server.exit["group_absent"], "first processes remain")
         server, trace = self.start_server("server2")
         self.server = server
-        endpoints = trace.endpoints()
+        endpoints, load = trace
         ev["endpoints"] = endpoints.raw
-        load = trace.lines[1]
         ev["load"] = load.raw
-        require(load.kind == "persistence" and load.stage == "load" and load.outcome == "ok", f"load {load.raw}")
+        require(load.outcome == "ok", f"load {load.raw}")
         require(endpoints == self.endpoints, "server ports changed on restart")
         self.hold_watch[:] = [server]
-
-    def m_relog(self, ev):
-        self.client = self.start_client("client2", self.endpoints)
-        state = self.await_ready(self.server, self.client)
-        ev["client_ready"] = {k: state.get(k) for k in ("phase", "zone", "geometry", "self")}
-        ev["attempt"] = self.entry_stages(self.server, ev)
-        spawn = self.self_spawn("relog self spawn ACKed")
-        ev["self_spawn"] = spawn
-        require(spawn["reply"]["entity"] == state["self"]["id"], f"relog self spawn entity {spawn['reply']['entity']}")
-        x, y, z = self.pose["xyz"]
-        require(spawn["reply"]["position"] == [x, y, z + F.SELF_SPAWN_Z_LIFT]
-                and spawn["reply"]["heading"] == self.pose["heading"],
-                f"relog spawn {spawn['reply']['position']} heading {spawn['reply']['heading']}")
-        # With the lifted spawn the client settles on the ground itself: feet at 0.45 over Qeynos2's field, as on
-        # native (run 20261130T064844Z-592e84). X and Y are the saved pose exactly; z within a unit of its feet.
-        feet = state["self"]["position"]
-        require(feet[:2] == [x, y] and abs(feet[2] - (z - F.CLIENT_FEET_OFFSET)) <= 1.0, f"client feet {feet}")
-        require((self.state_dir / F.POSE_FILE).read_bytes() == self.pose_raw, "pose file changed after reload")
-        ev["transactions_at_session_end"] = checks.transactions_unblocked(self.api.state())
-        # Fast logout for a disposable fixture: SIGTERM -> exit 0, signal_logout.
-        before_sigterm = len(self.trace(self.server).lines)
-        self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
-        ev["client2_sigterm_exit"] = self.client.exit
-        require(self.client.exit["signal_sent"] == "SIGTERM", f"client2 needed {self.client.exit['signal_sent']}")
-        # OP_Logout closes the session at once, as native's Handle_OP_Logout does (bump-eqemu-rust PR 37).
-        self.check_exit_line(self.client, self.client.exit["exit"], status="signal_logout",
-                             observed="server_disconnect", check_reason=True)
-        if self.contract_required():
-            require(self.client.exit["exit"] == 0, f"client2 SIGTERM exit {self.client.exit['exit']}")
-            # The server saw the logout the client says it sent.
-            logout = self.wait(lambda: [l for l in self.trace(self.server).gameplay("logout_without_camp")
-                                        if l.index >= before_sigterm and l.attempt == ev["attempt"]], F.TARGET_TIMEOUT,
-                               "server logout_without_camp after SIGTERM", watch=[self.server])
-            ev["server_logout"] = [l.raw for l in logout]
-
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
@@ -826,7 +440,7 @@ def main(argv=None) -> int:
     parser.add_argument("--server", required=True)
     parser.add_argument("--client", required=True)
     parser.add_argument("--maps", required=True)
-    parser.add_argument("--variant", choices=sorted(F.VARIANTS), default="routine")
+    parser.add_argument("--variant", choices=sorted(F.VARIANTS), default="hold")
     parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
                         help="hold only: the address the server advertises (127.0.0.1 for a sealed hold)")
     parser.add_argument("--zoning", action="store_true")

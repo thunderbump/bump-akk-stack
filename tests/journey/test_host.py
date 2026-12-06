@@ -59,17 +59,7 @@ class Inputs(unittest.TestCase):
         identity = host.stage_inputs(self.args(allow_unpinned_maps=True), self.run_dir)
         self.assertIsNone(identity["client"]["validation_pin"])
         roles = {v["role"] for v in F.VALIDATION_CLIENTS.values()}
-        self.assertEqual(roles, {"routine", "older_client_check", "previous_routine", "historical"})
-        self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v["role"] == "routine"],
-                         ["eb68b874a8cc2eb785511f712b4a572e23616e1c"])
-        self.assertEqual([v["revision"] for v in F.VALIDATION_CLIENTS.values() if v["role"] == "previous_routine"],
-                         ["4e01bd7345576ef511e86f928a5015eeed828653"])
-        contract = [v["revision"] for v in F.VALIDATION_CLIENTS.values() if v.get("launcher_contract")]
-        self.assertEqual(contract, ["eb68b874a8cc2eb785511f712b4a572e23616e1c", "4e01bd7345576ef511e86f928a5015eeed828653", "fb883ca5fcf02806fce18a5b4902f7f3fb87a3a9",
-                                    "ca15a3941a90742aa4425f0b2a2ddb7a6e0c8d38",
-                                    "a297c1a2491590dc31f8bfd0fb0a525c45855d4e",
-                                    "ab56712f65c455990b4d05d882da733a5347e584",
-                                    "1097f4689e4889c59fba7a1244d962c353406b31"])
+        self.assertEqual(roles, {"native_seed"})
 
     def test_missing_inputs(self):
         with self.assertRaises(host.UsageError):
@@ -105,7 +95,7 @@ class Table(unittest.TestCase):
         table = host.milestone_table(guest, pre, True)
         self.assertEqual([m["name"] for m in table], list(F.MILESTONES))
         self.assertEqual(table[1]["status"], "not_run")
-        self.assertEqual(table[3]["status"], "fail")
+        self.assertEqual(table[2]["status"], "fail")
         self.assertEqual(table[-1]["status"], "pass")
         self.assertEqual(host.milestone_table(None, pre, None)[-1]["status"], "not_run")
 
@@ -209,6 +199,12 @@ class RunVerdict(unittest.TestCase):
 
     def run_with(self, **scenario):
         FakeContainer.scenario = scenario
+        if "--stock-client" not in self.argv:
+            stock = self.root / "stock"
+            stock.mkdir(exist_ok=True)
+            for name in host.STOCK_CLIENT_FILES:
+                (stock / name).touch()
+            self.argv += ["--stock-client", str(stock), "--server-revision", "a" * 40]
         code = quiet(host.main, self.argv)
         result = json.loads(next((self.root / "runs").glob("*/result.json")).read_text())
         return code, result
@@ -246,7 +242,7 @@ class RunVerdict(unittest.TestCase):
 
     def test_zoning_needs_a_sealed_hold(self):
         hold = ["--variant", "hold", "--stock-client", str(self.root / "stock")]
-        for extra in ([], hold):
+        for extra in (hold,):
             with self.subTest(extra=extra):
                 with contextlib.redirect_stdout(io.StringIO()) as stdout:
                     code = host.main(self.argv + extra + ["--zoning"])
@@ -336,9 +332,9 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual((code, result["status"], result["first_failed_milestone"]), (0, "PASS", None))
 
     def test_journey_failure(self):
-        code, result = self.run_with(guest=guest_result("FAIL", "camp"),
+        code, result = self.run_with(guest=guest_result("FAIL", "hold"),
                                      run={"exit": 1, "oom_killed": False, "timed_out": False})
-        self.assertEqual((code, result["first_failed_milestone"]), (host.EXIT_FAIL, "camp"))
+        self.assertEqual((code, result["first_failed_milestone"]), (host.EXIT_FAIL, "hold"))
         self.assertEqual(result["failure"]["message"], "boom")
 
     def test_oom_or_timeout_never_passes(self):
@@ -355,12 +351,12 @@ class RunVerdict(unittest.TestCase):
     def test_crash_names_running_milestone(self):
         progress = {"milestones": [{"name": "observer_self_check", "status": "pass"},
                                    {"name": "server_start", "status": "pass"},
-                                   {"name": "entry", "status": "running"}]}
+                                   {"name": "hold", "status": "running"}]}
         code, result = self.run_with(progress=progress, run={"exit": 137, "oom_killed": True, "timed_out": False})
-        self.assertEqual((code, result["first_failed_milestone"]), (host.EXIT_ENVIRONMENT, "entry"))
+        self.assertEqual((code, result["first_failed_milestone"]), (host.EXIT_ENVIRONMENT, "hold"))
         statuses = {m["name"]: m["status"] for m in result["milestones"]}
         self.assertEqual(statuses["environment"], "pass")
-        self.assertEqual(statuses["entry"], "fail")
+        self.assertEqual(statuses["hold"], "fail")
 
     def test_cleanup_incomplete_exit_4_with_result(self):
         FakeDaemon.stop_complete = False
@@ -409,7 +405,8 @@ class Cli(unittest.TestCase):
     def test_usage_exit_writes_result(self):
         with tempfile.TemporaryDirectory() as tmp:
             code = quiet(host.main, ["--state-root", tmp, "run", "--server", "/nonexistent", "--client",
-                                     "/nonexistent", "--maps", tmp, "--output-root", tmp + "/runs"])
+                                     "/nonexistent", "--maps", tmp, "--stock-client", tmp, "--server-revision", "a" * 40,
+                                     "--output-root", tmp + "/runs"])
             self.assertEqual(code, host.EXIT_USAGE)
             results = list(Path(tmp, "runs").glob("*/result.json"))
             self.assertEqual(len(results), 1)
@@ -491,18 +488,17 @@ class NativeVariants(unittest.TestCase):
 
     def test_full_population_content_sql(self):
         import native
-        self.assertEqual(native.content_sql("hold"), self.HOLD_CONTENT_SQL)
-        self.assertEqual(native.content_sql("routine"), self.HOLD_CONTENT_SQL.rsplit("\n", 2)[0] + "\n")
+        self.assertEqual(native.content_sql(), self.HOLD_CONTENT_SQL)
 
     def test_zoning_content_sql_moves_the_start_and_sets_up_the_hills_rat(self):
         import native
         zoning_seed = self.ZONING_CONTENT_SQL.replace("-925.0,1194.0,3.125", "-625.0,1300.0,3.125")
-        self.assertEqual(native.content_sql("hold", zoning=True), zoning_seed)
+        self.assertEqual(native.content_sql(zoning=True), zoning_seed)
         self.assertEqual(F.ZONING_FIXTURE["hills"]["rat"]["damage"], [1, 1])
 
     def test_two_account_zoning_content_sql_seeds_both_monks_at_the_normal_start(self):
         import native
-        self.assertEqual(native.content_sql("hold", zoning=True, second_account=True),
+        self.assertEqual(native.content_sql(zoning=True, second_account=True),
                          self.ZONING_CONTENT_SQL)
 
     def test_two_account_zoning_moves_only_clientab_after_both_seeds_and_verifies_the_row(self):
@@ -548,7 +544,6 @@ class NativeVariants(unittest.TestCase):
             journey = native.NativeJourney(args)
             self.assertEqual(journey.milestones, F.NATIVE_VARIANTS[variant])
             self.assertEqual(journey.address, F.HOLD_ADDRESS if variant == "hold" else "127.0.0.1")
-            self.assertEqual(journey.undecoded_fails, variant != "hold")
 
     def test_a_sealed_hold_advertises_loopback(self):
         import native  # noqa: E402
@@ -569,8 +564,6 @@ class NativeVariants(unittest.TestCase):
                 second.write_text(json.dumps({"account": "stockcap2", "password": "p2", "character": "Clientcd"}))
                 self.assertEqual(journey.credentials_text("stockcap", "p1"), "stockcap\np1\nstockcap2\np2\n")
                 self.assertIn("p2", journey.secrets)
-                routine = guest.Journey(argparse.Namespace(**{**vars(args), "variant": "routine"}))
-                self.assertEqual(routine.credentials_text("u", "w"), "u\nw\n")  # only a hold reads hold2.json
             finally:
                 guest.HOLD_FILE_2 = saved
 
@@ -581,12 +574,7 @@ class NativeVariants(unittest.TestCase):
             hold.write_text(json.dumps({"account": "stockcap", "password": "p"}))
             saved, guest.HOLD_FILE = guest.HOLD_FILE, hold
             try:
-                for variant, want in (("hold", ("stockcap", "p")), ("routine", ("u", "w"))):
-                    args = argparse.Namespace(output="/out", server="/s", client="/c", maps="/m", variant=variant)
-                    journey = guest.Journey(args)
-                    self.assertEqual(journey.hold_login("u", "w"), want)
-                    self.assertEqual(journey.max_datagrams,
-                                     guest.HOLD_MAX_DATAGRAMS if variant == "hold" else transcript.MAX_DATAGRAMS)
+                self.assertEqual(guest.Journey.hold_login(), ("stockcap", "p"))
             finally:
                 guest.HOLD_FILE = saved
 

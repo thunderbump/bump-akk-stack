@@ -18,7 +18,6 @@ class Parse(unittest.TestCase):
         parsed = L.parse("API_PORT=18766\n" + READY + "\n" + CAMPED + "\n")
         self.assertEqual(parsed["problems"], [])
         self.assertEqual(L.ready_problems(parsed, api_port=18766, session="8-123", zone_epoch=1), [])
-        self.assertEqual(L.exit_problems(parsed, 0, status="camped", command_id="journey-camp-1"), [])
 
     def test_contract_violations(self):
         cases = {
@@ -59,26 +58,6 @@ class Parse(unittest.TestCase):
         many = L.parse("noise\n" * 500)
         self.assertEqual(len(many["problems"]), L.MAX_PROBLEMS + 1)
         self.assertIn("480 more problems", many["problems"][-1])
-
-    def test_reason_and_observed(self):
-        parsed = L.parse("API_PORT=18766\n" + READY + "\n" + CAMPED + "\n")
-        self.assertEqual(L.exit_problems(parsed, 0, status="camped", observed="camp_timer_completed_logout_sent",
-                                         check_reason=True), [])
-        self.assertTrue(L.exit_problems(parsed, 0, status="camped", observed="logout_sent"))
-        self.assertTrue(L.exit_problems(parsed, 0, status="camped", reason="camp"))
-        zone = L.parse('API_PORT=18766\nEQOXIDE_EXIT {"status":"login_failed","reason":"zone_entry",'
-                       '"command_id":null,"observed":null,"clock_ms":900}\n')
-        self.assertTrue(L.exit_problems(zone, 4, status="login_failed", check_reason=True))
-
-    def test_exit_code_must_match_status(self):
-        parsed = L.parse("API_PORT=18766\n" + READY + "\n" + CAMPED + "\n")
-        self.assertTrue(L.exit_problems(parsed, 4, status="camped"))
-        self.assertTrue(L.exit_problems(parsed, 0, status="signal_logout"))
-        self.assertTrue(L.exit_problems(parsed, 0, status="camped", command_id="other"))
-        failed = L.parse('API_PORT=18766\nEQOXIDE_EXIT {"status":"login_failed","reason":"credentials",'
-                         '"command_id":null,"observed":null,"clock_ms":900}\n')
-        self.assertEqual(L.exit_problems(failed, 4, status="login_failed"), [])
-        self.assertTrue(L.exit_problems(L.parse("API_PORT=18766\n"), 0, status="camped"))  # no EXIT
 
     def test_ready_must_agree_with_state(self):
         parsed = L.parse("API_PORT=18766\n" + READY + "\n")

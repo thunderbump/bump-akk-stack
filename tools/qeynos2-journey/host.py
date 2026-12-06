@@ -35,7 +35,7 @@ import compare  # noqa: E402
 import fixture as F  # noqa: E402
 
 REPO = HERE.parent.parent
-HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "wire.py", "launcher.py",
+HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "launcher.py",
                  "transcript.py", "native.py")
 DEFAULT_STATE_ROOT = Path.home() / ".local/state/eqemu-rust-journey"
 DEFAULT_IMAGE = "sha256:630e294d6568c1b5f253f2967c5704b52ee3d0e5f73db0ba2ab01de77e71e873"
@@ -447,7 +447,7 @@ def fixture_identity() -> dict:
     return {
         "mode": F.SERVER_MODE, "character": F.CHARACTER, "zone_id": F.ZONE_ID, "zone": F.ZONE_NAME,
         "seed_xyz": list(F.SEED_XYZ), "seed_heading": F.SEED_HEADING, "rat_spawn_id": F.RAT_SPAWN_ID,
-        "rat_npc_type": F.RAT_NPC_TYPE, "move": F.MOVE, "pinned_maps": F.PINNED_MAPS,
+        "rat_npc_type": F.RAT_NPC_TYPE, "pinned_maps": F.PINNED_MAPS,
     }
 
 
@@ -471,7 +471,7 @@ def read_guest_json(path: Path) -> dict | None:
 
 
 def milestone_table(guest_rows: list[dict] | None, pre: dict, cleanup_ok: bool | None,
-                    variant: str = "routine", native: bool = False) -> list[dict]:
+                    variant: str = "hold", native: bool = False) -> list[dict]:
     table = []
     for name in F.HOST_PRE:
         table.append(pre.get(name, {"name": name, "status": "not_run"}))
@@ -507,14 +507,14 @@ def hold_manifest(result: dict, guest_rows) -> dict:
         "native": {k: native.get(k) for k in ("source", "binaries", "manifest_sha256", "perl_image")} if native else None,
         "dump_sha256": native.get("db_sha256"),
         "native_rules": result.get("native_rules") or [],
-        "rust": {"revision": rust.get("revision"), "sha256": rust.get("sha256"), "pin": result.get("server_pin")}
+        "rust": {"revision": rust.get("revision"), "sha256": rust.get("sha256")}
         if rust else None,
         "stack": {k: result["harness"].get(k) for k in ("commit", "dirty")},
         "sealed": result.get("sealed"),
         "fixture": F.HOLD_FIXTURE,
         **({"zoning_fixture": F.ZONING_FIXTURE} if result.get("zoning") else {}),
         "published": ((result.get("environment") or {}).get("daemon") or {}).get("published"),
-        "hold": {k: (hold.get("evidence") or {}).get(k) for k in ("address", "ready_utc", "stop_utc", "restart")},
+        "hold": {k: (hold.get("evidence") or {}).get(k) for k in ("address", "ready_utc", "stop_utc", "restart") if k in (hold.get("evidence") or {})},
         "transcript": ((result.get("guest") or {}).get("transcript")),
     }
 
@@ -616,10 +616,6 @@ def command_run(args) -> int:
             # A pinned client that implements the launcher contract must follow it.
             result["launcher_contract"] = ("required" if pin.get("launcher_contract") or args.launcher_contract == "required"
                                            else "auto")
-            known = F.SERVER_REVISIONS.get(args.server_revision or "")
-            result["server_pin"] = None if known is None else {
-                **known, "revision": args.server_revision,
-                "binary_matches": result["identity"]["server"].get("sha256") == known["binary_sha256"]}
             result["server_mode"] = F.VARIANTS.get(args.variant, {}).get("server_mode")
             result["sealed"] = bool(args.sealed)
             if args.zoning:
@@ -1043,9 +1039,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--client", required=True, help="eqoxide-headless executable")
     run.add_argument("--maps", required=True, help="directory with qeynos2.map and qeynos2.wtr "
                      "(plus qeytoqrg.map and qeytoqrg.wtr with --zoning)")
-    run.add_argument("--server-revision", help="source revision the server was built from: recorded, and a revision "
-                                                "in fixture.SERVER_REVISIONS is compared with the binary's hash (a mismatch is recorded; the run "
-                                                "proceeds)")
+    run.add_argument("--server-revision", help="full source revision the server was built from")
     run.add_argument("--client-revision", help="source revision the client was built from (recorded only)")
     run.add_argument("--label", help="free-form label recorded in the result")
     run.add_argument("--output-root", help="parent directory for the run directory")
@@ -1054,8 +1048,8 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--launcher-contract", choices=("auto", "required"), default="auto",
                      help="require the headless launcher contract (EQOXIDE_READY/EXIT, exit codes) even for an "
                           "unpinned candidate; pinned contract clients always require it")
-    run.add_argument("--variant", choices=sorted(set(F.VARIANTS) | set(F.NATIVE_VARIANTS)), default="routine",
-                     help="routine (default, ~40 s) or hold, which waits "
+    run.add_argument("--variant", choices=sorted(set(F.VARIANTS) | set(F.NATIVE_VARIANTS)), default="hold",
+                     help="wait "
                           "for a hand-played stock client")
     run.add_argument("--stock-client", help="hold only: the stock RoF2 client directory, hashed for the manifest")
     run.add_argument("--sealed", action="store_true",
@@ -1118,16 +1112,9 @@ def parser() -> argparse.ArgumentParser:
     prep.add_argument("--archive", required=True)
     prep.add_argument("--image", default=DEFAULT_IMAGE)
     prep.set_defaults(func=command_prepare_image)
-    noise = sub.add_parser("noise", help="what differs between two runs' transcripts (the noise floor)")
-    noise.add_argument("a", help="run directory, its result.json, or a transcript.jsonl")
-    noise.add_argument("b")
-    noise.add_argument("--opcodes", help="EQEmu opcode file for names (a native bundle's opcodes/patch_RoF2.conf)")
-    noise.add_argument("--output", help="write the full JSON report here")
-    noise.set_defaults(func=compare.command_noise)
     cmp = sub.add_parser("compare", help="compare a Rust run with a native run under the central-yzof rules")
-    cmp.add_argument("native", help="native run directory (or its result.json)")
-    cmp.add_argument("rust", help="Rust run directory of the same journey")
-    cmp.add_argument("--native-b", required=True, help="a second native run of the same journey: the noise floor")
+    cmp.add_argument("rust", help="Rust stock-run directory")
+    cmp.add_argument("--references", required=True, help="directory of native stock captures")
     cmp.add_argument("--differences", required=True, help="the Rust repo's native-differences.json")
     cmp.add_argument("--opcodes", help="EQEmu opcode file for names (a native bundle's opcodes/patch_RoF2.conf)")
     cmp.add_argument("--output", help="write the full JSON report here")

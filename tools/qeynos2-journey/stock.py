@@ -580,6 +580,10 @@ def stock_run(args) -> int:
                             # the log-back-in round must start where the camp left the client, measured
                             and (rounds == 1 or SC.relog_ok(result["facts"], 2)) else "FAIL")
     result["finished_utc"] = H.utc()
+    if run_dir and (run_dir / "manifest.json").is_file():
+        manifest = H.read_guest_json(run_dir / "manifest.json")
+        manifest["stock_mode"] = suffix.lstrip("-") or "default"
+        H.write_json(run_dir / "manifest.json", manifest)
     H.write_json(out / "stock-result.json", result)
     (out / "report.md").write_text(report(result))
     keys = ("status", "dir", "hold_run", "client") + (("client2",) if two else ())

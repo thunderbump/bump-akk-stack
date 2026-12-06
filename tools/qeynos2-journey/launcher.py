@@ -124,28 +124,3 @@ def ready_problems(parsed: dict, *, api_port: int, session: str, zone_epoch) -> 
         problems.append(f"EQOXIDE_READY {ready} disagrees with state (port {api_port}, session {session}, "
                         f"epoch {zone_epoch})")
     return problems
-
-
-def exit_problems(parsed: dict, returncode: int, *, status: str, command_id=None, reason=None,
-                  observed=None, check_reason: bool = False) -> list[str]:
-    """Problems with a finished process's EXIT record and exit code.
-
-    ``command_id``/``reason``/``observed`` are compared when given.
-    ``check_reason`` also allows checking for an exact None.
-    """
-    problems = list(parsed["problems"])
-    record = parsed["exit"]
-    if record is None:
-        return problems + ["no EQOXIDE_EXIT line"]
-    if record["status"] != status:
-        problems.append(f"EQOXIDE_EXIT status {record['status']} != {status} ({record})")
-    if EXIT_CODES.get(record["status"]) != returncode:
-        problems.append(f"exit code {returncode} does not match status {record['status']} "
-                        f"(expected {EXIT_CODES.get(record['status'])})")
-    if command_id is not None and record["command_id"] != command_id:
-        problems.append(f"EQOXIDE_EXIT command_id {record['command_id']} != {command_id}")
-    if (reason is not None or check_reason) and record["reason"] != reason:
-        problems.append(f"EQOXIDE_EXIT reason {record['reason']} != {reason}")
-    if observed is not None and record["observed"] != observed:
-        problems.append(f"EQOXIDE_EXIT observed {record['observed']} != {observed}")
-    return problems

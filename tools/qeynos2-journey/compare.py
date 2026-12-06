@@ -1,64 +1,39 @@
-"""Compare two journey transcripts (``evidence/transcript.jsonl``).
-
-``noise A B`` reports everything that differs between two runs of the same
-journey on the same server: the noise floor (central-92xq). Each run's
-application rows are split into phases by the journey's milestone marks:
-``entry`` is everything before the ``move`` mark (login, world and zone
-entry), ``relog`` everything from the ``relog`` mark (the second world and
-zone entry), and ``gameplay`` what lies between. Within a phase, rows are
-grouped by stream, direction and reliability.
-
-* Rows are aligned in order in every phase, reliable and unreliable apart.
-  The report lists order differences and per-opcode count differences, and,
-  for each aligned opcode, the pairs whose lengths differ and the byte ranges
-  of the body that differ in any aligned pair of equal length. Unreliable
-  counts depend on timing, so their order differences are expected.
-
-Session rows (ACK, keepalive, stats) are ignored, as are sequence numbers and
-times. Redacted bodies compare by length only, and bodies of different
-lengths are not compared byte by byte.
-"""
+"""Compare stock RoF2 transcripts with a native reference set."""
 from __future__ import annotations
 
 import collections
-import difflib
+import stockcompare as SC
 import json
 import re
 import struct
 from pathlib import Path
 
 
-def load(run: Path) -> list[dict]:
-    """Rows from a run directory, its result.json, or a transcript.jsonl path."""
-    run = Path(run)
-    if run.is_dir():
-        run = run / "output/evidence/transcript.jsonl"
-    elif run.name == "result.json":
-        run = run.parent / "output/evidence/transcript.jsonl"
-    return [json.loads(line) for line in run.read_text().splitlines() if line]
-
-
-def opcode_names(path: Path | None) -> dict[str, str]:
-    """``0xabcd -> OP_Name`` from an EQEmu opcode patch file (``OP_Name=0xabcd``)."""
-    names = {}
-    for line in (Path(path).read_text().splitlines() if path else []):
-        match = re.match(r"\s*(OP_\w+)\s*=\s*0x([0-9a-fA-F]+)", line)
-        if match and int(match.group(2), 16):
-            names.setdefault(f"0x{int(match.group(2), 16):04x}", match.group(1))
-    return names
-
-
 PHASES = ("entry", "gameplay", "relog")
-PHASE_STARTS = {"move": "gameplay", "relog": "relog"}
+# RoF2 opcodes needed to identify sessions even without an optional names file.
+ZONE_ENTRY = "0x5089"
+READY = "0x345d"
+CAMP = "0x28ec"
 
 
-def phases(rows: list[dict]) -> dict[str, list[dict]]:
-    out, phase = {p: [] for p in PHASES}, "entry"
-    for row in rows:
-        if row["layer"] == "mark" and row["milestone"] in PHASE_STARTS:
-            phase = PHASE_STARTS[row["milestone"]]
-        if row["layer"] == "app":
-            out[phase].append(row)
+def phases(rows, second_round=False, restart_at=None):
+    """Split one stock client's rows at its ClientReady and return to world after camp."""
+    out = {phase: [] for phase in PHASES}
+    phase = "entry"
+    camped = False
+    for r in rows:
+        if second_round and camped and r.get("kind") == "session_request":
+            if (restart_at is None and r["stream"] == "world" or
+                    restart_at is not None and r["t"] >= restart_at and r["stream"] == "login"):
+                phase = "relog"
+                second_round = False
+        if r["layer"] == "app":
+            out[phase].append(r)
+            if r["dir"] == "c2s" and r["stream"] == "zone":
+                if r["opcode"] == READY:
+                    phase = "gameplay"
+                if r["opcode"] == CAMP:
+                    camped = True
     return out
 
 
@@ -80,98 +55,6 @@ def byte_ranges(offsets: set[int]) -> list[list[int]]:
     return out
 
 
-def aligned(a: list[dict], b: list[dict]) -> tuple[list[tuple[dict, dict]], list[dict]]:
-    """Pairs of rows with the same opcode in matching order, and the order differences."""
-    ops_a, ops_b = [r["opcode"] for r in a], [r["opcode"] for r in b]
-    pairs, differences = [], []
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ops_a, ops_b, autojunk=False).get_opcodes():
-        if tag == "equal":
-            pairs += list(zip(a[i1:i2], b[j1:j2]))
-        else:
-            differences.append({"change": tag, "a": ops_a[i1:i2], "b": ops_b[j1:j2], "at_a": i1, "at_b": j1})
-    return pairs, differences
-
-
-def body_differences(pairs) -> dict[str, dict]:
-    """Per opcode: how many pairs, the pairs whose lengths differ, and the body bytes that differ
-    in any equal-length pair."""
-    out = {}
-    for x, y in pairs:
-        entry = out.setdefault(x["opcode"], {"count": 0, "length_differences": [], "differing_bytes": set(),
-                                             "redacted": False})
-        entry["count"] += 1
-        if x["len"] != y["len"]:
-            entry["length_differences"].append([x["len"], y["len"]])
-            continue
-        if x.get("redacted") or y.get("redacted"):
-            entry["redacted"] = True
-            continue
-        bx, by = bytes.fromhex(x["body"]), bytes.fromhex(y["body"])
-        entry["differing_bytes"] |= {i for i in range(len(bx)) if bx[i] != by[i]}
-    return {op: {**e, "differing_bytes": byte_ranges(e["differing_bytes"])} for op, e in out.items()}
-
-
-def noise(rows_a: list[dict], rows_b: list[dict]) -> dict:
-    report = {}
-    pa, pb = phases(rows_a), phases(rows_b)
-    for phase in PHASES:
-        ga, gb = groups(pa[phase]), groups(pb[phase])
-        for key in sorted(set(ga) | set(gb)):
-            a, b = ga.get(key, []), gb.get(key, [])
-            name = f"{phase}/{key[0]}/{key[1]}/{key[2]}"
-            counts_a = collections.Counter(r["opcode"] for r in a)
-            counts_b = collections.Counter(r["opcode"] for r in b)
-            item = {"counts": {op: [counts_a[op], counts_b[op]] for op in sorted(set(counts_a) | set(counts_b))}}
-            pairs, order = aligned(a, b)
-            item["order_differences"] = order
-            item["bodies"] = body_differences(pairs)
-            report[name] = item
-    return report
-
-
-def table(report: dict, names: dict[str, str]) -> str:
-    """Markdown rows for everything that differs: order, counts, lengths and body bytes."""
-    lines = ["| Group | Opcode | What differs |", "| --- | --- | --- |"]
-    for group, item in report.items():
-        for difference in item.get("order_differences", []):
-            lines.append(f"| {group} | | order: {difference['change']} {difference['a']} -> {difference['b']} |")
-        for op, (ca, cb) in item["counts"].items():
-            if ca != cb:
-                lines.append(f"| {group} | {op} {names.get(op, '')} | count {ca} vs {cb} |")
-        for op, body in item.get("bodies", {}).items():
-            what = []
-            if body["length_differences"]:
-                what.append(f"length {body['length_differences']}")
-            if body["differing_bytes"]:
-                what.append("bytes " + ", ".join(f"{s}" if s == e else f"{s}-{e}" for s, e in body["differing_bytes"]))
-            if what:
-                lines.append(f"| {group} | {op} {names.get(op, '')} | {'; '.join(what)} (of {body['count']}) |")
-    return "\n".join(lines) + "\n"
-
-
-def command_noise(args) -> int:
-    report = noise(load(args.a), load(args.b))
-    names = opcode_names(args.opcodes)
-    out = {"a": str(args.a), "b": str(args.b), "report": report}
-    if args.output:
-        Path(args.output).write_text(json.dumps(out, indent=1) + "\n")
-    print(table(report, names), end="")
-    return 0
-
-
-# ---- native versus Rust (central-yzof.2) -----------------------------------
-#
-# ``compare NATIVE RUST --native-b NATIVE_B --differences FILE`` applies the
-# central-yzof rules; README "Native comparison" is the full statement. In
-# short: the native noise floor (NATIVE against NATIVE_B) is removed; entry and
-# relog reliable rows are exact, with spawns paired by name, spawn IDs
-# skipped and order compared over every shared copy; a count the native runs
-# disagree on is a range; unreliable rows and gameplay are checked for
-# missing and extra opcodes; positions, the client update count and the
-# respawn delay are ranges against native (``gameplay``). Every remaining
-# difference must match a row of the Rust repo's ``native-differences.json``,
-# and anything unlisted fails.
-
 EXACT_PHASES = ("entry", "relog")
 KINDS = ("missing", "extra", "count", "length", "bytes")
 RULES = ("deliberate", "range", "ignored")
@@ -185,7 +68,6 @@ SPAWN_OPCODES = ("0x5089", "0x6097")  # zone-entry/self and new spawns: a name, 
 SELF_SPAWN_LENGTH = 430
 POSITION_TOLERANCE = 1.0  # units on each axis, widened by the native runs' own spread
 HEADING_TOLERANCE = 64  # of 4096 (about 5.6 degrees), widened likewise
-RESPAWN_TOLERANCE = 3.0  # seconds, widened likewise
 
 
 def is_spawn(op: str, rows: list[dict]) -> bool:
@@ -234,12 +116,6 @@ def spawn_position(row: dict) -> list[float]:
     return [signed(words[2]), signed(words[0] >> 12), signed(words[3] >> 10), (words[2] >> 19) & 0xfff]
 
 
-def client_position(row: dict) -> list[float]:
-    """A client OP_ClientUpdate body (observer.decode_client_update's layout)."""
-    body = bytes.fromhex(row["body"])
-    return [struct.unpack_from("<f", body, at)[0] for at in (18, 30, 26)]
-
-
 def occurrences(rows: list[dict], keep: dict[str, int]) -> list[tuple[str, int]]:
     """(opcode, k) in order, for the first ``keep[opcode]`` copies of each kept opcode."""
     seen = collections.Counter()
@@ -271,20 +147,21 @@ def pairs_for(op: str, a: list[dict], b: list[dict]) -> tuple[list[tuple[dict, d
     return out, only_a, only_b
 
 
-def differences(native: list[dict], rust: list[dict], native_b: list[dict]) -> list[dict]:
+def differences(native, rust, others) -> list[dict]:
     """Every native-versus-Rust difference left once the native noise floor is removed."""
     out = []
-    pn, pr, pb = phases(native), phases(rust), phases(native_b)
     for phase in PHASES:
-        gn, gr, gb = groups(pn[phase]), groups(pr[phase]), groups(pb[phase])
-        for key in sorted(set(gn) | set(gr) | set(gb)):
+        gn, gr = groups(native[phase]), groups(rust[phase])
+        other_groups = [groups(ref[phase]) for ref in others]
+        for key in sorted(set(gn) | set(gr)):
             group = "/".join(key)
-            a, b, c = gn.get(key, []), gr.get(key, []), gb.get(key, [])
-            ca, cb, cc = (collections.Counter(r["opcode"] for r in rows) for rows in (a, b, c))
+            a, b = gn.get(key, []), gr.get(key, [])
+            samples = [g.get(key, []) for g in other_groups]
+            ca, cb, *counts = [collections.Counter(r["opcode"] for r in rows) for rows in (a, b, *samples)]
             exact = phase in EXACT_PHASES and key[2] == "reliable"
             base = {"phase": phase, "group": group}
             for op in sorted(set(ca) | set(cb)):
-                low, high = min(ca[op], cc[op]), max(ca[op], cc[op])
+                low, high = min(c[op] for c in [ca, *counts]), max(c[op] for c in [ca, *counts])
                 if low != high:  # the two native runs disagree: the native range bounds the Rust count
                     if cb[op] == 0 and low > 0:
                         out.append({**base, "opcode": op, "kind": "missing", "native": [low, high], "rust": 0})
@@ -307,14 +184,20 @@ def differences(native: list[dict], rust: list[dict], native_b: list[dict]) -> l
                 return spawn_base(row) if is_spawn(op, [row]) else None
 
             floor = collections.defaultdict(set)  # (opcode, spawn) -> bytes that differ between native runs
-            for op in sorted(set(ca) & set(cc)):
-                for x, y in pairs_for(op, a, c)[0]:
-                    if x["len"] == y["len"] and not (x.get("redacted") or y.get("redacted")):
-                        bx, by = bytes.fromhex(x["body"]), bytes.fromhex(y["body"])
-                        floor[(op, selector(op, x))] |= {i for i in range(len(bx)) if bx[i] != by[i]}
+            for c, cc in zip(samples, counts):
+                for op in sorted(set(ca) & set(cc)):
+                    for x, y in pairs_for(op, a, c)[0]:
+                        if x["len"] == y["len"] and not (x.get("redacted") or y.get("redacted")):
+                            bx, by = bytes.fromhex(x["body"]), bytes.fromhex(y["body"])
+                            floor[(op, selector(op, x))] |= {i for i in range(len(bx)) if bx[i] != by[i]}
             for op in sorted(shared):
                 pairs, only_native, only_rust = pairs_for(op, a, b)
-                _, native_a_only, native_b_only = pairs_for(op, a, c)
+                native_a_only, native_b_only = set(), set()
+                if is_spawn(op, a + b):
+                    for c in samples:
+                        _, missing, extra = pairs_for(op, a, c)
+                        native_a_only.update(missing)
+                        native_b_only.update(extra)
                 for kind, names, noisy in (("missing", only_native, set(native_a_only)),
                                            ("extra", only_rust, set(native_b_only))):
                     for name in names:  # a spawn by a name the other server does not send
@@ -343,69 +226,29 @@ def differences(native: list[dict], rust: list[dict], native_b: list[dict]) -> l
 
 
 def self_spawn(rows: list[dict], phase: str, character: str = "Clientab") -> list[float] | None:
-    for row in phases(rows)[phase]:
+    for row in rows[phase]:
         if (row["opcode"] == "0x5089" and row["dir"] == "s2c" and row["len"] == SELF_SPAWN_LENGTH
                 and spawn_name(row) == character.encode()):
             return spawn_position(row)
     return None
 
 
-def last_client_position(rows: list[dict]) -> list[float] | None:
-    updates = [r for r in phases(rows)["gameplay"] if r["opcode"] == "0x7dfc" and r["dir"] == "c2s"
-               and r["len"] == 46]
-    return client_position(updates[-1]) if updates else None
-
-
-def client_updates(rows: list[dict]) -> int:
-    return sum(1 for r in phases(rows)["gameplay"] if r["opcode"] == "0x7dfc" and r["dir"] == "c2s"
-               and r["len"] == 46)
-
-
-def respawn_seconds(result: dict) -> float | None:
-    """The journey's own on-wire respawn delay (native: after OP_Death; Rust: after the delete)."""
-    guest = result.get("_guest") or {}
-    for m in guest.get("milestones", []):
-        ev = m.get("evidence") or {}
-        if m.get("name") == "respawn":
-            native = (ev.get("respawn") or {}).get("seconds_after_death")
-            return native if native is not None else ev.get("respawn_seconds_on_wire")
-    return None
-
-
-def gameplay(native, rust, native_b, results) -> list[str]:
-    """The range rule for gameplay: positions and respawn timing against native, tolerances widened by the
-    spread between the two native runs; the number of client position updates within half to twice the native
-    range."""
+def gameplay(native, rust, others):
     problems = []
-
-    def within(what, n, b, r, tolerance, period=None):
-        """Each axis of r within tolerance of n, widened by |n - b|; on a circle of ``period`` when given."""
-        def distance(x, y):
-            d = abs(x - y)
-            return min(d, period - d) if period else d
-
+    for phase in EXACT_PHASES:
+        n, r, *samples = [self_spawn(rows, phase) for rows in (native, rust, *others)]
         if n is None or r is None:
             if n != r:
-                problems.append(f"{what}: native {n}, rust {r}")
-            return
-        spread = [distance(x, y) for x, y in zip(n, b)] if b is not None else [0.0] * len(n)
-        for axis, (x, y, s) in enumerate(zip(n, r, spread)):
-            if distance(x, y) > tolerance + s:
-                problems.append(f"{what}: axis {axis} native {x} rust {y} (tolerance {tolerance + s})")
-
-    for phase, what in (("entry", "entry spawn"), ("relog", "saved position (relog spawn)")):
-        n, b, r = (self_spawn(rows, phase) for rows in (native, native_b, rust))
-        within(what + " position", n and n[:3], b and b[:3], r and r[:3], POSITION_TOLERANCE)
-        within(what + " heading", n and n[3:], b and b[3:], r and r[3:], HEADING_TOLERANCE, period=4096)
-    within("client rest position", last_client_position(native), last_client_position(native_b),
-           last_client_position(rust), POSITION_TOLERANCE)
-    counts = sorted((client_updates(native), client_updates(native_b)))
-    if not counts[0] / 2 <= client_updates(rust) <= counts[1] * 2:
-        problems.append(f"client position updates: rust {client_updates(rust)}, native {counts}")
-    if results["native"].get("variant") == "kill-respawn":
-        n, b, r = (respawn_seconds(results[k]) for k in ("native", "native_b", "rust"))
-        within("respawn seconds", [n] if n is not None else None, [b] if b is not None else None,
-               [r] if r is not None else None, RESPAWN_TOLERANCE)
+                problems.append(f"{phase} self spawn: native {n}, rust {r}")
+            continue
+        for axis, (x, y) in enumerate(zip(n, r)):
+            def distance(value):
+                delta = abs(x - value)
+                return min(delta, 4096 - delta) if axis == 3 else delta
+            tolerance = HEADING_TOLERANCE if axis == 3 else POSITION_TOLERANCE
+            spread = max((distance(v[axis]) for v in samples if v), default=0)
+            if distance(y) > tolerance + spread:
+                problems.append(f"{phase} self spawn axis {axis}: native {x}, rust {y}, tolerance {tolerance + spread}")
     return problems
 
 
@@ -460,32 +303,6 @@ def covering(difference: dict, rows: list[dict]) -> int | None:
     return None
 
 
-def outcome(results: dict) -> list[str]:
-    """All three runs PASS the same journey; native and native_b are native, rust is Rust."""
-    problems = []
-    variants = {k: r.get("variant") for k, r in results.items()}
-    if len(set(variants.values())) != 1:
-        problems.append(f"variants differ: {variants}")
-    for side, result in results.items():
-        kind = "rust" if side == "rust" else "native"
-        if result.get("server_kind", "rust") != kind:
-            problems.append(f"{side} run {result.get('run_id')} is a {result.get('server_kind', 'rust')} run")
-        if result.get("status") != "PASS":
-            problems.append(f"{side} run {result.get('run_id')} is {result.get('status')} "
-                            f"at {result.get('first_failed_milestone')}")
-    return problems
-
-
-def run_result(run: Path) -> dict:
-    """A run's result.json, with its guest result (milestone evidence) as ``_guest``."""
-    run = Path(run)
-    path = run if run.name == "result.json" else run / "result.json"
-    result = json.loads(path.read_text())
-    guest = path.parent / "output/guest-result.json"
-    result["_guest"] = json.loads(guest.read_text()) if guest.is_file() else {}
-    return result
-
-
 def split_bytes(difference: dict, rows: list[dict]) -> list[dict]:
     """A bytes difference matched byte by byte: each byte to exactly one matching row (the epic's one rule per
     item). Returns one part per covering row, one UNLISTED part for bytes no row covers, and one AMBIGUOUS part
@@ -512,10 +329,9 @@ def split_bytes(difference: dict, rows: list[dict]) -> list[dict]:
     return out
 
 
-def compare(native, rust, native_b, rows, results: dict) -> dict:
-    """``results`` maps native, native_b and rust to their run results."""
+def compare(native, rust, others, rows) -> dict:
     diffs = []
-    for d in differences(native, rust, native_b):
+    for d in differences(native, rust, others):
         diffs += split_bytes(d, rows) if d["kind"] == "bytes" else [d]
     used = {d["row"] for d in diffs if d.get("row") is not None}
     for d in diffs:
@@ -528,9 +344,7 @@ def compare(native, rust, native_b, rows, results: dict) -> dict:
             d["verdict"] = rows[index]["rule"]
         else:
             d["verdict"] = "UNLISTED"
-    problems = outcome(results)
-    if not problems:
-        problems = gameplay(native, rust, native_b, results)
+    problems = gameplay(native, rust, others)
     return {"differences": diffs, "outcome_problems": problems,
             "unused_rows": [i for i in range(len(rows)) if i not in used],
             "passed": not problems and all(d["verdict"] not in ("UNLISTED", "AMBIGUOUS") for d in diffs)}
@@ -573,18 +387,75 @@ def unlisted_rows(report: dict) -> list[dict]:
     return out
 
 
+def stock_phases(path, clients, second_round, restart):
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    mark = next((r["t"] for r in rows if r.get("milestone") == "restart"), None)
+    if (mark is not None) != restart:
+        raise ValueError(f"{path}: restart mark disagrees with requested mode")
+    names = ["Clientab", "Clientcd"][:clients]
+    split = SC.split(rows, {ZONE_ENTRY: "OP_ZoneEntry"}, names)
+    combined = {phase: [] for phase in PHASES}
+    for name, mine in split.items():
+        relog = second_round and name == names[0]
+        # A zoning path can enter more than once before camp. Count entries after the first camp.
+        camp = next((r["t"] for r in mine if r.get("opcode") == CAMP and r["dir"] == "c2s"), None)
+        ready = [r for r in mine if r.get("opcode") == READY and r["dir"] == "c2s" and r["stream"] == "zone"]
+        if not ready or sum(camp is not None and r["t"] > camp for r in ready) != int(relog):
+            raise ValueError(f"{path}: {name} played different rounds")
+        for phase, app in phases(mine, relog, mark).items():
+            combined[phase].extend(app)
+    for app in combined.values():
+        app.sort(key=lambda r: r["t"])
+    return combined
+
+
+def stock_mode(result):
+    # Older stock results recorded the combat mode only in the client's environment.
+    argv = result.get("client_argv", [])
+    if result.get("restart"):
+        return "restart"
+    if result.get("shared_fight"):
+        return "two-shared"
+    if result.get("kick") or "KICK=1" in argv:
+        return "kick"
+    if result.get("target_change") or "TARGET_CHANGE=1" in argv:
+        return "target-change"
+    parts = ["two"] if result.get("clients") == 2 else []
+    if result.get("zoning"):
+        parts.append("zoning")
+        if result.get("relog"):
+            parts.append("relog")
+    return "-".join(parts) or "default"
+
+
 def command_compare(args) -> int:
     try:
         rows = check_rows(json.loads(Path(args.differences).read_text()))
-    except (OSError, ValueError) as error:
-        print(f"differences file: {error}")
+        run = json.loads((Path(args.rust) / "stock-result.json").read_text())
+        if run["server"] != "rust" or run["status"] != "PASS":
+            raise ValueError("compare requires a passing Rust stock run")
+        mode = stock_mode(run)
+        options = (run["clients"], bool(run["relog"] or run.get("restart")), mode == "restart")
+        rust = stock_phases(Path(run["hold_run"]) / "output/evidence/transcript.jsonl", *options)
+        directory = Path(args.references)
+        references = []
+        for ref in sorted(p for p in directory.iterdir() if p.is_dir()):
+            manifest = json.loads((ref / "manifest.json").read_text())
+            legacy = directory.name.removeprefix("references").lstrip("-") or "default"
+            if (manifest["server_kind"] != "native" or manifest["status"] != "PASS"
+                    or manifest.get("stock_mode", legacy) != mode):
+                raise ValueError(f"{ref}: need a passing native reference for {mode}")
+            references.append(stock_phases(ref / "transcript.jsonl", *options))
+        if len(references) < 2:
+            raise ValueError("compare requires at least two native references")
+        names = SC.opcode_names(Path(args.opcodes)) if args.opcodes else {}
+        report = compare(references[0], rust, references[1:], rows)
+    except (OSError, ValueError, KeyError, TypeError, struct.error) as error:
+        print(f"compare: {error}")
         return 2
-    report = compare(load(args.native), load(args.rust), load(args.native_b), rows,
-                     {"native": run_result(args.native), "native_b": run_result(args.native_b),
-                      "rust": run_result(args.rust)})
     if args.output:
         Path(args.output).write_text(json.dumps(report, indent=1) + "\n")
     if args.emit:
         Path(args.emit).write_text(json.dumps(unlisted_rows(report), indent=1) + "\n")
-    print(compare_table(report, opcode_names(args.opcodes)), end="")
+    print(compare_table(report, names), end="")
     return 0 if report["passed"] else 1

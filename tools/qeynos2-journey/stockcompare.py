@@ -1013,7 +1013,7 @@ def split(rows: list[dict], names: dict[str, str], characters: list[str]) -> dic
         if i in owner or stream in ZONE_STREAMS:
             continue
         name = adjacent_world_owner(rs, named_worlds) if stream == "login" else None
-        owner[i] = name or (characters[0] if rs[0]["t"] < first_zone else characters[1])
+        owner[i] = name or (characters[0] if len(characters) == 1 or rs[0]["t"] < first_zone else characters[1])
     ends = {i: max((r["t"] for r in sessions[i] if r["dir"] == "c2s"), default=float("-inf")) + DISCONNECT_REPLY_S
             for i in owner}
     clients = {name: [] for name in characters}

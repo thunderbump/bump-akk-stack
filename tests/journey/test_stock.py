@@ -48,7 +48,7 @@ def app(t, stream, direction, name, body="", client=1):
 def update(entity: int, x: float = 0.0) -> str:
     """A 46-byte client OP_ClientUpdate at rest for ``entity`` at (x, 0, 0)."""
     import observer as O
-    return O.encode_client_update(1, entity, (x, 0.0, 0.0), (0.0, 0.0, 0.0), 0, 0)[2:].hex()  # body after the opcode
+    return struct.pack("<HH14xf24x", 1, entity, x).hex()
 
 
 def session_rows(*, native: bool, player=0x4D) -> list[dict]:
