@@ -40,7 +40,7 @@ from pathlib import Path
 
 import fixture as F
 import guest
-from checks import CheckFailed, require
+from checks import require
 
 ROOT = Path("/output/native")
 Endpoints = collections.namedtuple("Endpoints", "login world zone")

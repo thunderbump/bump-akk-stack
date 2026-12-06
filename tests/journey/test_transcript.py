@@ -4,7 +4,9 @@ A compressed, CRC-carrying session (native) and a plain one (Rust) that carry
 the same application packets must produce the same app rows.
 """
 
+import json
 import struct
+import tempfile
 import sys
 import unittest
 import zlib
@@ -292,6 +294,33 @@ class CompareTest(unittest.TestCase):
             "entry": [ready], "gameplay": [camp, world, camp], "relog": [second, ready]})
         self.assertEqual(compare.phases(rows, True)["relog"], [world, second, ready])
         self.assertEqual(compare.phases(rows)["relog"], [])
+
+    def test_shorter_stock_run_clips_the_reference_before_the_next_world_login(self):
+        def request(t, stream, port):
+            return dict(layer="session", t=t, stream=stream, kind="session_request", dir="c2s", client=port)
+        def app(t, op, stream, port, body=""):
+            return dict(row(op, body, t, stream=stream, direction="c2s"), crc="ok", client=port)
+        name = (bytes(4) + b"Clientab" + bytes(1)).hex()
+        rows = [dict(app(0, "seed", "zone", 999), crc=None),
+                request(1, "world", 10), app(2, "world1", "world", 10),
+                request(3, "zone", 11), app(4, compare.ZONE_ENTRY, "zone", 11, name),
+                app(5, compare.READY, "zone", 11), app(6, compare.CAMP, "zone", 11),
+                request(7, "world", 12), app(8, "world2", "world", 12),
+                request(9, "zone", 13), app(10, compare.ZONE_ENTRY, "zone", 13, name),
+                app(11, compare.READY, "zone", 13), app(12, compare.CAMP, "zone", 13)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transcript.jsonl"
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            one = compare.stock_phases(path, 1, False, False, reference=True)
+            self.assertEqual([r["opcode"] for r in one["entry"]], ["world1", compare.ZONE_ENTRY, compare.READY])
+            self.assertEqual([r["opcode"] for r in one["gameplay"]], [compare.CAMP])
+            self.assertEqual(one["relog"], [])
+            two = compare.stock_phases(path, 1, True, False)
+            self.assertEqual([r["opcode"] for r in two["relog"]], ["world2", compare.ZONE_ENTRY, compare.READY])
+            with self.assertRaisesRegex(ValueError, "different rounds"):
+                compare.stock_phases(path, 1, False, False)
+            with self.assertRaisesRegex(ValueError, "restart mark"):
+                compare.stock_phases(path, 1, True, True)
 
     def test_heading_is_circular(self):
         # Sol, PR 62 round 3: 4095 and 0 are one tick apart, and a one-tick native spread is not 4095.

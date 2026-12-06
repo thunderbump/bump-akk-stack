@@ -48,7 +48,7 @@ def phases(rows, second_round=False, restart_at=None):
 def groups(rows: list[dict]) -> dict[tuple, list[dict]]:
     out = collections.defaultdict(list)
     for row in rows:
-        out[(row["stream"], row["dir"], "reliable" if row["reliable"] else "unreliable")].append(row)
+        out[(row["stream"], row["dir"], "reliable" if row["reliable"] else "unreliable", row.get("character", ""))].append(row)
     return out
 
 
@@ -162,12 +162,14 @@ def differences(native, rust, others) -> list[dict]:
         gn, gr = groups(native[phase]), groups(rust[phase])
         other_groups = [groups(ref[phase]) for ref in others]
         for key in sorted(set(gn) | set(gr)):
-            group = "/".join(key)
+            group = "/".join(key[:3])
             a, b = gn.get(key, []), gr.get(key, [])
             samples = [g.get(key, []) for g in other_groups]
             ca, cb, *counts = [collections.Counter(r["opcode"] for r in rows) for rows in (a, b, *samples)]
             exact = phase in EXACT_PHASES and key[2] == "reliable"
             base = {"phase": phase, "group": group}
+            if key[3]:
+                base["character"] = key[3]
             for op in sorted(set(ca) | set(cb)):
                 observed = [c[op] for c in [ca, *counts]]
                 low, high = min(observed), max(observed)
@@ -237,7 +239,7 @@ def differences(native, rust, others) -> list[dict]:
 def self_spawn(rows: dict, phase: str, character: str = "Clientab") -> list[float] | None:
     for row in rows[phase]:
         if (row["opcode"] == "0x5089" and row["dir"] == "s2c" and row["len"] == SELF_SPAWN_LENGTH
-                and spawn_name(row) == character.encode()):
+                and row.get("character", character) == character and spawn_name(row) == character.encode()):
             return spawn_position(row)
     return None
 
@@ -245,19 +247,21 @@ def self_spawn(rows: dict, phase: str, character: str = "Clientab") -> list[floa
 def gameplay(native, rust, others):
     problems = []
     for phase in EXACT_PHASES:
-        n, r, *samples = [self_spawn(rows, phase) for rows in (native, rust, *others)]
-        if n is None or r is None:
-            if n != r:
-                problems.append(f"{phase} self spawn: native {n}, rust {r}")
-            continue
-        for axis, (x, y) in enumerate(zip(n, r)):
-            def distance(value):
-                delta = abs(x - value)
-                return min(delta, 4096 - delta) if axis == 3 else delta
-            tolerance = HEADING_TOLERANCE if axis == 3 else POSITION_TOLERANCE
-            spread = max((distance(v[axis]) for v in samples if v), default=0)
-            if distance(y) > tolerance + spread:
-                problems.append(f"{phase} self spawn axis {axis}: native {x}, rust {y}, tolerance {tolerance + spread}")
+        characters = {r.get("character", "Clientab") for r in native[phase] + rust[phase]}
+        for character in sorted(characters):
+            n, r, *samples = [self_spawn(rows, phase, character) for rows in (native, rust, *others)]
+            if n is None or r is None:
+                if n != r:
+                    problems.append(f"{phase} {character} self spawn: native {n}, rust {r}")
+                continue
+            for axis, (x, y) in enumerate(zip(n, r)):
+                def distance(value):
+                    delta = abs(x - value)
+                    return min(delta, 4096 - delta) if axis == 3 else delta
+                tolerance = HEADING_TOLERANCE if axis == 3 else POSITION_TOLERANCE
+                spread = max((distance(v[axis]) for v in samples if v), default=0)
+                if distance(y) > tolerance + spread:
+                    problems.append(f"{phase} {character} self spawn axis {axis}: native {x}, rust {y}, tolerance {tolerance + spread}")
     return problems
 
 
@@ -367,6 +371,8 @@ def compare_table(report: dict, names: dict[str, str]) -> str:
         op = f"{d['opcode']} {names.get(d['opcode'], '')}".strip() if d["opcode"] else ""
         if d.get("spawn"):
             op += f" ({d['spawn']})"
+        if d.get("character"):
+            op = f"{d['character']} {op}"
         lines.append(f"| {d['phase']} | {d['group']} | {op} | {d['kind']} | {native} | {rust} | {d['verdict']} |")
     for problem in report["outcome_problems"]:
         lines.append(f"| gameplay | | | outcome | | | FAIL: {problem} |")
@@ -417,6 +423,9 @@ def stock_phases(path, clients, second_round, restart, reference=False):
         elif not ready or len(later) != int(relog):
             raise ValueError(f"{path}: {name} played different rounds")
         for phase, app in phases(mine, relog, mark).items():
+            if clients == 2:
+                for r in app:
+                    r["character"] = name
             combined[phase].extend(app)
     for app in combined.values():
         app.sort(key=lambda r: r["t"])

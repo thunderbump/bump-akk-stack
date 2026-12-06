@@ -1,12 +1,8 @@
-import os
 from pathlib import Path
 import socket
 import struct
-import subprocess
 import sys
-import time
 import unittest
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "qeynos2-journey"))
 import observer  # noqa: E402
@@ -14,6 +10,8 @@ import observer  # noqa: E402
 
 ZONE_PORT = 17001
 PEER_PORT = 40001
+
+
 def udp_frame(payload, options=b"", protocol=socket.IPPROTO_UDP, source=b"\x7f\x00\x00\x01"):
     ip_header = struct.pack(
         "!BBHHHBBH4s4s", 0x45 + len(options) // 4, 0,
@@ -36,6 +34,7 @@ class ClientUpdate(unittest.TestCase):
         self.assertEqual((row["update_sequence"], row["position"], row["delta"], row["heading"], row["animation"],
                           row["heading_delta"]),
                          (trace["sequence"], trace["position"], trace["delta"], trace["heading"], trace["animation"], 0))
+
 
 class FrameTests(unittest.TestCase):
     def test_udp_header_sets_payload_length(self):

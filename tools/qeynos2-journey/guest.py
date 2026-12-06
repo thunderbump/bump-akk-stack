@@ -33,7 +33,6 @@ HOLD_FILE = Path("/inputs/hold.json")  # {"account", "password"}: the stock clie
 HOLD_FILE_2 = Path("/inputs/hold2.json")  # {"account", "password", "character"}: a second stock client's login
 HOLD_STOP = Path("/output/hold-stop")  # the host creates it when the session is over
 HOLD_TIMEOUT = 2700.0  # 45 minutes for one hand-played session
-HOLD_MAX_DATAGRAMS = 400000
 
 
 def utc() -> str:
@@ -68,15 +67,6 @@ class Child:
 
     def alive(self) -> bool:
         return self.process.poll() is None
-
-    def text(self) -> str:
-        """All output: stderr log plus stdout. Clients before 1097f46 log on stdout."""
-        err = self.log.read_bytes().decode("utf-8", "replace")
-        if not self.stdout_log:
-            return err  # one merged stream: never alter its partial last line
-        if err and not err.endswith("\n"):
-            err += "\n"
-        return err + self.stdout()
 
     def stop(self, timeout: float) -> dict:
         was_live = self.alive()
@@ -118,18 +108,11 @@ class Api:
         self.token = token
         self.fence = None
 
-    def call(self, path: str, body=None, timeout=2.0):
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{API_PORT}/v2/player/{path}",
-            headers={"Authorization": "Bearer " + self.token, "Content-Type": "application/json"},
-            data=None if body is None else json.dumps(body).encode(),
-            method="GET" if body is None else "PUT",
-        )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.load(response)
-
     def state(self) -> dict:
-        data = self.call("state")
+        request = urllib.request.Request(f"http://127.0.0.1:{API_PORT}/v2/player/state",
+                                         headers={"Authorization": "Bearer " + self.token})
+        with urllib.request.urlopen(request, timeout=2.0) as response:
+            data = json.load(response)
         self.fence = data
         return data.get("state", data)
 
@@ -250,7 +233,7 @@ class Journey:
         ports = {endpoints.login: "login", endpoints.world: "world", endpoints.zone: "zone"}
         if self.zoning:
             ports[F.HILLS_PORT] = F.HILLS_ZONE_NAME
-        self.capture = T.Capture(ports, HOLD_MAX_DATAGRAMS)
+        self.capture = T.Capture(ports)
 
     def save_transcript(self) -> None:
         capture, self.capture = self.capture, None
@@ -299,7 +282,7 @@ class Journey:
         self.children.append(server)
 
         def ready():
-            return startup(server.text())
+            return startup(server.log.read_text(errors="replace"))
 
         trace = self.wait(ready, F.SERVER_START_TIMEOUT, f"{name} endpoint and load lines", watch=[server])
         return server, trace
@@ -397,7 +380,7 @@ class Journey:
             start, heading, outcome = F.ZONING_START_XYZ, F.ZONING_START_HEADING, "ok"
             x, y, z = start
             pose = self.state_dir / F.POSE_FILE
-            pose.write_text(f"{F.POSE_FORMATS[-1]} {F.CHARACTER} {F.ZONE_ID} {x:g} {y:g} {z:g} {heading} 0\n")
+            pose.write_text(f"{F.POSE_FORMAT} {F.CHARACTER} {F.ZONE_ID} {x:g} {y:g} {z:g} {heading} 0\n")
             pose.chmod(0o600)
         server, trace = self.start_server("server1")
         self.server = server

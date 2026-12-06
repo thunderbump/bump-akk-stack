@@ -9,7 +9,7 @@ sealed hold, compared with native ([Scripted stock client](#scripted-stock-clien
 For a bump-eqemu-rust change, build the exact commit, then run the stock client against it (central-3ohd, Brian,
 2026-12-03). One round, about 3.2 minutes. It needs a one-time `stock-prepare` and a native reference (see
 [Scripted stock client](#scripted-stock-client-central-35hv)). Its status covers the session, the hold, the number of
-rounds played (`rounds`), the fight within the cap (`kill_within_cap`) and, with `--relog`, the log-back-in position
+rounds played (`rounds`), the fight within the cap (`kill_within_cap`) and, with `--relog` or `--restart`, the log-back-in position
 (`relog_at_camp_position`). Those gates fail the run. Every other difference from
 native it lists does not, so read them (`stock-result.json`, `report.md`):
 
@@ -353,7 +353,7 @@ compared with the references' same round: one round by default, two with `--relo
   - attack off within 1 s;
   - camp to logout 29.5-30.5 s;
   - character select within 2 s of `OP_Logout`;
-  - with `--relog`, the log-back-in round's first client position within 1 unit (x, y) of the first round's last.
+  - with `--relog` or `--restart`, the log-back-in round's first client position within 1 unit (x, y) of the first round's last.
 - **Facing (central-k2i1, for central-yzof.16).** The first server `OP_Damage` involving the target after attack-on
   marks engagement. Within 1 s the NPC must face the player's latest position to within 2 heading units per 512-unit
   circle. Its last update through death must also meet that heading bound. Each hit by the NPC must carry its latest
@@ -954,7 +954,7 @@ layers they came through (`zlib`/`uncompressed`, `combined`,
 `reliable`/`fragment`, `app_combined`), and every row but a mark names its
 `client` port (`transcript.py` has the details). Each row is one application packet
 (`stream`, `dir`, `reliable`, `seq`, `opcode`, `len`, `body` in hex), a
-session row (ACK, keepalive and so on), or a mark where a milestone started.
+session row (ACK, keepalive and so on), or a mark where the hold or a restart started.
 Login bodies and the first client world packet are redacted to their length.
 
 ## Native comparison
@@ -972,6 +972,7 @@ of the world session for its second round. The first reference in directory-name
 Every additional reference contributes to the noise floor.
 
 The comparison selects stock sessions by port and character using the stock-run session splitter.
+For two clients it aligns each character's packets separately.
 Entry starts at login and includes the first zone session through the client's `OP_ClientReady`.
 For a second round, relog begins when the client returns to world after camp, or at the fresh login after
 the restart mark. It ends with the second round's client `OP_ClientReady`. Other application packets
@@ -989,8 +990,7 @@ belong to gameplay. A one-round run has no relog phase.
   send (the first k of an opcode both send k times), and an order difference
   cannot be listed. A body byte that differs across native references is
   never compared.
-* A count that differs across native references is a range: Rust must
-  fall inside it (`missing` if Rust sends none).
+* Reliable counts in entry and relog must fall between the smallest and largest native counts.
 * Unreliable rows, and all of `gameplay`, are compared for `missing` and
   `extra` only.
 * At entry and relog the player's self spawn must be within one unit per axis and 64 heading ticks of
@@ -1017,7 +1017,7 @@ one packet can hold a `deliberate` and an `ignored` part. A byte no row
 covers is unlisted, and a byte two rows cover is `AMBIGUOUS`; both fail. A
 `bytes` row cannot be a `range` (exit 2). A spawn name some native runs omit is noise, not `missing` or `extra`. A `range` row bounds the Rust
 count or length. A `deliberate` row needs `way_back`. Anything unlisted
-fails (exit 1), and so does a failed outcome. A malformed file exits 2.
+fails (exit 1), as does a failed spawn range check. A malformed file exits 2.
 Unused rows are reported but do not fail. `--emit` writes the unlisted
 differences as rows to fill in.
 
@@ -1026,7 +1026,7 @@ starts, so both servers' transcripts begin with an existing character.
 
 ## Environment
 
-Each command starts its own `dockerd-rootless.sh` as a transient user systemd
+Commands that run a container start their own `dockerd-rootless.sh` as a transient user systemd
 unit, `eqemu-rust-journey-<id>.service`, on its own socket. The unit has
 `RuntimeMaxSec=3600`, and a private RootlessKit state directory. If a killed
 host process leaves a unit behind, later commands refuse to start until it
@@ -1037,11 +1037,10 @@ instead of sharing it. The default image is the PR118 runtime image
 `sha256:630e294d…`: Debian 12, Python 3.11 and OpenSSL 3 with the legacy
 provider.
 
-The container has no network (except a native `hold` run), 2 GiB memory without swap, one CPU, 256 PIDs, a
+The sealed hold has loopback only. The server container has 2 GiB memory without swap, one CPU, 256 PIDs, a
 read-only root filesystem, a private `/tmp`, all capabilities dropped except
 `NET_RAW`, and `no-new-privileges`. Inputs and the harness copy are mounted
-read-only, and the run's `output/` is the only writable mount. Credentials and
-the control token are generated inside the container. Every JSON file the
+read-only, and the run's `output/` is the only writable mount. The host generates throwaway account credentials for each hold. The native guest generates the seed client control token. Every JSON file the
 guest writes (`guest-result.json`, `progress.json`, `evidence/`) is written
 with those values replaced by `[REDACTED]`. After the processes exit, the same
 replacement is applied to the logs, and `log_redactions` counts it. Nothing
@@ -1079,9 +1078,7 @@ The hold watches the active server processes until the host creates `output/hold
   name the first failure. `guest_traceback` holds the guest traceback.
 * `milestones` lists every milestone with its `status` (`pass`, `fail` or
   `not_run`) and `seconds`. Guest milestones also carry `evidence`.
-* `identity` records the hashes, sizes and paths of the server and client,
-  their revision labels, and the hash of each map with whether it matches the
-  pin.
+* `identity` records the Rust binary and revision, or the native bundle, seed client and maps.
 * `fixture` records the fixture constants used.
 * `harness` records the Stack commit, whether the harness files were dirty,
   and the hash of each harness file that ran.

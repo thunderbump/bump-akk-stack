@@ -5,6 +5,8 @@ from dataclasses import dataclass
 ENDPOINT_RE = re.compile(
     r"login=127\.0\.0\.1:(\d+) world=127\.0\.0\.1:(\d+) zone=127\.0\.0\.1:(\d+) zone_id=(\d+)"
 )
+
+
 @dataclass(frozen=True)
 class Endpoints:
     login: int
@@ -20,11 +22,11 @@ class Load:
     outcome: str
     character: str
     zone: int
-    xyz: tuple
+    xyz: tuple[float, float, float]
     heading: int
 
 
-def startup(text):
+def startup(text: str) -> tuple[Endpoints, Load] | None:
     lines = text.split("\n")
     if len(lines) < 3:
         return None

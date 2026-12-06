@@ -12,7 +12,6 @@ ZONE_ID = 2
 ZONE_NAME = "qeynos2"
 # One world name for both servers (Brian, 2026-11-30): the native fixture's, which bump-eqemu-rust uses from PR 30.
 WORLD_NAME = "Native Qeynos2"
-WORLD_HOST = "127.0.0.1"
 
 # Server model-origin seed pose on an empty state directory.
 SEED_XYZ = (-925.0, 1194.0, 3.125)
@@ -27,7 +26,7 @@ HILLS_RAT_NPC_TYPE = 4024  # pinned dump: spawngroup 6386's sole spawnentry, lev
 RAT_SPAWN_ID = 10863
 RAT_NPC_TYPE = 2011
 RAT_MAX_HP = 11
-POSE_FORMATS = ("qeynos2-pose-v1", "qeynos2-pose-v2")  # v2 adds experience (bump-eqemu-rust central-yzof.14)
+POSE_FORMAT = "qeynos2-pose-v2"  # v2 adds experience (bump-eqemu-rust central-yzof.14)
 POSE_FILE = "clientab.pose"
 
 # Headless clients coordination has selected, by executable SHA-256. Recorded

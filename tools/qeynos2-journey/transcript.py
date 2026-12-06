@@ -1,7 +1,6 @@
 """Application-layer packet transcript, shared by Rust and native runs.
 
-One passive ``AF_PACKET`` capture on ``lo`` (``PACKET_HOST`` copies only, as
-in ``observer.py``) keeps every UDP datagram to or from the server's login,
+One passive ``AF_PACKET`` capture on ``lo`` (``PACKET_HOST`` copies only) keeps every UDP datagram to or from the server's login,
 world and zone ports. After the run, ``decode`` undoes the EQ session layer
 (daybreak) for each client-server session and writes one row per
 application packet, so a server that compresses and adds CRCs (native) and one
@@ -73,7 +72,7 @@ import zlib
 
 import observer as obs
 
-MAX_DATAGRAMS = 50000
+MAX_DATAGRAMS = 400000
 # A server's zone-in burst (central-w70t: Rust sent about 225 datagrams in 0.5 ms) overran the default socket
 # buffer and the kernel dropped the burst's tail. The capture asks for a large buffer and fails on any drop.
 RCVBUF = 64 << 20
