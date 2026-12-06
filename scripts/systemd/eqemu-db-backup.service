@@ -8,7 +8,7 @@ StartLimitBurst=6
 [Service]
 Type=oneshot
 Environment=BACKUP_FILES=upstream-files:%h/.local/share/eqemu-upstream
-Environment="BACKUP_FILES_EXCLUDE=state/mariadb state/server/cache state/server/shared state/server/logs releases/4aceae/code/build releases/spire-assets-v1.0.2.zip private/production-source.sql.gz"
+Environment="BACKUP_FILES_EXCLUDE=state/mariadb state/server/cache state/server/shared state/server/logs releases/spire-assets-v1.0.2.zip private/production-source.sql.gz"
 ExecStart=%h/.local/bin/backup-live-db
 Restart=on-failure
 RestartSec=30min

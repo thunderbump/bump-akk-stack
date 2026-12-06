@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run directly or from eqemu-db-backup.timer. See backup-live-db.md for overrides.
+# Run from eqemu-db-backup.service (systemctl --user start eqemu-db-backup on bump-ai),
+# which sets the file-archive variables. See backup-live-db.md for overrides.
 set -euo pipefail
 umask 077
 export LC_ALL=C
