@@ -1,0 +1,15 @@
+# System (root) variant for bump-test, where bump is not in the docker group
+# and only root can write the NAS mount. Installed to /etc/systemd/system/.
+[Unit]
+Description=Back up the Bump Staging database to the NAS
+# Retry a failed night (for example the NAS briefly away) every 30 minutes, at most 6 times a day.
+StartLimitIntervalSec=1d
+StartLimitBurst=6
+
+[Service]
+Type=oneshot
+Environment=BACKUP_MOUNT=/mnt/backups-bump-test
+Environment=BACKUP_TARGETS=eqemu-staging-mariadb-1:peq:staging-peq
+ExecStart=/usr/local/bin/backup-live-db
+Restart=on-failure
+RestartSec=30min

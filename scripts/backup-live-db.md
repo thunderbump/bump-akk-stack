@@ -47,6 +47,22 @@ Each dump carries its own `CREATE DATABASE` and `USE`, and drops and recreates
 every table. `login-eqemu_login.sql.zst` restores the same way into
 `eqemu-login-mariadb-1`. A failed night retries every 30 minutes, up to 6 times.
 
+## bump-test (Bump Staging)
+
+bump-test runs the root variant in `scripts/systemd/system/`, because bump is not
+in the docker group there and only root can write the NAS mount. It dumps
+`eqemu-staging-mariadb-1/peq` to `/mnt/backups-bump-test/db-dumps/` at 03:30
+America/Los_Angeles (the host is on UTC, so its directory names are UTC dates).
+
+```sh
+sudo install -m 0755 scripts/backup-live-db /usr/local/bin/
+sudo install -m 0644 scripts/systemd/system/eqemu-db-backup.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now eqemu-db-backup.timer
+```
+
+Undo: `sudo systemctl disable --now eqemu-db-backup.timer`, then remove those
+three files and `sudo systemctl daemon-reload`.
+
 ## Undo
 
 ```sh
