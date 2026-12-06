@@ -32,7 +32,7 @@ import compare  # noqa: E402
 import fixture as F  # noqa: E402
 
 REPO = HERE.parent.parent
-HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "launcher.py",
+HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py",
                  "transcript.py", "native.py")
 DEFAULT_STATE_ROOT = Path.home() / ".local/state/eqemu-rust-journey"
 DEFAULT_IMAGE = "sha256:630e294d6568c1b5f253f2967c5704b52ee3d0e5f73db0ba2ab01de77e71e873"
@@ -367,25 +367,21 @@ def stage_inputs(args, run_dir: Path) -> dict:
     store = Path(getattr(args, "state_root", None) or run_dir.parent.parent).expanduser().resolve() / "inputs-store"
     identity = {}
     native = getattr(args, "native", None)
-    if native and not (args.client and args.maps):
-        raise UsageError("--native requires --client and --maps for the character seed")
-    roles = [("client", args.client)] if native else [("server", args.server)]
-    for role, given in roles:
-        source = Path(given).expanduser().resolve()
+    if not native:
+        source = Path(args.server).expanduser().resolve()
         if not source.is_file():
-            raise UsageError(f"--{role} {given} is not a file")
-        target = inputs / role
+            raise UsageError(f"--server {args.server} is not a file")
+        target = inputs / "server"
         store_input(source, target, store)
         record = file_identity(source)
         copied = sha256(target)
         if copied != record["sha256"]:
-            raise UsageError(f"--{role} changed while copying")
-        revision = getattr(args, f"{role}_revision")
-        record["revision"] = revision
-        if role == "client":
-            record["validation_pin"] = F.VALIDATION_CLIENTS.get(record["sha256"])
-        identity[role] = record
-    if native:
+            raise UsageError("--server changed while copying")
+        record["revision"] = args.server_revision
+        identity["server"] = record
+    else:
+        if not args.maps:
+            raise UsageError("--native requires --maps")
         maps = Path(args.maps).expanduser().resolve()
         if not maps.is_dir():
             raise UsageError(f"--maps {args.maps} is not a directory")
@@ -603,11 +599,6 @@ def command_run(args) -> int:
             state["run_dir"] = run_dir
             result["artifacts"] = {"dir": str(run_dir)}
             result["identity"] = stage_inputs(args, run_dir)
-            if args.native:
-                pin = result["identity"]["client"].get("validation_pin") or {}
-                # A pinned client that implements the launcher contract must follow it.
-                result["launcher_contract"] = ("required" if pin.get("launcher_contract") or args.launcher_contract == "required"
-                                           else "auto")
             result["sealed"] = bool(args.sealed)
             if args.zoning:
                 result["zoning"] = True
@@ -650,9 +641,7 @@ def command_run(args) -> int:
                             # The native zone's RUNPATH names this Perl (bump-EQEmu builds link /opt/eqemu-perl).
                             mounts.append((run_dir / "inputs/native/perl", "/opt/eqemu-perl", True))
                             argv = ["python3", "-B", "-s", "-E", "/journey/native.py", "--output", "/output",
-                                    "--native", "/inputs/native", "--client", "/inputs/client",
-                                    "--maps", "/inputs/maps",
-                                    "--launcher-contract", result["launcher_contract"]]
+                                    "--native", "/inputs/native", "--maps", "/inputs/maps"]
                             if args.sealed:
                                 argv += ["--hold-address", "127.0.0.1"]
                             argv += [a for rule in args.native_rule for a in ("--rule", rule)]
@@ -1021,18 +1010,13 @@ def parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="start a stock-client hold")
     run.add_argument("--server", help="Rust server executable")
     run.add_argument("--native", help="a prepare-native bundle: run the pinned native server instead of Rust")
-    run.add_argument("--client", help="eqoxide-headless executable")
     run.add_argument("--maps", help="directory with qeynos2.map and qeynos2.wtr "
                      "(plus qeytoqrg.map and qeytoqrg.wtr with --zoning)")
     run.add_argument("--server-revision", help="full source revision the server was built from")
-    run.add_argument("--client-revision", help="source revision the client was built from (recorded only)")
     run.add_argument("--label", help="free-form label recorded in the result")
     run.add_argument("--output-root", help="parent directory for the run directory")
     run.add_argument("--image", default=DEFAULT_IMAGE)
     run.add_argument("--allow-unpinned-maps", action="store_true")
-    run.add_argument("--launcher-contract", choices=("auto", "required"), default="auto",
-                     help="require the native seed client's launcher readiness record even for an "
-                          "unpinned candidate; pinned contract clients always require it")
     run.add_argument("--stock-client", help="hold only: the stock RoF2 client directory, hashed for the manifest")
     run.add_argument("--sealed", action="store_true",
                      help="hold only: publish nothing and advertise 127.0.0.1; one extra container joins "
@@ -1061,9 +1045,6 @@ def parser() -> argparse.ArgumentParser:
     srun.add_argument("--native", help="a prepare-native bundle")
     srun.add_argument("--server", help="a Rust server binary (build-server)")
     srun.add_argument("--server-revision", help="the Rust binary's 40-character commit")
-    srun.add_argument("--client", default=stock.DEFAULT_CLIENT, help="eqoxide-headless executable: the native hold's "
-                      "seed client, which has native create Clientab (default: the pinned eb68b87)")
-    srun.add_argument("--client-revision", help="its source revision (recorded only; the pinned client's by default)")
     srun.add_argument("--maps", default=stock.DEFAULT_MAPS, help="directory with qeynos2.map and qeynos2.wtr "
                       "(plus qeytoqrg.map and qeytoqrg.wtr with --zoning; default: %(default)s)")
     srun.add_argument("--image", default=stock.DEFAULT_IMAGE, help="the stock-client image")

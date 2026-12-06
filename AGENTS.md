@@ -16,7 +16,7 @@ The check for a Rust server change is the real stock client (central-3ohd):
 (`--relog` for logging back in, `--restart` for persistence across a server restart).
 It runs the stock RoF2 client against a sealed hold and compares its transcript with native.
 For wire changes, use `scripts/qeynos2-journey compare RUST_STOCK_RUN --references DIR --differences FILE`.
-The headless client seeds the native hold's characters. See `tools/qeynos2-journey/README.md`.
+The native hold seeds its characters with SQL. See `tools/qeynos2-journey/README.md`.
 Never modify `/home/bump/Projects/eqclient/Everquest-RoF2`; the client copy,
 prefix and run artifacts stay under `~/.local/state/eqemu-rust-journey/`.
 

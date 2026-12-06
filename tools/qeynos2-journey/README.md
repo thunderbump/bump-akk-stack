@@ -32,8 +32,7 @@ Optional checks, only for changes that touch them (Brian, 2026-12-03):
 - `compare` checks wire differences against the Rust repository's `native-differences.json`. See
   [Native comparison](#native-comparison).
 
-The headless client at eb68b87 seeds characters for the native hold. The retired headless journey and
-its results are in Stack history at 810d173.
+The native guest inserts the account and character rows measured in probe `20261206T162457Z` before starting the servers.
 
 ## Run
 
@@ -110,13 +109,12 @@ The
 public PEQ seed used on 2026-11-24 is no longer on disk.
 
 `native.py` starts MariaDB, imports the dump, then runs loginserver, world
-and a static Qeynos2 zone on ports 5999, 9000 and 7001. The client creates a
-human monk on its first login. Content-only fixture rules:
+and a static Qeynos2 zone on ports 5999, 9000 and 7001. The fixture applies these rules:
 
 * Qeynos2 and the Hills carry their full spawn content under a shared fixture: every NPC stands still, never
   aggroes, casts nothing and no NPC quest script runs (central-w70t; see
   [Populated zones](#populated-zones-central-w70t)). The journey's rats are spawns 10863 and 10865.
-* A human monk created for zone 2 starts at the Rust seed pose (`start_zones`).
+* The guest seeds a level 1 human monk in zone 2.
 * The rat (NPC type 2011) has `mindmg` and `maxdmg` 1. On the wire it hits for
   0-2 (runs `050236Z-3e1af3`, `050410Z-3ecff5`). Native NPCs fight back. In run `20261130T044525Z-c96b1a` the rat hit for 7 and killed
   the level 1 monk during the camp. The rat still swings, so its combat stays
@@ -133,7 +131,7 @@ human monk on its first login. Content-only fixture rules:
 docker stop eqemu-login-loginserver-1 eqemu-upstream-eqemu-server-1  # they hold 5999 and 9000 on that address
 scripts/qeynos2-journey run --native BUNDLE \
   --stock-client /home/bump/Projects/eqclient/Everquest-RoF2 \
-  --client /abs/eqoxide-headless-eb68b87 --client-revision eb68b874… --maps /abs/maps
+  --maps /abs/maps
 # when output/progress.json shows hold running, play; then:
 touch RUN_DIR/output/hold-stop
 # The Rust server instead: --server BIN --server-revision FULL_SHA in place of --native BUNDLE.
@@ -141,12 +139,10 @@ docker start eqemu-login-loginserver-1 eqemu-upstream-eqemu-server-1
 ```
 
 `hold` captures one hand-played stock RoF2 session against the same pinned
-bundle and fixture, or against a Rust server build. The headless client only seeds the character
-(`Clientab`) on account `stockcap`, whose throwaway password the host writes
-to `inputs/hold.json` and deletes after the run. A sealed hold with `--second-account` (central-enys) also writes
-`inputs/hold2.json` for a second client: account `stockcap2`, character `Clientcd`, also deleted after the run.
-Native's guest seeds `Clientcd` with a second headless login (`client0-seed2`) before the capture starts; the ready
-line adds `hold2`. The Rust guest adds that account as the second username/password pair of the server's
+bundle and fixture, or against a Rust server build. The host writes the throwaway password for
+`stockcap` to `inputs/hold.json` and deletes the file after the run. With `--second-account` it does
+the same for `stockcap2` in `inputs/hold2.json`, and the ready line includes `hold2`. Native seeds
+`Clientab` and, for the second account, `Clientcd`. The Rust guest adds the second login to its
 credentials file (account 2, which plays the `Clientcd` the Rust fixture seeds; central-obxs). Rust servers
 before central-obxs refuse a two-account file. Native gives clients the
 address `fixture.HOLD_ADDRESS` (192.168.1.230, the one Brian approved) for
@@ -173,10 +169,8 @@ container network can.
 The guest waits up to 45 minutes for `output/hold-stop`, with a 400,000
 datagram capture budget. Undecoded datagrams stay in the transcript as
 findings, with their bytes, and do not fail the run. Each row names its
-`client` port: the seed client's sessions outlive the seed, so their late
-traffic is in the transcript too. Their session request was not captured,
-so their rows (`crc` null) are not decoded reliably and are not the stock
-client's. `manifest.json` beside `result.json`
+`client` port. Older native references include late traffic from the headless seed. The
+splitter drops rows whose session handshake was outside the capture. `manifest.json` beside `result.json`
 names the stock client's `eqgame.exe`, `eqmain.dll` and `EQGraphicsDX9.dll`
 hashes (`--stock-client`, never copied), the native release and dump or the
 Rust revision and binary hash, the
@@ -243,10 +237,8 @@ scripts/qeynos2-journey stock-prepare --opcodes /abs/bump-EQEmu/utils/patches/pa
 scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA
 ```
 
-`--client`, `--client-revision` and `--maps` default to the fixture's pinned eb68b87 headless client and the pinned
-maps in `~/.local/state/eqemu-rust-journey/maps`. Native's hold logs the headless client in once
-so native creates Clientab (`native.py`, `client0-seed`), and it must reach Ready with the maps. The Rust server
-seeds Clientab itself. Only native stages the headless client and maps.
+The native zones load their pinned maps from `--maps`, which defaults to
+`~/.local/state/eqemu-rust-journey/maps`.
 
 **stock-prepare** reads `/home/bump/Projects/eqclient/Everquest-RoF2`, which it never modifies, and requires the
 pinned `eqgame.exe` (`2a8702ad…`).
@@ -402,7 +394,7 @@ guessed:
 | --- | --- | --- |
 | Neighbour | Qeynos Hills (`qeytoqrg`) | It joins Qeynos2 by a zone line. |
 | Zone line out | Qeynos2 north line: a region over the whole width at y >= 1399.5 (`qeynos2.wtr`). Zone point qeynos2 #9 lands the player in the Hills at (x kept, -220, 4). | It is the line nearest the hunting area, and it keeps x, so the arrival follows from the crossing. |
-| Start | Qeynos2 (-625, 1300, 3.125), heading 0 (north). A separate fixture: native's `start_zones` row in a zoning hold; on Rust a pre-written `state/clientab.pose` (`qeynos2-pose-v2 Clientab 2 -625 1300 3.125 0 0`), which Rust main loads. The seed pose of the other runs is unchanged. | About 100 units of open ground (floor 0, no wall or tree on x -630..-620 in `qeynos2.map`) to the line: a straight 3.4 s run. x -625 sets the Hills arrival beside a usable mob (next row). |
+| Start | Qeynos2 (-625, 1300, 3.125), heading 0 (north). A separate fixture: native's seeded character pose in a zoning hold; on Rust a pre-written `state/clientab.pose` (`qeynos2-pose-v2 Clientab 2 -625 1300 3.125 0 0`), which Rust main loads. The seed pose of the other runs is unchanged. | About 100 units of open ground (floor 0, no wall or tree on x -630..-620 in `qeynos2.map`) to the line: a straight 3.4 s run. x -625 sets the Hills arrival beside a usable mob (next row). |
 | Path | Hold Up (run north) until the client logs its next `Zone Connect -- 0`, then release (`CROSS_CAP`, 20 s). | No turning or aiming: the line covers the whole width. |
 | In the Hills | Arrive at (-625, -220, 4) facing north. F8 targets spawn 4451 (entity 130, NPC 4024, level 3, its spawngroup's only entry; a_large_field_rat with a suffix that varies per run since central-w70t), 91 units straight ahead; the red target bar and native's `OP_MobHealth` show it. | The Hills arrival mirrors Qeynos2: spawn 10865 is 85 units straight ahead of the seed. central-iezo can play the routine (sit/stand, run/walk, target, melee, camp) from here. At the seed's x the nearest Hills mob is a level 10 will-o-wisp immune to unenchanted melee. |
 | Hills content | Since central-w70t the full spawn content under the [populated-zone fixture](#populated-zones-central-w70t); FleeingImmunity, damage 1/1 and 11 HP for NPC 4024. Its shared loottable 5283 rolls 1000–1999 copper (avgcoin 0), yielding one platinum plus change in every zoning hold (bf50825 `zone/loot.cpp:76-113`). The zone stays awake when empty. Same faction (38) as the Qeynos2 rat. | Identical on both servers. Before central-w70t only spawn 4451. |
@@ -476,7 +468,7 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clie
   - otherwise, as before central-iezo: login and world sessions that start before the first client's zone session
     are the first client's, the rest the second's (the second launches only after the first is in the zone).
 
-  Rows without a checked CRC are the native seeds' leftovers and in neither. All two-client transcripts recorded
+  Rows without a checked CRC belong to neither client. All two-client transcripts recorded
   before central-iezo (3 native references, 15 runs) split exactly as under the old rule.
   Each session ends at its client's last packet (Brian, 2026-12-03), plus 0.1 s for native's answer to a final
   `session_disconnect` (central-iezo's clients quit cleanly): what the server sends after that reached a client that
@@ -512,7 +504,7 @@ The hold is `run --sealed --second-account --zoning`: both accounts, Qeynos2 and
 | Decision | Value | Why |
 | --- | --- | --- |
 | Who zones | Clientab crosses to the Hills; Clientcd stays in Qeynos2 at the seed pose. | Clientab already has the zoning start (central-5xob); Clientcd's run is the one-client run unchanged. |
-| Clientab's start | (-625, 1300, 3.125), heading 0. Native: both characters are created at the seed by the shared `start_zones` row; after both seed clients exit, the guest writes Clientab's `character_data` x, y, z and heading and checks them (`seed_character`, `zoning_start` evidence). Rust: the `state/clientab.pose` the zoning hold already writes. | Native's `start_zones` applies per class, race and deity, so it cannot start two identical monks in two places. The one-client `--zoning` hold keeps its `start_zones` row. |
+| Clientab's start | (-625, 1300, 3.125), heading 0. Native writes Clientab's starting pose into `character_data` and checks both characters' positions (`seed_positions`). Rust loads `state/clientab.pose`. | Both monks keep their binds at the normal seed in two-client zoning. |
 | Order | Clientab logs in and enters Qeynos2 first; Clientcd launches only then (`AFTER_PEER`), enters, and plays the routine. | Both players are in Qeynos2 together, so each is sent the other's spawn (`peer_seen`). |
 | Stagger | Clientab waits in Qeynos2 for Clientcd's `/attack on` (`barrier/Clientcd.attack`), then crosses (hold Up until the next `Zone Connect -- 0`, as in central-5xob). | Clientab zones while Clientcd fights; Clientab's routine in the Hills then overlaps Clientcd's kill, camp and quit. In native run 3 Clientab crossed 1.6 s after Clientcd's attack and was in the Hills 11 s before Clientcd's kill. |
 | Clientab's routine | From the zone-in point (-625, -220, 4), facing north: sit, stand, run 1.2 s, walk 1.5 s, F8, `/attack on` to the kill; then the return below; camp in Qeynos2, Quit to server select. | The one-client routine from the zone-in point. F8, because the click position is measured only for Qeynos2's spawn 10865; the Hills rat is 91 units ahead (F8 picks it in the populated Hills too). |
@@ -785,8 +777,10 @@ Each mode's flow, re-decided against the populated zones from the first native r
   hash-table order and is not checked.
   - `spawn_ids`: the set of spawn IDs, exact where every reference agrees;
   - only spawns that existed at zone boot: an entity ID below the stream's first player ID (the lowest own player
-    ID across the client's sessions in that zone). A respawn, such as round 2's rat (entity 260 on native, whose
-    seed client takes 258; 259 on Rust), is checked through its target label instead;
+    ID across the client's sessions in that zone). A respawn, such as round 2's rat, is checked through its target label instead. The current references
+    were recorded with the headless seed (central-ewof): each seed login took an entity ID in that zone process
+    first, so their later IDs are higher than on Rust and on native's SQL seed (a one-client stock client is 259
+    there, 258 here). The offset ends when the references are next re-recorded;
   - `spawn_names`: each spawn's name without its suffix, with its level byte, is a pair its spawn2 row allows
     (`spawn-roster.json`, the native guest's query after the fixture SQL: spawn2 rows and their entries with
     chance > 0, with each NPC type's name and level). A spawn maps to the rows within 1 unit of its decoded x, y
@@ -1021,8 +1015,7 @@ fails (exit 1), as does a failed spawn range check. A malformed file exits 2.
 Unused rows are reported but do not fail. `--emit` writes the unlisted
 differences as rows to fill in.
 
-The native guest seeds the character in a first session before capture
-starts, so both servers' transcripts begin with an existing character.
+Both servers' transcripts begin with an existing character.
 
 ## Environment
 
@@ -1040,7 +1033,7 @@ provider.
 The sealed hold has loopback only. The server container has 2 GiB memory without swap, one CPU, 256 PIDs, a
 read-only root filesystem, a private `/tmp`, all capabilities dropped except
 `NET_RAW`, and `no-new-privileges`. Inputs and the harness copy are mounted
-read-only, and the run's `output/` is the only writable mount. The host generates throwaway account credentials for each hold. The native guest generates the seed client control token. Every JSON file the
+read-only, and the run's `output/` is the only writable mount. The host generates throwaway account credentials for each hold. Every JSON file the
 guest writes (`guest-result.json`, `progress.json`, `evidence/`) is written
 with those values replaced by `[REDACTED]`. After the processes exit, the same
 replacement is applied to the logs, and `log_redactions` counts it. Nothing
@@ -1061,8 +1054,8 @@ touch `bump-akk-stack-validation`, the system Docker daemon, or other
 ## Milestones
 
 The host checks inputs and environment. The guest starts the server, then captures during the hold.
-Cleanup runs after success or failure. Native starts the database, loginserver, world and zone,
-and waits for its character seed to reach Ready. Rust checks its endpoint line and initial load.
+Cleanup runs after success or failure. Native starts the database, inserts the fixture rows and verifies each character's pose
+before starting loginserver, world and zone. Rust checks its endpoint line and initial load.
 The hold watches the active server processes until the host creates `output/hold-stop`.
 
 ## Result
@@ -1078,7 +1071,7 @@ The hold watches the active server processes until the host creates `output/hold
   name the first failure. `guest_traceback` holds the guest traceback.
 * `milestones` lists every milestone with its `status` (`pass`, `fail` or
   `not_run`) and `seconds`. Guest milestones also carry `evidence`.
-* `identity` records the Rust binary and revision, or the native bundle, seed client and maps.
+* `identity` records the Rust binary and revision, or the native bundle and maps.
 * `fixture` records the fixture constants used.
 * `harness` records the Stack commit, whether the harness files were dirty,
   and the hash of each harness file that ran.
@@ -1104,5 +1097,5 @@ The hold watches the active server processes until the host creates `output/hold
 python3 -B -m unittest discover -s tests/journey -v
 ```
 
-The offline tests cover the hold lifecycle, Rust startup records, seed readiness, transcript decoding,
+The offline tests cover the hold lifecycle, Rust startup records, seed positions, transcript decoding,
 stock sessions, phase boundaries and native comparison rules. No test runs a candidate binary.

@@ -1,32 +1,14 @@
 """The Qeynos2 journeys against the pinned native EQEmu server (central-92xq).
 
-Runs inside the same disposable container as the Rust journey. A pinned,
-reviewed, non-candidate native bundle (``prepare-native``) is mounted at
-``/inputs/native``. The guest starts a fresh MariaDB from the bundle's
-database dump, then loginserver, world and one static Qeynos2 zone, all on
-loopback. The client creates the fixture character on first login.
-
-Content fixture, mirrored by the Rust server: Qeynos2 and the Hills carry their full spawn content, with every NPC
-still and quiet (``content_sql``; README "Populated zones"). A human monk created for zone 2 starts at the Rust seed
-pose. The rats fight back with min/max damage 1, so the monk survives the journey.
-
-Native has no typed trace, so milestones check outcomes only: the client's
-state and the application-layer transcript (``transcript.py``), which is the
-evidence. Client receipts are never evidence.
-
-The hold (central-9lwd) runs no headless journey. Native
-advertises ``fixture.HOLD_ADDRESS``, the host publishes the UDP login,
-world and zone ports there, and the guest seeds the character on the account
-in ``/inputs/hold.json`` (and a second account's character from ``/inputs/hold2.json``, when the host
-wrote one for a second stock client), then captures until the host creates
-``/output/hold-stop``, while someone plays the stock RoF2 client by hand.
+The guest imports the database, seeds the stock clients' accounts and characters,
+and starts loginserver, world and the static zones. It captures their traffic
+until the host creates /output/hold-stop.
 """
 from __future__ import annotations
 
 import argparse
 import collections
 import gzip
-import hashlib
 import json
 import re
 import os
@@ -48,9 +30,6 @@ ENDPOINTS = Endpoints(*F.NATIVE_PORTS)
 WORLD_LOGIN_PORT = 5998  # world's TCP link to loginserver
 WORLD_LONG_NAME = F.WORLD_NAME
 DB_VERSION = "9328\t9055\t0"  # bump-EQEmu bf50825 common/version.h:41-43
-# A human monk of the Rust fixture's deity, created for zone 2 (world/worlddb.cpp GetStartZone, SoF+ query).
-CREATE = {"race": 1, "class": 7, "gender": 0, "deity": 396, "start_zone": F.ZONE_ID,
-          "str": 80, "sta": 80, "agi": 105, "dex": 85, "wis": 75, "int": 75, "cha": 75}
 STARTUP_TIMEOUT = 180.0
 SECOND_RAT_SPAWN_ID = 10865  # the Rust hunting modes' second rat (bump-eqemu-rust PR 21)
 
@@ -80,19 +59,11 @@ PARITY_SQL = {
 }
 
 
-def content_sql(zoning: bool = False, second_account: bool = False) -> str:
-    zoning_seed = zoning and not second_account
-    start = F.ZONING_START_XYZ if zoning_seed else F.SEED_XYZ
-    heading = F.ZONING_START_HEADING if zoning_seed else F.SEED_HEADING
+def content_sql(zoning: bool = False) -> str:
     sql = [statement for switch in F.PARITY_SWITCHES for statement in PARITY_SQL[switch]] + [
         f"UPDATE zone SET idle_when_empty=0 WHERE zoneidnumber IN ({F.ZONE_ID},{F.HILLS_ZONE_ID}) AND version=0",
         "UPDATE rule_values SET rule_value='false' WHERE rule_name IN ('Zone:UseZoneController','Bots:Enabled',"
         "'Analytics:CrashReporting','Zone:StateSavingOnShutdown')",
-        f"DELETE FROM start_zones WHERE zone_id={F.ZONE_ID} AND player_class={CREATE['class']} "
-        f"AND player_race={CREATE['race']} AND player_deity={CREATE['deity']}",
-        "INSERT INTO start_zones (x,y,z,heading,zone_id,bind_id,player_choice,player_class,player_deity,player_race,"
-        "start_zone,bind_x,bind_y,bind_z) VALUES ({0},{1},{2},{3},{4},{4},0,{5},{6},{7},{4},{0},{1},{2})".format(
-            *start, heading, F.ZONE_ID, CREATE["class"], CREATE["deity"], CREATE["race"]),
     ]
     # Native NPCs fight back: the rat (7 per hit) killed a level 1 monk about 21 s after the monk hit it
     # (run 044525Z-c96b1a), during the camp. A rat with min/max damage 1 (0-2 a hit on the wire) keeps native
@@ -118,6 +89,54 @@ def content_sql(zoning: bool = False, second_account: bool = False) -> str:
     # respawn after 10 s, as the Rust server's qeynos2-hunting-fast mode does.
     sql.append(f"UPDATE spawn2 SET respawntime=10, variance=0 WHERE id IN ({F.RAT_SPAWN_ID},{SECOND_RAT_SPAWN_ID})")
     return ";\n".join(sql) + ";\n"
+
+
+def character_sql(login_id, account, password, name, pose, bind):
+    """Reproduce the saved monks from native probe 20261206T162457Z."""
+    ident = login_id + 1  # both account.id and character_data.id in the imported fixture
+    x, y, z, heading = pose
+    bx, by, bz, bh = bind
+    # The host supplies fixed account/character names and hex passwords.
+    sql = f"""
+START TRANSACTION;
+INSERT INTO login_accounts (id, account_name, account_password, account_email, source_loginserver,
+    last_ip_address, last_login_date, created_at)
+VALUES ({login_id}, '{account}', MD5('{password}'), 'local_creation', 'local', '127.0.0.1', NOW(), NOW());
+INSERT INTO account (id, name, charname, ls_id, lsaccount_id, time_creation,
+    ban_reason, suspend_reason, crc_eqgame, crc_skillcaps, crc_basedata)
+VALUES ({ident}, '{account}', '{name}', 'local', {login_id}, UNIX_TIMESTAMP(), '', '', '', '', '');
+INSERT INTO character_data (id, account_id, name, zone_id, x, y, z, heading, race, `class`, level, deity,
+    birthday, last_login, first_login, points, cur_hp, str, sta, cha, dex, `int`, agi, wis,
+    hunger_level, thirst_level, tribute_time_remaining, air_remaining, exp_enabled, xtargets)
+VALUES ({ident}, {ident}, '{name}', {F.ZONE_ID}, {x}, {y}, {z}, {heading}, 1, 7, 1, 396,
+    UNIX_TIMESTAMP(), UNIX_TIMESTAMP(), UNIX_TIMESTAMP(), 5, 31, 80, 80, 75, 85, 75, 105, 75,
+    6000, 6000, 4294967295, 60, 1, 5);
+INSERT INTO character_currency (id) VALUES ({ident});
+INSERT INTO character_exp_modifiers (character_id, zone_id, instance_version, aa_modifier, exp_modifier)
+VALUES ({ident}, {F.ZONE_ID}, 0, 0, 0);
+INSERT INTO character_pet_info (char_id, pet, taunting) VALUES ({ident}, 0, 0), ({ident}, 1, 0);
+"""
+    aa_ids = (1371, 1372, 1373, 1374, 1375, 1376, 1377, 4665, 4700, 5006, 9000, 9031, 9032, 9033)
+    skills = {0: 10, 2: 10, 15: 5, 19: 5, 22: 12, 28: 10, 30: 5, 32: 10, 33: 5, 39: 10,
+              40: 200, 50: 100, 51: 10, 55: 10, 67: 5}
+    inventory = [(13, 9999, 1, 4278190080), (14, 9979, 1, 4278190080), (23, 9990, 20, 4278190080),
+                 (24, 9991, 20, 4278190080), (25, 18712, 1, 0), (26, 21779, 20, 4278190080), (27, 32601, 1, 0)]
+    first_guid = 184 if login_id == 1 else 191
+    rows = {
+        "character_bind (id, slot, zone_id, x, y, z, heading)":
+            [f"({ident},{slot},{F.ZONE_ID},{bx},{by},{bz},{bh})" for slot in range(5)],
+        "character_alternate_abilities (id, aa_id, aa_value)": [f"({ident},{aa},1)" for aa in aa_ids],
+        "character_languages (id, lang_id, value)": [f"({ident},{i},{100 if i == 0 else 0})" for i in range(28)],
+        "character_skills (id, skill_id, value)": [f"({ident},{i},{skills.get(i, 0)})" for i in range(100)],
+        "inventory (character_id, slot_id, item_id, charges, color, custom_data, guid)":
+            [f"({ident},{slot},{item},{charges},{color},'',{guid})"
+             for guid, (slot, item, charges, color) in enumerate(inventory, first_guid)],
+    }
+    # World and zone write account_ip, character_stats_record and player_event_logs during play.
+    # No packet reads them before then.
+    for table, values in rows.items():
+        sql += f"INSERT INTO {table} VALUES {','.join(values)};\n"
+    return sql + "COMMIT;"
 
 
 ROSTER_SQL = f"""
@@ -241,7 +260,6 @@ class NativeJourney(guest.Journey):
     def __init__(self, args):
         super().__init__(args)
         self.native = Path(args.native)
-        self.client_bin = args.client
         self.maps = Path(args.maps)
         self.second_account = guest.HOLD_FILE_2.is_file()
         self.rules = getattr(args, "rule", None) or []
@@ -282,7 +300,7 @@ class NativeJourney(guest.Journey):
         version = self.sql("SELECT version,bots_version,custom_version FROM db_version;", capture=True)
         ev["db_version"] = version
         require(version == DB_VERSION, f"db_version {version!r}, want {DB_VERSION!r}")
-        content = content_sql(self.zoning, self.second_account)
+        content = content_sql(self.zoning)
         ev["content_sql"] = content
         self.sql(content)
         ev["spawn_roster"] = self.save_evidence("spawn-roster", spawn_roster(self.sql(ROSTER_SQL, capture=True)))
@@ -366,70 +384,36 @@ class NativeJourney(guest.Journey):
             self.wait(lambda: tcp_link(self.hills.process.pid, self.world.process.pid, ENDPOINTS.world),
                       STARTUP_TIMEOUT, "Hills connected to world", interval=0.5, watch=[self.world, self.hills])
 
-    def m_server_start(self, ev):
+    def seed_characters(self, ev):
         user, password = self.hold_login()
-        token = secrets.token_hex(32)
-        self.secrets = [user, password, token]
-        private = Path("/tmp/journey")
-        private.mkdir(mode=0o700)
-        self.profile_path = private / "client-profile.json"
-        self.geometry_digest = "sha256:" + hashlib.sha256((self.maps / "qeynos2.map").read_bytes()).hexdigest()
-        self.profile = {
-            "login": {"login_host": "127.0.0.1", "login_port": 0, "world_port": 0, "username": user,
-                      "password": password, "character_name": F.CHARACTER, "character_create": CREATE},
-            "expected_world": {"name": WORLD_LONG_NAME, "host": self.address},
-            "api_port": guest.API_PORT, "control_token": token, "maps_dir": str(self.maps),
-        }
-        self.api = guest.Api(token)
+        accounts = [(user, password, F.CHARACTER)]
+        if self.second_account:
+            second = json.loads(guest.HOLD_FILE_2.read_text())
+            accounts.append((second["account"], second["password"], second["character"]))
+        seed = (*F.SEED_XYZ, F.SEED_HEADING)
+        start = (*F.ZONING_START_XYZ, F.ZONING_START_HEADING) if self.zoning else seed
+        bind = seed if self.second_account else start
+        positions = ev["seed_positions"] = {}
+        for login_id, (account, password, name) in enumerate(accounts, 1):
+            self.secrets.extend((account, password))
+            pose = start if login_id == 1 else seed
+            self.sql(character_sql(login_id, account, password, name, pose, bind))
+            row = self.sql(f"SELECT zone_id,x,y,z,heading FROM character_data WHERE name='{name}';", capture=True)
+            positions[name] = row
+            require(tuple(map(float, row.split())) == (F.ZONE_ID, *pose), f"{name} seed position {row!r}")
+
+    def m_server_start(self, ev):
         ROOT.mkdir(mode=0o700)
         self.start_database(ev)
         self.configure()
+        self.seed_characters(ev)
         self.login = self.native_child("login", ["loginserver"])
         self.start_world_and_zone("1")
-        self.endpoints = ENDPOINTS
-        self.seed_character(ev)
         self.hold_watch = [self.login, self.world, self.zone]
         if self.zoning:
             self.hold_watch.append(self.hills)
         self.start_transcript(ENDPOINTS)
         ev["endpoints"] = ENDPOINTS._asdict()
-
-    def seed_character(self, ev) -> None:
-        """Create the character in a first session before capture starts, as the Rust fixture has it already.
-
-        The journey's own first session then enters an existing character, like on the Rust server, so the
-        comparison holds no ApproveName/CharacterCreate rows (agreed with the bump-eqemu-rust owner).
-        """
-        seed = self.start_client("client0-seed", self.endpoints)
-        state = self.await_ready(self.zone, seed)
-        ev["seed_ready_position"] = state["self"]["server_position"]
-        seed.exit = seed.stop(F.CHILD_STOP_TIMEOUT)
-        ev["seed_exit"] = seed.exit
-        require(seed.exit["group_absent"], "seed client processes remain")
-        if self.second_account:
-            # The second stock client's account and character (central-enys), seeded the same way.
-            second = json.loads(guest.HOLD_FILE_2.read_text())
-            first = dict(self.profile["login"])
-            self.secrets += [second["account"], second["password"]]
-            self.profile["login"].update(username=second["account"], password=second["password"],
-                                         character_name=second["character"])
-            seed2 = self.start_client("client0-seed2", self.endpoints)
-            state = self.await_ready(self.zone, seed2)
-            ev["seed2"] = {"character": second["character"], "ready_position": state["self"]["server_position"]}
-            seed2.exit = seed2.stop(F.CHILD_STOP_TIMEOUT)
-            ev["seed2_exit"] = seed2.exit
-            require(seed2.exit["group_absent"], "second seed client processes remain")
-            self.profile["login"] = first
-            if self.zoning:
-                # Both monks share the start_zones row. Move only Clientab after both seeds have exited.
-                x, y, z = F.ZONING_START_XYZ
-                heading = F.ZONING_START_HEADING
-                where = f"WHERE name='{F.CHARACTER}'"
-                self.sql(f"UPDATE character_data SET x={x}, y={y}, z={z}, heading={heading} {where};")
-                row = self.sql(f"SELECT zone_id,x,y,z,heading FROM character_data {where};", capture=True)
-                ev["zoning_start"] = row
-                require(tuple(map(float, row.split())) == (F.ZONE_ID, x, y, z, heading), f"zoning start {row!r}")
-        del self.profile["login"]["character_create"]
 
     def restart_server(self, ev):
         for child in (self.zone, self.world):
@@ -450,10 +434,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True)
     parser.add_argument("--native", required=True)
-    parser.add_argument("--client", required=True)
     parser.add_argument("--maps", required=True)
     parser.add_argument("--rule", action="append", default=[], help="NAME=VALUE: override one rule_values row")
-    parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
     parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
                         help="hold only: the address native advertises (127.0.0.1 for a sealed hold)")
     parser.add_argument("--zoning", action="store_true")

@@ -29,14 +29,7 @@ RAT_MAX_HP = 11
 POSE_FORMAT = "qeynos2-pose-v2"  # v2 adds experience (bump-eqemu-rust central-yzof.14)
 POSE_FILE = "clientab.pose"
 
-# Headless clients coordination has selected, by executable SHA-256. Recorded
-# in result.json as identity.client.validation_pin; never used as a gate.
-VALIDATION_CLIENTS = {
-    "76c7d51109020c95015916c428a73d0658f5867775fd42855bb42392097e19b8": {
-        "revision": "eb68b874a8cc2eb785511f712b4a572e23616e1c", "role": "native_seed", "launcher_contract": True},
-}
-
-# Pinned map inputs. The client's geometry digest is the .map SHA-256.
+# Pinned maps for the native zone.
 PINNED_MAPS = {
     "qeynos2.map": "040343c54e3b02bfd1637ce8fca8839dd676e17c41fb24c042ccfa0bd649435c",
     "qeynos2.wtr": "237d114e3b60a839c9ee0b2cba23dc4221057afc7add8aabae55ee61e89c4bdc",
@@ -89,12 +82,8 @@ NATIVE_RELEASES = {
 }
 
 
-READY_LINE_TIMEOUT = 2.0  # EQOXIDE_READY after the state poll reports Ready
-STDOUT_LIMIT = 64 * 1024  # launcher stdout is three short records
-
 # Waits (seconds).
 SERVER_START_TIMEOUT = 10.0
-READY_TIMEOUT = 90.0
 SERVER_STOP_TIMEOUT = 10.0
 CHILD_STOP_TIMEOUT = 20.0
 LOG_LIMIT_BYTES = 64 * 1024 * 1024
