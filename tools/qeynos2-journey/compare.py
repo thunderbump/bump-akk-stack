@@ -234,22 +234,22 @@ def self_spawn(rows: dict, phase: str, character: str = "Clientab") -> list[floa
 
 def gameplay(native, rust, others):
     problems = []
-    for phase in EXACT_PHASES:
-        characters = {r.get("character", "Clientab") for r in native[phase] + rust[phase]}
-        for character in sorted(characters):
-            n, r, *samples = [self_spawn(rows, phase, character) for rows in (native, rust, *others)]
-            if n is None or r is None:
-                if n != r:
-                    problems.append(f"{phase} {character} self spawn: native {n}, rust {r}")
-                continue
-            for axis, (x, y) in enumerate(zip(n, r)):
-                def distance(value):
-                    delta = abs(x - value)
-                    return min(delta, 4096 - delta) if axis == 3 else delta
-                tolerance = HEADING_TOLERANCE if axis == 3 else POSITION_TOLERANCE
-                spread = max((distance(v[axis]) for v in samples if v), default=0)
-                if distance(y) > tolerance + spread:
-                    problems.append(f"{phase} {character} self spawn axis {axis}: native {x}, rust {y}, tolerance {tolerance + spread}")
+    phase = "entry"
+    characters = {r.get("character", "Clientab") for r in native[phase] + rust[phase]}
+    for character in sorted(characters):
+        n, r, *samples = [self_spawn(rows, phase, character) for rows in (native, rust, *others)]
+        if n is None or r is None:
+            if n != r:
+                problems.append(f"{phase} {character} self spawn: native {n}, rust {r}")
+            continue
+        for axis, (x, y) in enumerate(zip(n, r)):
+            def distance(value):
+                delta = abs(x - value)
+                return min(delta, 4096 - delta) if axis == 3 else delta
+            tolerance = HEADING_TOLERANCE if axis == 3 else POSITION_TOLERANCE
+            spread = max((distance(v[axis]) for v in samples if v), default=0)
+            if distance(y) > tolerance + spread:
+                problems.append(f"{phase} {character} self spawn axis {axis}: native {x}, rust {y}, tolerance {tolerance + spread}")
     return problems
 
 

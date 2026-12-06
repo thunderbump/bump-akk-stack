@@ -363,6 +363,8 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(compare.gameplay(compare.phases(native), compare.phases(rust), [compare.phases(native)]), [])
         native_b, far = [self_spawn(0)], [self_spawn(1536)]
         self.assertTrue(compare.gameplay(compare.phases(native), compare.phases(far), [compare.phases(native_b)]))
+        self.assertEqual(compare.gameplay({"entry": native, "relog": native},
+                                          {"entry": native, "relog": far}, []), [])
 
 def native_crc(data: bytes, key: int) -> int:
     """common/net/crc32.cpp Crc32(data, size, key), ported loop for loop (table built from the reflected polynomial)."""

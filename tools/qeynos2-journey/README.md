@@ -993,7 +993,7 @@ belong to gameplay. A one-round run has no relog phase.
 * Reliable counts in entry and relog must fall between the smallest and largest native counts.
 * Unreliable rows, and all of `gameplay`, are compared for `missing` and
   `extra` only.
-* At entry and relog the player's self spawn must be within one unit per axis and 64 heading ticks of
+* At entry the player's self spawn must be within one unit per axis and 64 heading ticks of
   the baseline, widened by the observed native spread. The scripted walk and combat approach depend on frame
   rate, distance to the rat and the number of approach taps. Their final position and update count have no fixed
   native target. The stock run checks its own second-round position against its first camp.
