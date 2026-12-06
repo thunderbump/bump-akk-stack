@@ -1,0 +1,16 @@
+# bump-test runs this as root because bump is outside the docker group.
+[Unit]
+Description=Back up the Bump Staging database to %f
+# Each destination allows six starts per six hours.
+StartLimitIntervalSec=6h
+StartLimitBurst=6
+
+[Service]
+Type=oneshot
+# Dumps take under a minute and the file archive takes about 15 seconds.
+TimeoutStartSec=1h
+Environment=BACKUP_MOUNT=%f
+Environment=BACKUP_TARGETS=eqemu-staging-mariadb-1:peq:staging-peq
+ExecStart=/usr/local/bin/backup-live-db
+Restart=on-failure
+RestartSec=30min
