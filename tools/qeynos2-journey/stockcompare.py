@@ -363,7 +363,11 @@ def sequence(zone: list[dict], nm, target, out: dict, logout_t) -> list[str]:
     native's logout set)."""
     if target is None:
         return []
-    # Match targets by spawn name across runs. Keep the raw value unless the whole 4-byte ID names a spawn.
+    # The target by the name the server spawned it under: the current references were recorded while native's hold
+    # logged a headless seed client in first, which took an entity ID, so every later ID there (the stock client, a
+    # respawned rat) is one higher than on the Rust server and in native runs on the SQL seed (central-ewof). The
+    # offset ends when the references are next re-recorded. The whole 4-byte ID must name a spawn; anything else
+    # stays a raw ID.
     entity = r_entity(target)
     who = out["target"]
     events = [(target["t"], f"c2s {nm(target)} ({who}; {bytes.fromhex(target['body'])[4:].hex()})")]

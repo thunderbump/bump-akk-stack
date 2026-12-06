@@ -777,7 +777,10 @@ Each mode's flow, re-decided against the populated zones from the first native r
   hash-table order and is not checked.
   - `spawn_ids`: the set of spawn IDs, exact where every reference agrees;
   - only spawns that existed at zone boot: an entity ID below the stream's first player ID (the lowest own player
-    ID across the client's sessions in that zone). A respawn, such as round 2's rat, is checked through its target label instead;
+    ID across the client's sessions in that zone). A respawn, such as round 2's rat, is checked through its target label instead. The current references
+    were recorded with the headless seed (central-ewof), whose zone session took an entity ID first, so their
+    stock client and later spawns are one ID higher (stock client 259) than on Rust and on native's SQL seed (258).
+    The offset ends when the references are next re-recorded;
   - `spawn_names`: each spawn's name without its suffix, with its level byte, is a pair its spawn2 row allows
     (`spawn-roster.json`, the native guest's query after the fixture SQL: spawn2 rows and their entries with
     chance > 0, with each NPC type's name and level). A spawn maps to the rows within 1 unit of its decoded x, y
