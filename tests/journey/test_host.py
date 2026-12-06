@@ -44,19 +44,20 @@ class Inputs(unittest.TestCase):
 
     def test_unpinned_maps_refused(self):
         with self.assertRaises(host.UsageError):
-            host.stage_inputs(self.args(), self.run_dir)
+            host.stage_inputs(self.args(native="bundle"), self.run_dir)
 
     def test_identity_recorded_from_inputs(self):
         identity = host.stage_inputs(self.args(allow_unpinned_maps=True), self.run_dir)
         self.assertEqual(identity["server"]["sha256"], hashlib.sha256(b"server-bytes").hexdigest())
         self.assertEqual(identity["server"]["revision"], "abc")
-        self.assertFalse(identity["maps"]["files"]["qeynos2.map"]["pinned"])
-        self.assertEqual((self.run_dir / "inputs/client").read_bytes(), b"client-bytes")
+        self.assertNotIn("maps", identity)
+        self.assertNotIn("client", identity)
         for name in host.HARNESS_FILES:
             self.assertTrue((self.run_dir / "harness" / name).is_file())
 
     def test_validation_pin_recorded_not_enforced(self):
-        identity = host.stage_inputs(self.args(allow_unpinned_maps=True), self.run_dir)
+        with mock.patch.object(host, "stage_native", return_value={}):
+            identity = host.stage_inputs(self.args(native="bundle", allow_unpinned_maps=True), self.run_dir)
         self.assertIsNone(identity["client"]["validation_pin"])
         roles = {v["role"] for v in F.VALIDATION_CLIENTS.values()}
         self.assertEqual(roles, {"native_seed"})
@@ -68,7 +69,7 @@ class Inputs(unittest.TestCase):
         with self.assertRaises(host.UsageError):
             second = self.root / "run2"
             second.mkdir()
-            host.stage_inputs(self.args(allow_unpinned_maps=True), second)
+            host.stage_inputs(self.args(native="bundle", allow_unpinned_maps=True), second)
 
 
 class Paths(unittest.TestCase):
@@ -222,7 +223,7 @@ class RunVerdict(unittest.TestCase):
         stock.mkdir()
         for name in host.STOCK_CLIENT_FILES:
             (stock / name).write_bytes(name.encode())
-        names = F.VARIANTS["hold"]["milestones"]
+        names = F.GUEST
         self.argv += ["--variant", "hold", "--stock-client", str(stock), "--server-revision", "a" * 40]
         code, result = self.run_with(guest=guest_result(names=names))
         self.assertEqual((code, result["status"]), (0, "PASS"))
@@ -249,7 +250,7 @@ class RunVerdict(unittest.TestCase):
                 self.assertEqual(code, host.EXIT_USAGE)
                 self.assertIn("--zoning", json.loads(stdout.getvalue())["message"])
 
-    def test_a_two_account_zoning_hold_stages_the_hills_maps_and_records_the_fixture(self):
+    def test_a_two_account_zoning_hold_records_the_fixture(self):
         stock = self.root / "stock"
         stock.mkdir()
         for name in host.STOCK_CLIENT_FILES:
@@ -258,15 +259,12 @@ class RunVerdict(unittest.TestCase):
             (self.root / "maps" / name).write_bytes(b"hills")
         self.argv += ["--variant", "hold", "--sealed", "--stock-client", str(stock), "--server-revision", "a" * 40,
                       "--second-account", "--zoning"]
-        code, result = self.run_with(guest=guest_result(names=F.VARIANTS["hold"]["milestones"]))
+        code, result = self.run_with(guest=guest_result(names=F.GUEST))
         self.assertEqual((code, result["status"], result["zoning"]), (0, "PASS", True))
         self.assertEqual(FakeContainer.last_argv[-3:], ["--hold-address", "127.0.0.1", "--zoning"])
         self.assertTrue(FakeContainer.saw_second_hold_file)
         self.assertEqual((FakeContainer.last_network, FakeDaemon.last.memory_max), ("none", "6G"))
         run_dir = next((self.root / "runs").glob("*"))
-        for name in F.ZONING_MAPS:
-            self.assertEqual((run_dir / "inputs/maps" / name).read_bytes(), b"hills")
-            self.assertFalse(result["identity"]["maps"]["files"][name]["pinned"])
         manifest = json.loads((run_dir / "manifest.json").read_text())
         self.assertEqual(manifest["fixture"], F.HOLD_FIXTURE)
         self.assertEqual(manifest["zoning_fixture"], F.ZONING_FIXTURE)
@@ -277,7 +275,7 @@ class RunVerdict(unittest.TestCase):
         for name in host.STOCK_CLIENT_FILES:
             (stock / name).write_bytes(name.encode())
         self.argv += ["--variant", "hold", "--sealed", "--stock-client", str(stock), "--server-revision", "a" * 40]
-        code, result = self.run_with(guest=guest_result(names=F.VARIANTS["hold"]["milestones"]))
+        code, result = self.run_with(guest=guest_result(names=F.GUEST))
         self.assertEqual((code, result["status"], result["sealed"]), (0, "PASS", True))
         self.assertEqual((FakeDaemon.last.network, FakeDaemon.last.memory_max), (False, "4G"))
         self.assertEqual(FakeContainer.last_network, "none")
@@ -295,7 +293,7 @@ class RunVerdict(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(quiet(host.main, self.argv + hold + ["--second-account"]), host.EXIT_USAGE)
         self.argv += hold + ["--sealed", "--second-account"]
-        code, result = self.run_with(guest=guest_result(names=F.VARIANTS["hold"]["milestones"]))
+        code, result = self.run_with(guest=guest_result(names=F.GUEST))
         self.assertEqual((code, FakeDaemon.last.memory_max), (0, host.HOLD_MEMORY_MAX[True]))
         inputs = next((self.root / "runs").glob("*")) / "inputs"
         self.assertEqual(sorted(p.name for p in inputs.glob("hold*.json")), [])  # both throwaway logins removed
@@ -366,12 +364,6 @@ class RunVerdict(unittest.TestCase):
     def test_unreaped_guest_processes_fail_cleanup(self):
         code, result = self.run_with(guest=guest_result(reaped=False))
         self.assertEqual(code, host.EXIT_CLEANUP)
-
-    def test_unpinned_client_runs_launcher_contract_auto(self):
-        code, result = self.run_with(guest=guest_result())
-        self.assertEqual(result["launcher_contract"], "auto")
-        i = FakeContainer.last_argv.index("--launcher-contract")
-        self.assertEqual(FakeContainer.last_argv[i + 1], "auto")
 
     def test_guest_verdict_failure_fails_the_host(self):
         """Run-level guest failures still fail the host when every milestone passes."""
@@ -535,15 +527,6 @@ class NativeVariants(unittest.TestCase):
                         mock.call.sql("SELECT zone_id,x,y,z,heading FROM character_data WHERE name='Clientab';",
                                       capture=True),
                     ])
-
-    def test_every_native_variant_builds_its_journey(self):
-        import native  # noqa: E402 (tools/qeynos2-journey is on sys.path)
-        for variant in F.NATIVE_VARIANTS:
-            args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m", variant=variant,
-                                      launcher_contract="auto", server=None)
-            journey = native.NativeJourney(args)
-            self.assertEqual(journey.milestones, F.NATIVE_VARIANTS[variant])
-            self.assertEqual(journey.address, F.HOLD_ADDRESS if variant == "hold" else "127.0.0.1")
 
     def test_a_sealed_hold_advertises_loopback(self):
         import native  # noqa: E402

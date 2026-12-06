@@ -34,7 +34,7 @@ SOURCE = Path("/home/bump/Projects/eqclient/Everquest-RoF2")
 DEFAULT_IMAGE = "eqemu-stock-client:1"
 # The hold's own headless client and maps (central-2m8p). The native hold needs them: its seed client logs in once so
 # native creates Clientab (native.py, client0-seed) and must reach Ready with the maps. The Rust server seeds Clientab
-# itself; it takes them only because `run` requires them. The client is the fixture's pin (a run folder kept with .keep);
+# itself. The client is the fixture's pin (a run folder kept with .keep);
 # the maps folder holds the pinned qeynos2 files and, for --zoning, the pinned qeytoqrg files (fixture.ZONING_MAPS).
 DEFAULT_CLIENT = "/home/bump/.local/state/runs/bump-akk-stack/20261129-client-eb68b87/eqoxide-headless-eb68b87"
 DEFAULT_CLIENT_REVISION = "eb68b874a8cc2eb785511f712b4a572e23616e1c"
@@ -418,14 +418,16 @@ def stock_run(args) -> int:
               ["--server", args.server, "--server-revision", args.server_revision or ""])
     hold_argv = [sys.executable, "-I", "-B", str(H.REPO / "scripts/qeynos2-journey"), "--state-root", args.state_root,
                  "run", *server, "--variant", "hold", "--sealed", "--stock-client", str(root / "game"),
-                 "--client", args.client, "--maps", args.maps, "--label", f"stock-run-{out.name}"]
+                 "--label", f"stock-run-{out.name}"]
     if two:
         hold_argv.append("--second-account")
     if zoning:
         hold_argv.append("--zoning")
     # The pinned revision goes only with the pinned client; another client's revision is the caller's to give.
     revision = args.client_revision or (DEFAULT_CLIENT_REVISION if args.client == DEFAULT_CLIENT else None)
-    if revision:
+    if args.native:
+        hold_argv += ["--client", args.client, "--maps", args.maps]
+    if args.native and revision:
         hold_argv += ["--client-revision", revision]
     prepared = json.loads((root / "prepared.json").read_text())
     result = {"schema": "qeynos2-stock-run/v1", "started_utc": H.utc(), "dir": str(out), "image": args.image,

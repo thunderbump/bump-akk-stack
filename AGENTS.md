@@ -13,14 +13,10 @@ on the [Operations site](http://localhost:8081/projects/bump-akk-stack/).
 The check for a Rust server change is the real stock client (central-3ohd):
 `scripts/qeynos2-journey build-server --repo REPO --commit SHA`, then
 `scripts/qeynos2-journey stock-run --server BIN --server-revision SHA`
-(`--relog` for changes that touch logging back in). It starts a sealed hold,
-plays a scripted stock RoF2 session against it and compares the transcript with
-native; see `tools/qeynos2-journey/README.md`. Two headless checks stay optional,
-only for changes that touch them: `run --variant routine` (saving across a
-server restart) and `compare` (the byte-level native comparison). The other
-headless variants (kill-respawn, ctl-wait, ctl, ctl-short, login-failure) are
-retired as checks. The headless client stays only for the native hold's
-character seed and those two optional checks.
+(`--relog` for logging back in, `--restart` for persistence across a server restart).
+It runs the stock RoF2 client against a sealed hold and compares its transcript with native.
+For wire changes, use `scripts/qeynos2-journey compare RUST_STOCK_RUN --references DIR --differences FILE`.
+The headless client seeds the native hold's characters. See `tools/qeynos2-journey/README.md`.
 Never modify `/home/bump/Projects/eqclient/Everquest-RoF2`; the client copy,
 prefix and run artifacts stay under `~/.local/state/eqemu-rust-journey/`.
 

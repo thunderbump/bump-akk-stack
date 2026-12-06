@@ -1,4 +1,4 @@
-"""Headless Qeynos2 journey, run inside the disposable container.
+"""Qeynos2 stock-client hold, run inside the disposable container.
 
 Invoked by the host as ``python3 -B -s -E /journey/guest.py ...``. The script
 directory (the read-only harness copy) is the only import location used.
@@ -33,7 +33,7 @@ HOLD_FILE = Path("/inputs/hold.json")  # {"account", "password"}: the stock clie
 HOLD_FILE_2 = Path("/inputs/hold2.json")  # {"account", "password", "character"}: a second stock client's login
 HOLD_STOP = Path("/output/hold-stop")  # the host creates it when the session is over
 HOLD_TIMEOUT = 2700.0  # 45 minutes for one hand-played session
-HOLD_MAX_DATAGRAMS = 400000  # the routine journey captures about 900
+HOLD_MAX_DATAGRAMS = 400000
 
 
 def utc() -> str:
@@ -139,13 +139,8 @@ class Journey:
         self.logs = self.out / "logs"
         self.evidence_dir = self.out / "evidence"
         self.server_bin = args.server
-        self.client_bin = args.client
-        self.maps = Path(args.maps)
-        self.variant = getattr(args, "variant", "hold")
         self.zoning = getattr(args, "zoning", False)
         self.hold_address = getattr(args, "hold_address", F.HOLD_ADDRESS)  # a --sealed hold: 127.0.0.1
-        self.server_mode = F.VARIANTS.get(self.variant, {}).get("server_mode")  # None for native-only variants
-        self.milestones = F.VARIANTS.get(self.variant, {}).get("milestones")  # native.py sets its own
         self.result = {
             "schema": "qeynos2-journey-guest/v1",
             "variant": getattr(args, "variant", "hold"),
@@ -198,9 +193,11 @@ class Journey:
             time.sleep(interval)
 
     def run(self):
-        steps = [getattr(self, "m_" + name) for name in self.milestones]
+        self.logs.mkdir(mode=0o700)
+        self.evidence_dir.mkdir(mode=0o700)
+        steps = [getattr(self, "m_" + name) for name in F.GUEST]
         try:
-            for name, step in zip(self.milestones, steps):
+            for name, step in zip(F.GUEST, steps):
                 record = {"name": name, "status": "running", "evidence": {}}
                 self.result["milestones"].append(record)
                 self.checkpoint()
@@ -231,7 +228,7 @@ class Journey:
                 self.result["cleanup_error"] = repr(error)
                 self.result["guest_processes_reaped"] = False
             done = {m["name"] for m in self.result["milestones"]}
-            for name in self.milestones:
+            for name in F.GUEST:
                 if name not in done:
                     self.result["milestones"].append({"name": name, "status": "not_run"})
             self.result["finished_utc"] = utc()
@@ -295,8 +292,8 @@ class Journey:
 
     # ---- helpers for journey steps --------------------------------------
     def start_server(self, name: str) -> tuple[Child, object]:
-        env = {**os.environ, F.RUST_PUBLIC_HOST_ENV: self.hold_address} if self.variant == "hold" else None
-        server = Child(name, [self.server_bin, self.server_mode, str(self.credentials), str(self.state_dir)],
+        env = {**os.environ, F.RUST_PUBLIC_HOST_ENV: self.hold_address}
+        server = Child(name, [self.server_bin, F.SERVER_MODE, str(self.credentials), str(self.state_dir)],
                        self.logs / f"{name}.log", env=env)
         self.children.append(server)
 
@@ -362,7 +359,7 @@ class Journey:
         pair. A hold run for a second stock client (``hold2.json``) adds its account as account 2, which plays the
         Clientcd the Rust fixture seeds (central-obxs). Servers before central-obxs refuse a second pair."""
         text = user + "\n" + password + "\n"
-        if self.variant == "hold" and HOLD_FILE_2.is_file():
+        if HOLD_FILE_2.is_file():
             second = json.loads(HOLD_FILE_2.read_text())
             self.secrets += [second["account"], second["password"]]
             text += second["account"] + "\n" + second["password"] + "\n"
@@ -406,10 +403,9 @@ class Journey:
         endpoints, load = trace
         ev["endpoints"] = endpoints.raw
         require(endpoints.zone_id == F.ZONE_ID, f"zone_id {endpoints.zone_id}")
-        if self.variant == "hold":  # the host publishes these ports; the stock client always uses world 9000
-            ports = (endpoints.login, endpoints.world, endpoints.zone)
-            require(ports == F.NATIVE_PORTS, f"hold ports {ports}, want {F.NATIVE_PORTS}")
-            self.hold_watch = [server]
+        ports = (endpoints.login, endpoints.world, endpoints.zone)
+        require(ports == F.NATIVE_PORTS, f"hold ports {ports}, want {F.NATIVE_PORTS}")
+        self.hold_watch = [server]
         ev["load"] = load.raw
         require(load.outcome == outcome,
                 "zoning pose file did not report load ok" if self.zoning else
@@ -438,13 +434,9 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True)
     parser.add_argument("--server", required=True)
-    parser.add_argument("--client", required=True)
-    parser.add_argument("--maps", required=True)
-    parser.add_argument("--variant", choices=sorted(F.VARIANTS), default="hold")
     parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
                         help="hold only: the address the server advertises (127.0.0.1 for a sealed hold)")
     parser.add_argument("--zoning", action="store_true")
-    parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
     args = parser.parse_args(argv)
     os.umask(0o077)
 

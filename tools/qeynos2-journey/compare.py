@@ -387,7 +387,7 @@ def unlisted_rows(report: dict) -> list[dict]:
     return out
 
 
-def stock_phases(path, clients, second_round, restart):
+def stock_phases(path, clients, second_round, restart, reference=False):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     mark = next((r["t"] for r in rows if r.get("milestone") == "restart"), None)
     if (mark is not None) != restart:
@@ -400,7 +400,12 @@ def stock_phases(path, clients, second_round, restart):
         # A zoning path can enter more than once before camp. Count entries after the first camp.
         camp = next((r["t"] for r in mine if r.get("opcode") == CAMP and r["dir"] == "c2s"), None)
         ready = [r for r in mine if r.get("opcode") == READY and r["dir"] == "c2s" and r["stream"] == "zone"]
-        if not ready or sum(camp is not None and r["t"] > camp for r in ready) != int(relog):
+        later = [r for r in ready if camp is not None and r["t"] > camp]
+        if reference and later and not relog:
+            start = next(r["t"] for r in mine if r.get("kind") == "session_request" and
+                         r["stream"] == "world" and camp < r["t"] < later[0]["t"])
+            mine = [r for r in mine if r["t"] < start]
+        elif not ready or len(later) != int(relog):
             raise ValueError(f"{path}: {name} played different rounds")
         for phase, app in phases(mine, relog, mark).items():
             combined[phase].extend(app)
@@ -445,12 +450,12 @@ def command_compare(args) -> int:
             if (manifest["server_kind"] != "native" or manifest["status"] != "PASS"
                     or manifest.get("stock_mode", legacy) != mode):
                 raise ValueError(f"{ref}: need a passing native reference for {mode}")
-            references.append(stock_phases(ref / "transcript.jsonl", *options))
+            references.append(stock_phases(ref / "transcript.jsonl", *options, reference=True))
         if len(references) < 2:
             raise ValueError("compare requires at least two native references")
         names = SC.opcode_names(Path(args.opcodes)) if args.opcodes else {}
         report = compare(references[0], rust, references[1:], rows)
-    except (OSError, ValueError, KeyError, TypeError, struct.error) as error:
+    except (OSError, ValueError, KeyError, TypeError, StopIteration, struct.error) as error:
         print(f"compare: {error}")
         return 2
     if args.output:

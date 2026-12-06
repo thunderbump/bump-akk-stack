@@ -1,4 +1,4 @@
-"""Pinned Qeynos2 hunting fixture used by the headless journey.
+"""Pinned Qeynos2 hunting fixture used by stock-client holds.
 
 These values describe the fixture, not a server build. Build identity is
 always measured from the binaries passed in. Sources: the server README and
@@ -60,19 +60,6 @@ def passing(milestone: dict) -> bool:
     return milestone.get("status") == "pass"
 
 
-VARIANTS = {
-    # One hand-played stock RoF2 client session on published ports (central-ojv4.3), as NATIVE_VARIANTS["hold"].
-    # Both rats respawn after 10 s, as native's hold does (native.content_sql), for the stock client's second round.
-    "hold": {"server_mode": SERVER_MODE, "milestones": GUEST},
-}
-
-
-# The native baseline (native.py, central-92xq) checks outcomes only: it has
-# no typed server trace, so its milestones are its own.
-NATIVE_VARIANTS = {
-    # One hand-played stock RoF2 client session on published ports (central-9lwd): no headless journey.
-    "hold": GUEST,
-}
 NATIVE_PORTS = (5999, 9000, 7001)  # native login, world and zone UDP ports, published in a hold run
 # A test-only override of one native rule_values row (`run --native-rule`), e.g. Network:CompressZoneStream=false.
 NATIVE_RULE = r"[A-Za-z]+:[A-Za-z0-9_]+=[A-Za-z0-9._-]+"
