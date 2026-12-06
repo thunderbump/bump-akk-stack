@@ -289,9 +289,20 @@ class CompareTest(unittest.TestCase):
         native = compare.phases([row("0x0001", "010203", 1)])
         b = compare.phases([row("0x0001", "040203", 1)] * 2)
         c = compare.phases([row("0x0001", "010503", 1)] * 3)
-        rust = compare.phases([row("0x0001", "090903", 1)] * 3)
+        rust = compare.phases([row("0x0001", body, 1) for body in ("090903", "090903", "010503")])
         self.assertEqual(compare.differences(native, rust, [b, c]), [])
         self.assertTrue(compare.differences(native, rust, [b]))
+
+    def test_second_copy_and_chance_spawn_use_the_references_that_sent_them(self):
+        def packets(second=None):
+            rows = [row("0x0001", "0000", 1)]
+            if second:
+                rows += [row("0x0001", second, 2),
+                         row("0x6097", (b"rat000" + bytes(5)).hex() + second, 3)]
+            return compare.phases(rows)
+        diffs = compare.differences(packets(), packets("ffff"), [packets("0000"), packets("ff00")])
+        self.assertEqual([(d["opcode"], d.get("spawn"), d["bytes"]) for d in diffs],
+                         [("0x0001", None, [[1, 1]]), ("0x6097", "rat", [[12, 12]])])
 
     def test_stock_phases(self):
         def request(stream, t):

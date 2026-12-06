@@ -87,9 +87,9 @@ def spawn_name(row: dict) -> bytes:
     return body[:body.index(0)] if 0 in body else body
 
 
-def spawn_base(row: dict) -> str:
+def spawn_base(name: bytes) -> str:
     """A spawn's name without native's MakeNameUnique suffix (a_large_rat000 -> a_large_rat): the row selector."""
-    return re.sub(rb"\d{3}$", b"", spawn_name(row)).decode("ascii", "replace")
+    return re.sub(rb"\d{3}$", b"", name).decode("ascii", "replace")
 
 
 def spawn_volatile(row: dict) -> set[int]:
@@ -135,23 +135,13 @@ def occurrences(rows: list[dict], keep: dict[str, int]) -> list[tuple[str, int]]
     return out
 
 
-def pairs_for(op: str, a: list[dict], b: list[dict]) -> tuple[list[tuple[dict, dict]], list[bytes], list[bytes]]:
-    """Copies to compare: spawns by name (the epic's rule), everything else by order. Also returns the spawn
-    names only ``a`` sends and only ``b`` sends, which are differences of their own."""
-    xs, ys = [r for r in a if r["opcode"] == op], [r for r in b if r["opcode"] == op]
-    if not is_spawn(op, xs + ys):
-        return list(zip(xs, ys)), [], []
-    by_name = collections.defaultdict(list)
-    for y in ys:
-        by_name[spawn_name(y)].append(y)
-    out, only_a = [], []
-    for x in xs:
-        if by_name.get(spawn_name(x)):
-            out.append((x, by_name[spawn_name(x)].pop(0)))
-        else:
-            only_a.append(spawn_name(x))
-    only_b = [name for name, rows in by_name.items() for _ in rows]
-    return out, only_a, only_b
+def body_copies(rows, op):
+    copies = collections.defaultdict(list)
+    for row in rows:
+        if row["opcode"] == op:
+            name = spawn_name(row) if is_spawn(op, [row]) else None
+            copies[name].append(row)
+    return copies
 
 
 def differences(native, rust, others) -> list[dict]:
@@ -190,45 +180,40 @@ def differences(native, rust, others) -> list[dict]:
             if order_a != order_b:
                 out.append({**base, "opcode": None, "kind": "order", "native": [op for op, _ in order_a],
                             "rust": [op for op, _ in order_b]})
-            def selector(op, row):  # spawns are compared per spawn (base name), everything else per opcode
-                return spawn_base(row) if is_spawn(op, [row]) else None
 
-            floor = collections.defaultdict(set)  # (opcode, spawn) -> bytes that differ between native runs
-            for c, cc in zip(samples, counts):
-                for op in sorted(set(ca) & set(cc)):
-                    for x, y in pairs_for(op, a, c)[0]:
-                        if x["len"] == y["len"] and not (x.get("redacted") or y.get("redacted")):
-                            bx, by = bytes.fromhex(x["body"]), bytes.fromhex(y["body"])
-                            floor[(op, selector(op, x))] |= {i for i in range(len(bx)) if bx[i] != by[i]}
-            body_ops = set(shared)
-            if group_key[1] == "s2c":
-                # The baseline can lack a chance spawn opcode that another native run sends.
-                body_ops.update(op for op in SPAWN_OPCODES if cb[op] and any(c[op] for c in counts))
-            for op in sorted(body_ops):
-                pairs, only_native, only_rust = pairs_for(op, a, b)
-                native_a_only, native_b_only = set(), set()
-                if op in SPAWN_OPCODES and group_key[1] == "s2c":
-                    for c in samples:
-                        _, missing, extra = pairs_for(op, a, c)
-                        native_a_only.update(missing)
-                        native_b_only.update(extra)
-                for kind, names, noisy in (("missing", only_native, native_a_only),
-                                           ("extra", only_rust, native_b_only)):
-                    for name in names:  # a spawn by a name the other server does not send
-                        if name in noisy:  # one native run sends it and the other does not: noise
-                            continue
-                        spawn = re.sub(rb"\d{3}$", b"", name).decode("ascii", "replace")
-                        out.append({**base, "opcode": op, "kind": kind, "spawn": spawn,
-                                    "native": 1 if kind == "missing" else 0, "rust": 0 if kind == "missing" else 1})
+            for op in sorted(set(cb) & set().union(ca, *counts)):
+                refs = [body_copies(rows, op) for rows in (a, *samples)]
+                actual = body_copies(b, op)
                 lengths, differing = collections.defaultdict(list), collections.defaultdict(set)
-                for x, y in pairs:
-                    key = selector(op, x)
-                    if x["len"] != y["len"]:
-                        lengths[key].append([x["len"], y["len"]])
-                    elif not (x.get("redacted") or y.get("redacted")):
-                        bx, by = bytes.fromhex(x["body"]), bytes.fromhex(y["body"])
-                        skip = floor[(op, key)] | (spawn_volatile(x) if key is not None else set())
-                        differing[key] |= {i for i in range(len(bx)) if bx[i] != by[i]} - skip
+                for name in sorted(set().union(actual, *refs)):
+                    copies = [ref.get(name, []) for ref in refs]
+                    rust_copies = actual.get(name, [])
+                    if name is not None:
+                        spawn = spawn_base(name)
+                        low, high = min(map(len, copies)), max(map(len, copies))
+                        for _ in range(len(rust_copies), low):
+                            out.append({**base, "opcode": op, "kind": "missing", "spawn": spawn, "native": 1, "rust": 0})
+                        for _ in range(high, len(rust_copies)):
+                            out.append({**base, "opcode": op, "kind": "extra", "spawn": spawn, "native": 0, "rust": 1})
+                    else:
+                        spawn = None
+                    for k, y in enumerate(rust_copies):
+                        matches = [rows[k] for rows in copies if k < len(rows)]
+                        if not matches:
+                            break
+                        x = matches[0]
+                        if x["len"] != y["len"]:
+                            lengths[spawn].append([x["len"], y["len"]])
+                        elif not (x.get("redacted") or y.get("redacted")):
+                            bx, by = bytes.fromhex(x["body"]), bytes.fromhex(y["body"])
+                            offsets = {i for i in range(len(bx)) if bx[i] != by[i]}
+                            for ref in matches[1:]:
+                                if ref["len"] == x["len"] and not ref.get("redacted"):
+                                    body = bytes.fromhex(ref["body"])
+                                    offsets = {i for i in offsets if bx[i] == body[i]}
+                            if spawn is not None:
+                                offsets -= spawn_volatile(x)
+                            differing[spawn].update(offsets)
                 for key in sorted(set(lengths) | set(differing), key=lambda k: k or ""):
                     who = {"spawn": key} if key is not None else {}
                     if lengths[key]:

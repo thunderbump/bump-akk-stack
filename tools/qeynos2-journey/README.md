@@ -988,8 +988,8 @@ belong to gameplay. A one-round run has no relog phase.
   name only one server sends is `missing` or `extra`, with the name in the
   difference's `spawn` field. Order covers every copy both servers
   send (the first k of an opcode both send k times), and an order difference
-  cannot be listed. A body byte that differs across native references is
-  never compared.
+  cannot be listed. Each Rust copy uses the first reference that sent that copy of the opcode or named spawn.
+  The other references that sent it establish which bytes vary for that copy.
 * Reliable counts in entry and relog must fall between the smallest and largest native counts.
 * Unreliable rows, and all of `gameplay`, are compared for `missing` and
   `extra` only.
