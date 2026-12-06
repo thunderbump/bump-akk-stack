@@ -330,9 +330,6 @@ class CompareTest(unittest.TestCase):
                 request(7, "world", 12), app(8, "world2", "world", 12),
                 request(9, "zone", 13), app(10, compare.ZONE_ENTRY, "zone", 13, name),
                 app(11, compare.READY, "zone", 13), app(12, compare.CAMP, "zone", 13)]
-        self.assertEqual(compare.legacy_mode(rows), "default")
-        self.assertEqual(compare.legacy_mode(rows + [app(13, "0x58e2", "zone", 13)]), "target-change")
-        self.assertEqual(compare.legacy_mode(rows + [app(13, "0x3eba", "zone", 13)]), "kick")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "transcript.jsonl"
             path.write_text("".join(json.dumps(r) + "\n" for r in rows))

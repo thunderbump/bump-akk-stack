@@ -390,34 +390,8 @@ def unlisted_rows(report: dict) -> list[dict]:
     return out
 
 
-def legacy_mode(rows):
-    """Older manifests omit the script mode. Identify its actions on the native wire."""
-    if any(r.get("milestone") == "restart" for r in rows):
-        return "restart"
-    split = SC.split(rows, {ZONE_ENTRY: "OP_ZoneEntry"}, ["Clientab", "Clientcd"])
-
-    def actions(mine):
-        return {r["opcode"] for r in mine if r.get("layer") == "app" and r["dir"] == "c2s"
-                and r["stream"] == "zone"}
-
-    first = actions(split["Clientab"])
-    two = ZONE_ENTRY in actions(split["Clientcd"])
-    zoning = any(r["stream"] == "qeytoqrg" for r in split["Clientab"])
-    if zoning:
-        return "two-zoning" if two else "zoning"
-    if two:
-        return "two-shared" if CAMP in first else "two"
-    if "0x3eba" in first:  # OP_CombatAbility
-        return "kick"
-    if "0x58e2" in first:  # OP_TargetCommand, the scripted /target switch
-        return "target-change"
-    return "default"
-
-
-def stock_phases(path, clients, second_round, restart, reference=False, legacy_expected=None):
+def stock_phases(path, clients, second_round, restart, reference=False):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    if legacy_expected is not None and legacy_mode(rows) != legacy_expected:
-        raise ValueError(f"{path}: native transcript does not play {legacy_expected}")
     mark = next((r["t"] for r in rows if r.get("milestone") == "restart"), None)
     if (mark is not None) != restart:
         raise ValueError(f"{path}: restart mark disagrees with requested mode")
@@ -447,15 +421,13 @@ def stock_phases(path, clients, second_round, restart, reference=False, legacy_e
 
 
 def stock_mode(result):
-    # Older stock results recorded the combat mode only in the client's environment.
-    argv = result.get("client_argv", [])
     if result.get("restart"):
         return "restart"
     if result.get("shared_fight"):
         return "two-shared"
-    if result.get("kick") or "KICK=1" in argv:
+    if result.get("kick"):
         return "kick"
-    if result.get("target_change") or "TARGET_CHANGE=1" in argv:
+    if result.get("target_change"):
         return "target-change"
     parts = ["two"] if result.get("clients") == 2 else []
     if result.get("zoning"):
@@ -480,8 +452,7 @@ def command_compare(args) -> int:
             if (manifest["server_kind"] != "native" or manifest["status"] != "PASS"
                     or declared is not None and declared.removesuffix("-relog") != mode):
                 raise ValueError(f"{ref}: need a passing native reference for {mode}")
-            references.append(stock_phases(ref / "transcript.jsonl", *options, reference=True,
-                                           legacy_expected=mode if declared is None else None))
+            references.append(stock_phases(ref / "transcript.jsonl", *options, reference=True))
         if len(references) < 2:
             raise ValueError("compare requires at least two native references")
         names = SC.opcode_names(Path(args.opcodes)) if args.opcodes else {}
