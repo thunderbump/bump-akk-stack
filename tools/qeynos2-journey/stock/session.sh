@@ -106,12 +106,13 @@ camp(){
   sleep 8; shot charselect-after-camp-$r
 }
 
-# leave: Quit at character select returns the client to server select. A client that crashed while loading character
-# select (seen at the second return, central-igif) never answers the click, so require its "Quitting normally".
+# leave: Quit at character select returns the client to server select; require its "Quitting normally" (a client that
+# crashed loading character select, central-igif, never answers). Character select sometimes drops a click: answered
+# Quits logged it within 1.2 s, and the spot is empty on server select, so retry after 5 s (central-g7o3).
 leave(){
   S "hits=$(chat | grep -cE 'You (crush|hit|punch|strike|kick|bash|slash|pierce) a large (field )?rat')"
-  T server_select; click 132 749
-  waitfor dbg "Quitting normally" 1 15 || fail server_select
+  for try in 1 2 3; do T server_select_$try; click 132 749; waitfor dbg "Quitting normally" 1 5 && break; done
+  dbg | grep -q "Quitting normally" || fail server_select
   sleep 6; wineserver -k
   collect
   S "result=pass"; exit 0
