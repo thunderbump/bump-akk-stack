@@ -204,8 +204,7 @@ Every hold manifest copies `fixture.HOLD_FIXTURE`: the two rats' names,
 entities and spawn points, and that no NPC paths while idle or flees on
 either server (a native rat still settles to the ground and turns to face
 its attacker), and that both rats respawn after 10 s. The respawn is set by the harness
-(central-expg): native's content SQL gives spawns 10863 and 10865 a 10 s respawn in a hold, and a Rust hold runs
-`qeynos2-hunting-fast`, whose rats respawn after 10 s, so the stock client's second round has a live rat.
+(central-expg): native's content SQL gives spawns 10863 and 10865 a 10 s respawn in a hold, and both Rust hold modes give rats the same 10 s respawn.
 The harness sets the others too (central-w70t): native's content SQL gives every spawn in both zones path grid 0
 (none has a roam box), and the rat type FleeingImmunity, and the Rust
 server's NPCs never path or flee.
@@ -396,7 +395,7 @@ guessed:
 | --- | --- | --- |
 | Neighbour | Qeynos Hills (`qeytoqrg`) | It joins Qeynos2 by a zone line. |
 | Zone line out | Qeynos2 north line: a region over the whole width at y >= 1399.5 (`qeynos2.wtr`). Zone point qeynos2 #9 lands the player in the Hills at (x kept, -220, 4). | It is the line nearest the hunting area, and it keeps x, so the arrival follows from the crossing. |
-| Start | Qeynos2 (-625, 1300, 3.125), heading 0 (north). A separate fixture: native's seeded character pose in a zoning hold; on Rust a pre-written `state/clientab.pose` (`qeynos2-pose-v2 Clientab 2 -625 1300 3.125 0 0`), which Rust main loads. The seed pose of the other runs is unchanged. | About 100 units of open ground (floor 0, no wall or tree on x -630..-620 in `qeynos2.map`) to the line: a straight 3.4 s run. x -625 sets the Hills arrival beside a usable mob (next row). |
+| Start | Qeynos2 (-625, 1300, 3.125), heading 0 (north). With one client, both servers seed Clientab and all five binds here. Rust needs `qeynos2-hunting-fast-zoning` from [Rust PR #82](https://github.com/thunderbump/bump-eqemu-rust/pull/82). With two clients, Rust runs `qeynos2-hunting-fast` and loads Clientab's starting pose from `state/clientab.pose`. | About 100 units of open ground (floor 0, no wall or tree on x -630..-620 in `qeynos2.map`) to the line: a straight 3.4 s run. x -625 sets the Hills arrival beside a usable mob (next row). |
 | Path | Hold Up (run north) until the client logs its next `Zone Connect -- 0`, then release (`CROSS_CAP`, 20 s). | No turning or aiming: the line covers the whole width. |
 | In the Hills | Arrive at (-625, -220, 4) facing north. F8 targets spawn 4451 (entity 130, NPC 4024, level 3, its spawngroup's only entry; a_large_field_rat with a suffix that varies per run since central-w70t), 91 units straight ahead; the red target bar and native's `OP_MobHealth` show it. | The Hills arrival mirrors Qeynos2: spawn 10865 is 85 units straight ahead of the seed. central-iezo can play the routine (sit/stand, run/walk, target, melee, camp) from here. At the seed's x the nearest Hills mob is a level 10 will-o-wisp immune to unenchanted melee. |
 | Hills content | Since central-w70t the full spawn content under the [populated-zone fixture](#populated-zones-central-w70t); FleeingImmunity, damage 1/1 and 11 HP for NPC 4024. Its shared loottable 5283 rolls 1000–1999 copper (avgcoin 0), yielding one platinum plus change in every zoning hold (bf50825 `zone/loot.cpp:76-113`). The zone stays awake when empty. Same faction (38) as the Qeynos2 rat. | Identical on both servers. Before central-w70t only spawn 4451. |
@@ -444,6 +443,8 @@ Spawn 4326 (a field or giant field rat, by roll) is 87 units from the arrival, 4
 #### Hills hunt (central-azh0)
 
 With one client, `stock-run --zoning --relog` crosses from Qeynos2 into Qeynos Hills.
+Both one-client Hills hunts use the zoning seed and binds described above. The Rust hold uses
+`qeynos2-hunting-fast-zoning` on first boot and on server restart.
 Clientab targets the field rat with F8, sends `/consider`, kills it for level 2 and camps
 without looting. It enters the Hills again, records `/loc` and camps. The comparison
 checks the consider exchange, the fight, the saved profile and vitals, and the field
