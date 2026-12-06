@@ -131,7 +131,7 @@ human monk on its first login. Content-only fixture rules:
 
 ```sh
 docker stop eqemu-login-loginserver-1 eqemu-upstream-eqemu-server-1  # they hold 5999 and 9000 on that address
-scripts/qeynos2-journey run --native BUNDLE --variant hold \
+scripts/qeynos2-journey run --native BUNDLE \
   --stock-client /home/bump/Projects/eqclient/Everquest-RoF2 \
   --client /abs/eqoxide-headless-eb68b87 --client-revision eb68b874… --maps /abs/maps
 # when output/progress.json shows hold running, play; then:
@@ -276,7 +276,7 @@ two files under the second character's name), its own `pristine/`, a copy of the
 home. `prepared.json` records it under `client2`. It is remade on every `stock-prepare`.
 
 **stock-run**, one command for both servers:
-- **The hold:** `run --variant hold --sealed` with the copy as `--stock-client`, so the manifest hashes it.
+- **The hold:** `run --sealed` with the copy as `--stock-client`, so the manifest hashes it.
 - **The client:** once the hold is running, `stock/session.sh` runs in a container on the hold's daemon with
   `--network container:HOLD`, `--cap-drop ALL`, 1536 MB, `--cpus 16` and the hold's label. It reads the account
   from the hold's `hold.json`, read-only.
@@ -388,7 +388,7 @@ scripts/qeynos2-journey stock-run --native BUNDLE --zoning
 scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --zoning
 ```
 
-One client, one login, no `--relog`. The hold is `run --variant hold --sealed --zoning`. Native also runs Qeynos
+One client, one login, no `--relog`. The hold is `run --sealed --zoning`. Native also runs Qeynos
 Hills (`qeytoqrg`, zone 4) as a static zone on UDP 7002, and the transcript records that port as stream `qeytoqrg`.
 `--maps` must hold both zones' `.map` and `.wtr` files (`fixture.PINNED_MAPS`, `fixture.ZONING_MAPS`).
 The Hills files in `~/.local/state/eqemu-rust-journey/maps` were copied by hand from the akk-stack server's maps
@@ -456,7 +456,7 @@ scripts/qeynos2-journey stock-run --native BUNDLE --clients 2
 scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clients 2
 ```
 
-- **The hold:** `run --variant hold --sealed --second-account`: a second login (`stockcap2`, character `Clientcd`,
+- **The hold:** `run --sealed --second-account`: a second login (`stockcap2`, character `Clientcd`,
   seeded by native) in `hold2.json`, and a 6 GB unit for two 1536 MB clients.
 - **The clients:** two containers join the hold, each with its own instance (`stock-client/` and
   `stock-client/client2/`), Xvfb display (:99 and :100: X's abstract socket belongs to the network namespace
@@ -507,7 +507,7 @@ scripts/qeynos2-journey stock-run --native BUNDLE --clients 2 --zoning
 scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clients 2 --zoning
 ```
 
-The hold is `run --variant hold --sealed --second-account --zoning`: both accounts, Qeynos2 and the Hills, a 6 GB unit.
+The hold is `run --sealed --second-account --zoning`: both accounts, Qeynos2 and the Hills, a 6 GB unit.
 
 | Decision | Value | Why |
 | --- | --- | --- |

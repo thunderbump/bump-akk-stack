@@ -3,7 +3,7 @@
 ``stock-prepare`` copies the stock client once from Brian's folder (never modifying it) into
 ``STATE_ROOT/stock-client/``, edits the copy for a 1024x768 window on 127.0.0.1:5999 with the chat log on, and
 builds the Wine prefix inside the stock-client image. ``stock-run`` resets the copy's logs and settings, starts
-``run --variant hold --sealed`` for native or a Rust build, joins the client containers to the hold's network
+``run --sealed`` for native or a Rust build, joins the client containers to the hold's network
 namespace, runs ``stock/session.sh``, stops the hold, and compares the transcript with the native references
 (``stockcompare``). No game file, prefix or Microsoft DLL is in the repository or an image.
 
@@ -417,7 +417,7 @@ def stock_run(args) -> int:
     server = (["--native", args.native] if args.native else
               ["--server", args.server, "--server-revision", args.server_revision or ""])
     hold_argv = [sys.executable, "-I", "-B", str(H.REPO / "scripts/qeynos2-journey"), "--state-root", args.state_root,
-                 "run", *server, "--variant", "hold", "--sealed", "--stock-client", str(root / "game"),
+                 "run", *server, "--sealed", "--stock-client", str(root / "game"),
                  "--label", f"stock-run-{out.name}"]
     if two:
         hold_argv.append("--second-account")

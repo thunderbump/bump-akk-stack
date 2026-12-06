@@ -557,7 +557,7 @@ def command_run(args) -> int:
         "argv": sys.argv[1:], "server_kind": "native" if args.native else "rust",
         "exit_code": None, "first_failed_milestone": None, "failure": None, "started_utc": utc(),
         "harness": harness_identity(), "fixture": fixture_identity(), "image": args.image,
-        "variant": args.variant, "server_mode": None if args.native else F.SERVER_MODE,
+        "variant": "hold", "server_mode": None if args.native else F.SERVER_MODE,
     }
     pre: dict = {}
     state = {"run_dir": None, "daemon": None, "container": None}
@@ -589,9 +589,9 @@ def command_run(args) -> int:
             if not args.stock_client:
                 raise UsageError("the hold needs --stock-client")
             if args.second_account and not args.sealed:
-                raise UsageError("--second-account is a sealed hold option: it needs --variant hold --sealed")
+                raise UsageError("--second-account is a sealed hold option: it needs --sealed")
             if args.zoning and not args.sealed:
-                raise UsageError("--zoning needs --variant hold --sealed")
+                raise UsageError("--zoning needs --sealed")
             if args.server and not re.fullmatch(r"[0-9a-f]{40}", args.server_revision or ""):
                 raise UsageError("a Rust hold needs --server-revision FULL_40_CHARACTER_SHA: the manifest names the "
                                  "Rust commit")
@@ -651,7 +651,7 @@ def command_run(args) -> int:
                             mounts.append((run_dir / "inputs/native/perl", "/opt/eqemu-perl", True))
                             argv = ["python3", "-B", "-s", "-E", "/journey/native.py", "--output", "/output",
                                     "--native", "/inputs/native", "--client", "/inputs/client",
-                                    "--maps", "/inputs/maps", "--variant", args.variant,
+                                    "--maps", "/inputs/maps",
                                     "--launcher-contract", result["launcher_contract"]]
                             if args.sealed:
                                 argv += ["--hold-address", "127.0.0.1"]
@@ -1033,8 +1033,6 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--launcher-contract", choices=("auto", "required"), default="auto",
                      help="require the native seed client's launcher readiness record even for an "
                           "unpinned candidate; pinned contract clients always require it")
-    run.add_argument("--variant", choices=["hold"], default="hold",
-                     help="wait for a stock client")
     run.add_argument("--stock-client", help="hold only: the stock RoF2 client directory, hashed for the manifest")
     run.add_argument("--sealed", action="store_true",
                      help="hold only: publish nothing and advertise 127.0.0.1; one extra container joins "

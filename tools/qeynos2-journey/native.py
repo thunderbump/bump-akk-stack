@@ -14,7 +14,7 @@ Native has no typed trace, so milestones check outcomes only: the client's
 state and the application-layer transcript (``transcript.py``), which is the
 evidence. Client receipts are never evidence.
 
-The ``hold`` variant (central-9lwd) runs no headless journey. Native
+The hold (central-9lwd) runs no headless journey. Native
 advertises ``fixture.HOLD_ADDRESS``, the host publishes the UDP login,
 world and zone ports there, and the guest seeds the character on the account
 in ``/inputs/hold.json`` (and a second account's character from ``/inputs/hold2.json``, when the host
@@ -452,7 +452,6 @@ def main(argv=None) -> int:
     parser.add_argument("--native", required=True)
     parser.add_argument("--client", required=True)
     parser.add_argument("--maps", required=True)
-    parser.add_argument("--variant", choices=["hold"], default="hold")
     parser.add_argument("--rule", action="append", default=[], help="NAME=VALUE: override one rule_values row")
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
     parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,

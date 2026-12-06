@@ -209,11 +209,10 @@ class RunVerdict(unittest.TestCase):
         result = json.loads(next((self.root / "runs").glob("*/result.json")).read_text())
         return code, result
 
-    def test_hold_options_only_together_and_native_only(self):
+    def test_rust_hold_requires_stock_client_and_server_revision(self):
         client_dir = self.root / "stock"
-        for extra in (["--variant", "hold"],  # Rust server, no --stock-client
-                      ["--stock-client", str(client_dir)],  # missing Rust revision
-                      ["--variant", "hold", "--stock-client", str(client_dir)]):
+        for extra in ([],  # Rust server, no --stock-client
+                      ["--stock-client", str(client_dir)]):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(quiet(host.main, self.argv + extra), host.EXIT_USAGE, extra)
 
@@ -223,7 +222,7 @@ class RunVerdict(unittest.TestCase):
         for name in host.STOCK_CLIENT_FILES:
             (stock / name).write_bytes(name.encode())
         names = F.GUEST
-        self.argv += ["--variant", "hold", "--stock-client", str(stock), "--server-revision", "a" * 40]
+        self.argv += ["--stock-client", str(stock), "--server-revision", "a" * 40]
         code, result = self.run_with(guest=guest_result(names=names))
         self.assertEqual((code, result["status"]), (0, "PASS"))
         self.assertTrue(FakeDaemon.last.network)
@@ -241,7 +240,7 @@ class RunVerdict(unittest.TestCase):
             self.assertEqual(quiet(host.main, self.argv + ["--sealed"]), host.EXIT_USAGE)
 
     def test_zoning_needs_a_sealed_hold(self):
-        hold = ["--variant", "hold", "--stock-client", str(self.root / "stock")]
+        hold = ["--stock-client", str(self.root / "stock")]
         for extra in (hold,):
             with self.subTest(extra=extra):
                 with contextlib.redirect_stdout(io.StringIO()) as stdout:
@@ -256,7 +255,7 @@ class RunVerdict(unittest.TestCase):
             (stock / name).write_bytes(name.encode())
         for name in F.ZONING_MAPS:
             (self.root / "maps" / name).write_bytes(b"hills")
-        self.argv += ["--variant", "hold", "--sealed", "--stock-client", str(stock), "--server-revision", "a" * 40,
+        self.argv += ["--sealed", "--stock-client", str(stock), "--server-revision", "a" * 40,
                       "--second-account", "--zoning"]
         code, result = self.run_with(guest=guest_result(names=F.GUEST))
         self.assertEqual((code, result["status"], result["zoning"]), (0, "PASS", True))
@@ -273,7 +272,7 @@ class RunVerdict(unittest.TestCase):
         stock.mkdir()
         for name in host.STOCK_CLIENT_FILES:
             (stock / name).write_bytes(name.encode())
-        self.argv += ["--variant", "hold", "--sealed", "--stock-client", str(stock), "--server-revision", "a" * 40]
+        self.argv += ["--sealed", "--stock-client", str(stock), "--server-revision", "a" * 40]
         code, result = self.run_with(guest=guest_result(names=F.GUEST))
         self.assertEqual((code, result["status"], result["sealed"]), (0, "PASS", True))
         self.assertEqual((FakeDaemon.last.network, FakeDaemon.last.memory_max), (False, "4G"))
@@ -288,7 +287,7 @@ class RunVerdict(unittest.TestCase):
         stock.mkdir()
         for name in host.STOCK_CLIENT_FILES:
             (stock / name).write_bytes(name.encode())
-        hold = ["--variant", "hold", "--stock-client", str(stock), "--server-revision", "a" * 40]
+        hold = ["--stock-client", str(stock), "--server-revision", "a" * 40]
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(quiet(host.main, self.argv + hold + ["--second-account"]), host.EXIT_USAGE)
         self.argv += hold + ["--sealed", "--second-account"]
@@ -301,7 +300,7 @@ class RunVerdict(unittest.TestCase):
         stock = str(self.root / "stock")
         for extra in ([], ["--server-revision", "main"]):
             with contextlib.redirect_stderr(io.StringIO()):
-                code = quiet(host.main, self.argv + ["--variant", "hold", "--stock-client", stock] + extra)
+                code = quiet(host.main, self.argv + ["--stock-client", stock] + extra)
             self.assertEqual(code, host.EXIT_USAGE, extra)
 
     def test_native_rule_is_native_only_and_validated(self):
@@ -494,7 +493,7 @@ class NativeVariants(unittest.TestCase):
     def test_two_account_zoning_moves_only_clientab_after_both_seeds_and_verifies_the_row(self):
         import guest
         import native
-        args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m", variant="hold",
+        args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m",
                                   launcher_contract="auto", server=None, zoning=True)
         expected = "2\t-625\t1300\t3.125\t0"
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(guest, "HOLD_FILE_2", Path(tmp) / "hold2.json"):
@@ -528,7 +527,7 @@ class NativeVariants(unittest.TestCase):
 
     def test_a_sealed_hold_advertises_loopback(self):
         import native  # noqa: E402
-        args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m", variant="hold",
+        args = argparse.Namespace(output="/out", native="/n", client="/c", maps="/m",
                                   launcher_contract="auto", server=None,
                                   hold_address="127.0.0.1")
         self.assertEqual(native.NativeJourney(args).address, "127.0.0.1")
@@ -539,7 +538,7 @@ class NativeVariants(unittest.TestCase):
             second = Path(tmp) / "hold2.json"
             saved, guest.HOLD_FILE_2 = guest.HOLD_FILE_2, second
             try:
-                args = argparse.Namespace(output="/out", server="/s", client="/c", maps="/m", variant="hold")
+                args = argparse.Namespace(output="/out", server="/s", client="/c", maps="/m")
                 journey = guest.Journey(args)
                 self.assertEqual(journey.credentials_text("stockcap", "p1"), "stockcap\np1\n")  # one client
                 second.write_text(json.dumps({"account": "stockcap2", "password": "p2", "character": "Clientcd"}))

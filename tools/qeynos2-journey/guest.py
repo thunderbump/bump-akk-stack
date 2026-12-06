@@ -28,7 +28,7 @@ from checks import CheckFailed, require
 from servertrace import startup
 
 API_PORT = 18766
-# The hold variant (central-9lwd, central-ojv4.3): one hand-played stock client session, no headless journey.
+# The hold (central-9lwd, central-ojv4.3): one hand-played stock client session, no headless journey.
 HOLD_FILE = Path("/inputs/hold.json")  # {"account", "password"}: the stock client's throwaway login
 HOLD_FILE_2 = Path("/inputs/hold2.json")  # {"account", "password", "character"}: a second stock client's login
 HOLD_STOP = Path("/output/hold-stop")  # the host creates it when the session is over
@@ -127,7 +127,7 @@ class Journey:
         self.hold_address = getattr(args, "hold_address", F.HOLD_ADDRESS)  # a --sealed hold: 127.0.0.1
         self.result = {
             "schema": "qeynos2-journey-guest/v1",
-            "variant": getattr(args, "variant", "hold"),
+            "variant": "hold",
             "started_utc": utc(),
             "milestones": [],
             "first_failed_milestone": None,
