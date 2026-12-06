@@ -1018,7 +1018,7 @@ def parser() -> argparse.ArgumentParser:
     top.add_argument("--state-root", default=str(DEFAULT_STATE_ROOT),
                      help="harness state: Docker data root, lock, default runs/ and builds/")
     sub = top.add_subparsers(dest="command", required=True)
-    run = sub.add_parser("run", help="run the full journey once")
+    run = sub.add_parser("run", help="start a stock-client hold")
     run.add_argument("--server", help="Rust server executable")
     run.add_argument("--native", help="a prepare-native bundle: run the pinned native server instead of Rust")
     run.add_argument("--client", help="eqoxide-headless executable")
@@ -1031,11 +1031,10 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--image", default=DEFAULT_IMAGE)
     run.add_argument("--allow-unpinned-maps", action="store_true")
     run.add_argument("--launcher-contract", choices=("auto", "required"), default="auto",
-                     help="require the headless launcher contract (EQOXIDE_READY/EXIT, exit codes) even for an "
+                     help="require the native seed client's launcher readiness record even for an "
                           "unpinned candidate; pinned contract clients always require it")
     run.add_argument("--variant", choices=["hold"], default="hold",
-                     help="wait "
-                          "for a hand-played stock client")
+                     help="wait for a stock client")
     run.add_argument("--stock-client", help="hold only: the stock RoF2 client directory, hashed for the manifest")
     run.add_argument("--sealed", action="store_true",
                      help="hold only: publish nothing and advertise 127.0.0.1; one extra container joins "

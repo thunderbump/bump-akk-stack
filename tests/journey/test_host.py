@@ -91,8 +91,7 @@ class Paths(unittest.TestCase):
 class Table(unittest.TestCase):
     def test_order_and_not_run(self):
         pre = {"inputs": {"name": "inputs", "status": "pass"}}
-        guest = [{"name": "observer_self_check", "status": "pass"},
-                 {"name": "server_start", "status": "fail"}]
+        guest = [{"name": "server_start", "status": "fail"}]
         table = host.milestone_table(guest, pre, True)
         self.assertEqual([m["name"] for m in table], list(F.MILESTONES))
         self.assertEqual(table[1]["status"], "not_run")
@@ -213,7 +212,7 @@ class RunVerdict(unittest.TestCase):
     def test_hold_options_only_together_and_native_only(self):
         client_dir = self.root / "stock"
         for extra in (["--variant", "hold"],  # Rust server, no --stock-client
-                      ["--stock-client", str(client_dir)],  # routine
+                      ["--stock-client", str(client_dir)],  # missing Rust revision
                       ["--variant", "hold", "--stock-client", str(client_dir)]):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(quiet(host.main, self.argv + extra), host.EXIT_USAGE, extra)
@@ -347,8 +346,7 @@ class RunVerdict(unittest.TestCase):
                 p.unlink()
 
     def test_crash_names_running_milestone(self):
-        progress = {"milestones": [{"name": "observer_self_check", "status": "pass"},
-                                   {"name": "server_start", "status": "pass"},
+        progress = {"milestones": [{"name": "server_start", "status": "pass"},
                                    {"name": "hold", "status": "running"}]}
         code, result = self.run_with(progress=progress, run={"exit": 137, "oom_killed": True, "timed_out": False})
         self.assertEqual((code, result["first_failed_milestone"]), (host.EXIT_ENVIRONMENT, "hold"))
