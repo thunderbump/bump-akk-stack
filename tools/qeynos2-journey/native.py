@@ -51,11 +51,8 @@ DB_VERSION = "9328\t9055\t0"  # bump-EQEmu bf50825 common/version.h:41-43
 # A human monk of the Rust fixture's deity, created for zone 2 (world/worlddb.cpp GetStartZone, SoF+ query).
 CREATE = {"race": 1, "class": 7, "gender": 0, "deity": 396, "start_zone": F.ZONE_ID,
           "str": 80, "sta": 80, "agi": 105, "dex": 85, "wis": 75, "int": 75, "cha": 75}
-OP_DAMAGE = "0x6f15"  # patch_RoF2.conf
 STARTUP_TIMEOUT = 180.0
-RELOG_TOLERANCE = 0.5
 SECOND_RAT_SPAWN_ID = 10865  # the Rust hunting modes' second rat (bump-eqemu-rust PR 21)
-POLL = 0.5  # each transcript read decodes the whole capture so far: keep it off the one CPU
 
 
 _ZONES = f"'{F.ZONE_NAME}','{F.HILLS_ZONE_NAME}'"

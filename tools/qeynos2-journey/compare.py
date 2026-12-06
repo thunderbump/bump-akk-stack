@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import collections
-import stockcompare as SC
 import json
 import re
 import struct
 from pathlib import Path
 
+
+import stockcompare as SC
 
 PHASES = ("entry", "gameplay", "relog")
 # RoF2 opcodes needed to identify sessions even without an optional names file.
@@ -21,14 +22,21 @@ def phases(rows, second_round=False, restart_at=None):
     out = {phase: [] for phase in PHASES}
     phase = "entry"
     camped = False
+    previous_sessions = set()
+    active_sessions = set()
     for r in rows:
+        session = (r["stream"], r.get("client"))
         if second_round and camped and r.get("kind") == "session_request":
             if (restart_at is None and r["stream"] == "world" or
                     restart_at is not None and r["t"] >= restart_at and r["stream"] == "login"):
+                previous_sessions = active_sessions.copy()
                 phase = "relog"
                 second_round = False
+        if r.get("kind") == "session_request":
+            previous_sessions.discard(session)
+        active_sessions.add(session)
         if r["layer"] == "app":
-            out[phase].append(r)
+            out["gameplay" if session in previous_sessions else phase].append(r)
             if r["dir"] == "c2s" and r["stream"] == "zone":
                 if r["opcode"] == READY:
                     phase = "gameplay"
@@ -161,8 +169,9 @@ def differences(native, rust, others) -> list[dict]:
             exact = phase in EXACT_PHASES and key[2] == "reliable"
             base = {"phase": phase, "group": group}
             for op in sorted(set(ca) | set(cb)):
-                low, high = min(c[op] for c in [ca, *counts]), max(c[op] for c in [ca, *counts])
-                if low != high:  # the two native runs disagree: the native range bounds the Rust count
+                observed = [c[op] for c in [ca, *counts]]
+                low, high = min(observed), max(observed)
+                if low != high:  # native runs disagree: the native range bounds the Rust count
                     if cb[op] == 0 and low > 0:
                         out.append({**base, "opcode": op, "kind": "missing", "native": [low, high], "rust": 0})
                     elif exact and not low <= cb[op] <= high:
@@ -193,13 +202,13 @@ def differences(native, rust, others) -> list[dict]:
             for op in sorted(shared):
                 pairs, only_native, only_rust = pairs_for(op, a, b)
                 native_a_only, native_b_only = set(), set()
-                if is_spawn(op, a + b):
+                if op in SPAWN_OPCODES and key[1] == "s2c":
                     for c in samples:
                         _, missing, extra = pairs_for(op, a, c)
                         native_a_only.update(missing)
                         native_b_only.update(extra)
-                for kind, names, noisy in (("missing", only_native, set(native_a_only)),
-                                           ("extra", only_rust, set(native_b_only))):
+                for kind, names, noisy in (("missing", only_native, native_a_only),
+                                           ("extra", only_rust, native_b_only)):
                     for name in names:  # a spawn by a name the other server does not send
                         if name in noisy:  # one native run sends it and the other does not: noise
                             continue
@@ -225,7 +234,7 @@ def differences(native, rust, others) -> list[dict]:
     return out
 
 
-def self_spawn(rows: list[dict], phase: str, character: str = "Clientab") -> list[float] | None:
+def self_spawn(rows: dict, phase: str, character: str = "Clientab") -> list[float] | None:
     for row in rows[phase]:
         if (row["opcode"] == "0x5089" and row["dir"] == "s2c" and row["len"] == SELF_SPAWN_LENGTH
                 and spawn_name(row) == character.encode()):

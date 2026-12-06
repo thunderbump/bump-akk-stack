@@ -47,7 +47,6 @@ def app(t, stream, direction, name, body="", client=1):
 
 def update(entity: int, x: float = 0.0) -> str:
     """A 46-byte client OP_ClientUpdate at rest for ``entity`` at (x, 0, 0)."""
-    import observer as O
     return struct.pack("<HH14xf24x", 1, entity, x).hex()
 
 
@@ -288,6 +287,13 @@ class Relog(unittest.TestCase):
         self.assertIn("relog_at_camp_position", {d["check"] for d in SC.compare(unmeasured, [native], rounds=2)})
         one = dict(native, rounds=native["rounds"][:1], relog_xy_offsets=[])
         self.assertEqual({d["check"] for d in SC.compare(native, [one], rounds=2)}, {"references"})
+
+    def test_restart_login_reply_belongs_to_the_requesting_session(self):
+        def packet(t, kind, direction):
+            return dict(t=t, kind=kind, dir=direction, stream="login", client=42, layer="session")
+        rows = [packet(0, "session_disconnect", "c2s"), packet(0.01, "session_request", "c2s"),
+                packet(0.02, "session_disconnect", "s2c")]
+        self.assertFalse(SC.stream_facts(rows, [], None, ())["login_disconnects_answered"])
 
     def test_a_one_round_run_compares_with_the_references_first_round(self):
         native = self.two_rounds()
@@ -1056,6 +1062,36 @@ class Copy(unittest.TestCase):
         two = host.parser().parse_args(["stock-run", "--server", "/s", "--relog"])
         plain = host.parser().parse_args(["stock-prepare", "--opcodes", "/o", "--no-large-address-aware"])
         self.assertEqual((two.relog, plain.no_large_address_aware), (True, True))
+
+    def test_restart_excludes_other_stock_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "stock-client"
+            root.mkdir()
+            (root / "prepared.json").write_text("{}")
+            for extra in (["--clients", "2"], ["--zoning"], ["--kick"], ["--target-change"], ["--relog"],
+                          ["--shared-fight"]):
+                args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--native", "/n",
+                                                 "--restart", *extra])
+                with self.subTest(extra=extra), self.assertRaisesRegex(host.UsageError, "--restart"):
+                    stock.stock_run(args)
+
+    def test_restart_handshake_passes_guest_result_back_to_client(self):
+        for successful in (True, False):
+            with self.subTest(successful=successful), tempfile.TemporaryDirectory() as tmp:
+                client, output = Path(tmp) / "client", Path(tmp) / "output"
+                client.mkdir()
+                (output / "evidence").mkdir(parents=True)
+                (client / "restart-request").touch()
+                hold = mock.Mock()
+                hold.poll.side_effect = [None, 1]
+                session = mock.Mock()
+                session.poll.return_value = None
+                if successful:
+                    (output / "evidence/restart.json").write_text("{}")
+                stock.relay_restart(client, output, session, hold, float("inf"))
+                self.assertTrue((output / "hold-restart").exists())
+                self.assertEqual((client / "restart-done").exists(), successful)
+                self.assertEqual((client / "restart-failed").exists(), not successful)
 
     def test_a_rust_run_needs_a_native_reference(self):
         with tempfile.TemporaryDirectory() as tmp:

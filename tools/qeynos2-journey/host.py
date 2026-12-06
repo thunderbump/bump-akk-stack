@@ -1,11 +1,8 @@
 """Host for the Qeynos2 stock-client hold.
 
-Owns input identity, a disposable rootless Docker daemon started for one
-command, the one container it runs, result assembly and cleanup. Candidate
-binaries run only inside that container (no network, private loopback).
-The ``hold`` variant (central-9lwd native, central-ojv4.3 Rust) is the one exception: its container
-shares RootlessKit's private network namespace, and only native's three UDP
-game ports are forwarded into it from ``fixture.HOLD_ADDRESS``.
+Runs each server in its own container on a disposable rootless daemon.
+A sealed hold uses private loopback. An interactive hold forwards the three
+game ports from ``fixture.HOLD_ADDRESS`` into RootlessKit's network namespace.
 """
 
 from __future__ import annotations

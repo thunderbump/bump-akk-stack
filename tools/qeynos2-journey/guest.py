@@ -133,6 +133,7 @@ class Api:
         self.fence = data
         return data.get("state", data)
 
+
 class Journey:
     def __init__(self, args):
         self.out = Path(args.output)
@@ -429,6 +430,7 @@ class Journey:
         require(load.outcome == "ok", f"load {load.raw}")
         require(endpoints == self.endpoints, "server ports changed on restart")
         self.hold_watch[:] = [server]
+
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser()

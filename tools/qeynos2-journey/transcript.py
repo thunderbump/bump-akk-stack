@@ -108,10 +108,6 @@ class Capture:
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
-    def add_ports(self, ports: dict[int, str]) -> None:
-        with self._lock:
-            self.ports.update(ports)
-
     def mark(self, milestone: str) -> None:
         with self._lock:
             self.marks.append((time.monotonic() - self.started, milestone))

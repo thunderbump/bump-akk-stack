@@ -287,7 +287,7 @@ class CompareTest(unittest.TestCase):
         camp = row(compare.CAMP, "", 4, direction="c2s")
         world = row("0x1234", "", 6, stream="world")
         second = row("0x5678", "", 8, stream="login")
-        rows = [ready, camp, request("world", 5), world, request("login", 7), second, ready, camp]
+        rows = [ready, camp, request("world", 5), world, request("login", 7), second, request("zone", 8.5), ready, camp]
         self.assertEqual(compare.phases(rows, True, 6.5), {
             "entry": [ready], "gameplay": [camp, world, camp], "relog": [second, ready]})
         self.assertEqual(compare.phases(rows, True)["relog"], [world, second, ready])

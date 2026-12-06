@@ -104,13 +104,24 @@ def stream_facts(rows: list[dict], app: list[dict], nm, streams: tuple[str, ...]
     # Rows without a checked CRC are the seed client's leftovers.
     out = {"server_types": {s: sorted({nm(r) for r in app if r["stream"] == s and r["dir"] == "s2c"
                                      and r.get("crc") is not None and not loot.loot_tag(r, nm(r))}) for s in streams}}
-    # Native answers a client's session_disconnect with its own (twice) on login and world.
-    session = [r for r in rows if r.get("layer") == "session" and r.get("kind") == "session_disconnect"]
+    # Match replies within the requesting session even if the new process reuses a port.
+    requests = {}
     for stream in ("login", "world"):
-        asked = [r for r in session if r["stream"] == stream and r["dir"] == "c2s"]
-        out[f"{stream}_disconnects_answered"] = all(
-            any(a["stream"] == stream and a["dir"] == "s2c" and a["client"] == r["client"]
-                and 0 <= a["t"] - r["t"] <= DISCONNECT_REPLY_S for a in session) for r in asked)
+        answered = True
+        for r in rows:
+            if r.get("stream") != stream or r.get("layer") != "session":
+                continue
+            port = r["client"]
+            if r.get("kind") == "session_request":
+                if requests.pop(port, []):
+                    answered = False
+            elif r.get("kind") == "session_disconnect":
+                if r["dir"] == "c2s":
+                    requests.setdefault(port, []).append(r["t"])
+                else:
+                    requests[port] = [t for t in requests.get(port, []) if r["t"] - t > DISCONNECT_REPLY_S]
+        out[f"{stream}_disconnects_answered"] = answered and not any(requests.values())
+        requests.clear()
     return out
 
 
