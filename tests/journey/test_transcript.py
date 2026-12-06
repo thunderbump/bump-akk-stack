@@ -333,20 +333,20 @@ class CompareTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "transcript.jsonl"
             path.write_text("".join(json.dumps(r) + "\n" for r in rows))
-            one = compare.stock_phases(path, 1, False, False, reference=True)
+            one = compare.stock_phases(path, False, False, reference=True)
             self.assertEqual([r["opcode"] for r in one["entry"]], ["world1", compare.ZONE_ENTRY, compare.READY])
             self.assertEqual([r["opcode"] for r in one["gameplay"]], [compare.CAMP])
             self.assertEqual(one["relog"], [])
-            two = compare.stock_phases(path, 1, True, False)
+            two = compare.stock_phases(path, True, False)
             self.assertEqual([r["opcode"] for r in two["relog"]], ["world2", compare.ZONE_ENTRY, compare.READY])
             with self.assertRaisesRegex(ValueError, "different rounds"):
-                compare.stock_phases(path, 1, False, False)
+                compare.stock_phases(path, False, False)
             with self.assertRaisesRegex(ValueError, "restart mark"):
-                compare.stock_phases(path, 1, True, True)
+                compare.stock_phases(path, True, True)
 
             quit_rows = rows[:9] + [request(9, "login", 14), app(10, "quit", "login", 14)]
             path.write_text("".join(json.dumps(r) + "\n" for r in quit_rows))
-            self.assertEqual(compare.stock_phases(path, 1, False, False), one)
+            self.assertEqual(compare.stock_phases(path, False, False), one)
 
     def test_heading_is_circular(self):
         # Sol, PR 62 round 3: 4095 and 0 are one tick apart, and a one-tick native spread is not 4095.

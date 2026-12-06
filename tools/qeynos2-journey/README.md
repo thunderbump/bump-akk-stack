@@ -965,14 +965,13 @@ scripts/qeynos2-journey compare RUST_STOCK_RUN --references DIR \
   [--opcodes BUNDLE/opcodes/patch_RoF2.conf] [--output report.json] [--emit unlisted.json]
 ```
 
-Use a passing Rust stock-run folder and at least two passing native references of its mode. Each reference
+Use a passing single-client Rust stock-run folder and at least two passing native references of its mode. Each reference
 contains a hold manifest and transcript.
 References may play more rounds than the run. For a one-round comparison, the Rust transcript and every native transcript
 end just before the first world session request after the first camp. The first reference in directory-name order is the baseline.
 Every additional reference contributes to the noise floor.
 
 The comparison selects stock sessions by port and character using the stock-run session splitter.
-For two clients it aligns each character's packets separately.
 Entry starts at login and includes the first zone session through the client's `OP_ClientReady`.
 For a second round, relog begins when the client returns to world after camp, or at the fresh login after
 the restart mark. It ends with the second round's client `OP_ClientReady`. Other application packets

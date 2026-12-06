@@ -47,7 +47,7 @@ def phases(rows, second_round=False, restart_at=None):
 def groups(rows: list[dict]) -> dict[tuple, list[dict]]:
     out = collections.defaultdict(list)
     for row in rows:
-        out[(row["stream"], row["dir"], "reliable" if row["reliable"] else "unreliable", row.get("character", ""))].append(row)
+        out[(row["stream"], row["dir"], "reliable" if row["reliable"] else "unreliable")].append(row)
     return out
 
 
@@ -151,14 +151,12 @@ def differences(native, rust, others) -> list[dict]:
         gn, gr = groups(native[phase]), groups(rust[phase])
         other_groups = [groups(ref[phase]) for ref in others]
         for group_key in sorted(set(gn) | set(gr)):
-            group = "/".join(group_key[:3])
+            group = "/".join(group_key)
             a, b = gn.get(group_key, []), gr.get(group_key, [])
             samples = [g.get(group_key, []) for g in other_groups]
             ca, cb, *counts = [collections.Counter(r["opcode"] for r in rows) for rows in (a, b, *samples)]
             exact = phase in EXACT_PHASES and group_key[2] == "reliable"
             base = {"phase": phase, "group": group}
-            if group_key[3]:
-                base["character"] = group_key[3]
             for op in sorted(set(ca) | set(cb)):
                 observed = [c[op] for c in [ca, *counts]]
                 low, high = min(observed), max(observed)
@@ -224,32 +222,29 @@ def differences(native, rust, others) -> list[dict]:
     return out
 
 
-def self_spawn(rows: dict, phase: str, character: str = "Clientab") -> list[float] | None:
-    for row in rows[phase]:
+def self_spawn(rows: list[dict]) -> list[float] | None:
+    for row in rows:
         if (row["opcode"] == "0x5089" and row["dir"] == "s2c" and row["len"] == SELF_SPAWN_LENGTH
-                and row.get("character", character) == character and spawn_name(row) == character.encode()):
+                and spawn_name(row) == b"Clientab"):
             return spawn_position(row)
     return None
 
 
 def gameplay(native, rust, others):
     problems = []
-    phase = "entry"
-    characters = {r.get("character", "Clientab") for r in native[phase] + rust[phase]}
-    for character in sorted(characters):
-        n, r, *samples = [self_spawn(rows, phase, character) for rows in (native, rust, *others)]
-        if n is None or r is None:
-            if n != r:
-                problems.append(f"{phase} {character} self spawn: native {n}, rust {r}")
-            continue
-        for axis, (x, y) in enumerate(zip(n, r)):
-            def distance(value):
-                delta = abs(x - value)
-                return min(delta, 4096 - delta) if axis == 3 else delta
-            tolerance = HEADING_TOLERANCE if axis == 3 else POSITION_TOLERANCE
-            spread = max((distance(v[axis]) for v in samples if v), default=0)
-            if distance(y) > tolerance + spread:
-                problems.append(f"{phase} {character} self spawn axis {axis}: native {x}, rust {y}, tolerance {tolerance + spread}")
+    n, r, *samples = [self_spawn(rows["entry"]) for rows in (native, rust, *others)]
+    if n is None or r is None:
+        if n != r:
+            problems.append(f"entry Clientab self spawn: native {n}, rust {r}")
+        return problems
+    for axis, (x, y) in enumerate(zip(n, r)):
+        def distance(value):
+            delta = abs(x - value)
+            return min(delta, 4096 - delta) if axis == 3 else delta
+        tolerance = HEADING_TOLERANCE if axis == 3 else POSITION_TOLERANCE
+        spread = max((distance(v[axis]) for v in samples if v), default=0)
+        if distance(y) > tolerance + spread:
+            problems.append(f"entry Clientab self spawn axis {axis}: native {x}, rust {y}, tolerance {tolerance + spread}")
     return problems
 
 
@@ -359,8 +354,6 @@ def compare_table(report: dict, names: dict[str, str]) -> str:
         op = f"{d['opcode']} {names.get(d['opcode'], '')}".strip() if d["opcode"] else ""
         if d.get("spawn"):
             op += f" ({d['spawn']})"
-        if d.get("character"):
-            op = f"{d['character']} {op}"
         lines.append(f"| {d['phase']} | {d['group']} | {op} | {d['kind']} | {native} | {rust} | {d['verdict']} |")
     for problem in report["outcome_problems"]:
         lines.append(f"| gameplay | | | outcome | | | FAIL: {problem} |")
@@ -390,49 +383,33 @@ def unlisted_rows(report: dict) -> list[dict]:
     return out
 
 
-def stock_phases(path, clients, second_round, restart, reference=False):
+def stock_phases(path, second_round, restart, reference=False):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     mark = next((r["t"] for r in rows if r.get("milestone") == "restart"), None)
     if (mark is not None) != restart:
         raise ValueError(f"{path}: restart mark disagrees with requested mode")
-    names = ["Clientab", "Clientcd"][:clients]
-    split = SC.split(rows, {ZONE_ENTRY: "OP_ZoneEntry"}, names)
-    combined = {phase: [] for phase in PHASES}
-    for name, mine in split.items():
-        relog = second_round and name == names[0]
-        # A zoning path can enter more than once before camp. Count entries after the first camp.
-        camp = next((r["t"] for r in mine if r.get("opcode") == CAMP and r["dir"] == "c2s"), None)
-        ready = [r for r in mine if r.get("opcode") == READY and r["dir"] == "c2s" and r["stream"] == "zone"]
-        later = [r for r in ready if camp is not None and r["t"] > camp]
-        if not ready or (len(later) != int(relog) and not (reference and not relog)):
-            raise ValueError(f"{path}: {name} played different rounds")
-        if not relog and camp is not None:
-            end = next((i for i, r in enumerate(mine) if r["t"] > camp and r["stream"] == "world"
-                        and r.get("kind") == "session_request"), len(mine))
-            mine = mine[:end]
-        for phase, app in phases(mine, relog, mark).items():
-            if clients == 2:
-                for r in app:
-                    r["character"] = name
-            combined[phase].extend(app)
-    for app in combined.values():
-        app.sort(key=lambda r: r["t"])
-    return combined
+    mine = SC.split(rows, {ZONE_ENTRY: "OP_ZoneEntry"}, ["Clientab"])["Clientab"]
+    # A zoning path can enter more than once before camp. Count entries after the first camp.
+    camp = next((r["t"] for r in mine if r.get("opcode") == CAMP and r["dir"] == "c2s"), None)
+    ready = [r for r in mine if r.get("opcode") == READY and r["dir"] == "c2s" and r["stream"] == "zone"]
+    later = [r for r in ready if camp is not None and r["t"] > camp]
+    if not ready or (len(later) != int(second_round) and not (reference and not second_round)):
+        raise ValueError(f"{path}: Clientab played different rounds")
+    if not second_round and camp is not None:
+        end = next((i for i, r in enumerate(mine) if r["t"] > camp and r["stream"] == "world"
+                    and r.get("kind") == "session_request"), len(mine))
+        mine = mine[:end]
+    return phases(mine, second_round, mark)
 
 
 def stock_mode(result):
     if result.get("restart"):
         return "restart"
-    if result.get("shared_fight"):
-        return "two-shared"
     if result.get("kick"):
         return "kick"
     if result.get("target_change"):
         return "target-change"
-    parts = ["two"] if result.get("clients") == 2 else []
-    if result.get("zoning"):
-        parts.append("zoning")
-    return "-".join(parts) or "default"
+    return "zoning" if result.get("zoning") else "default"
 
 
 def command_compare(args) -> int:
@@ -441,8 +418,10 @@ def command_compare(args) -> int:
         run = json.loads((Path(args.rust) / "stock-result.json").read_text())
         if run["server"] != "rust" or run["status"] != "PASS":
             raise ValueError("compare requires a passing Rust stock run")
+        if run["clients"] != 1:
+            raise ValueError("compare requires a single-client stock run")
         mode = stock_mode(run)
-        options = (run["clients"], bool(run["relog"] or run.get("restart")), mode == "restart")
+        options = (bool(run["relog"] or run.get("restart")), mode == "restart")
         rust = stock_phases(Path(run["hold_run"]) / "output/evidence/transcript.jsonl", *options)
         directory = Path(args.references)
         references = []
