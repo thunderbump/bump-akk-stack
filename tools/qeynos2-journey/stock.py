@@ -3,7 +3,7 @@
 ``stock-prepare`` copies the stock client once from Brian's folder (never modifying it) into
 ``STATE_ROOT/stock-client/``, edits the copy for a 1024x768 window on 127.0.0.1:5999 with the chat log on, and
 builds the Wine prefix inside the stock-client image. ``stock-run`` resets the copy's logs and settings, starts
-``run --variant hold --sealed`` for native or a Rust build, joins the client containers to the hold's network
+``run --sealed`` for native or a Rust build, joins the client containers to the hold's network
 namespace, runs ``stock/session.sh``, stops the hold, and compares the transcript with the native references
 (``stockcompare``). No game file, prefix or Microsoft DLL is in the repository or an image.
 
@@ -34,7 +34,7 @@ SOURCE = Path("/home/bump/Projects/eqclient/Everquest-RoF2")
 DEFAULT_IMAGE = "eqemu-stock-client:1"
 # The hold's own headless client and maps (central-2m8p). The native hold needs them: its seed client logs in once so
 # native creates Clientab (native.py, client0-seed) and must reach Ready with the maps. The Rust server seeds Clientab
-# itself; it takes them only because `run` requires them. The client is the fixture's pin (a run folder kept with .keep);
+# itself. The client is the fixture's pin (a run folder kept with .keep);
 # the maps folder holds the pinned qeynos2 files and, for --zoning, the pinned qeytoqrg files (fixture.ZONING_MAPS).
 DEFAULT_CLIENT = "/home/bump/.local/state/runs/bump-akk-stack/20261129-client-eb68b87/eqoxide-headless-eb68b87"
 DEFAULT_CLIENT_REVISION = "eb68b874a8cc2eb785511f712b4a572e23616e1c"
@@ -264,6 +264,24 @@ def hold_running(run_dir: Path) -> bool:
     return any(m.get("name") == "hold" and m.get("status") == "running" for m in progress.get("milestones", []))
 
 
+# Forward the client's restart request to the hold and signal when the server is ready or the restart fails.
+def relay_restart(client, output, session, hold, deadline):
+    while session.poll() is None and time.monotonic() < deadline:
+        if hold.poll() is not None:
+            (client / "restart-failed").touch()
+            return
+        if (client / "restart-request").exists():
+            (output / "hold-restart").touch()
+            try:
+                wait_for((output / "evidence/restart.json").is_file, 180, "server restart", hold)
+            except H.EnvironmentFailure:
+                (client / "restart-failed").touch()
+            else:
+                (client / "restart-done").touch()
+            return
+        time.sleep(0.5)
+
+
 def summary(path: Path) -> dict:
     out = {}
     for line in (path.read_text().splitlines() if path.is_file() else []):
@@ -330,6 +348,9 @@ def stock_run(args) -> int:
     two = getattr(args, "clients", 1) == 2
     zoning = getattr(args, "zoning", False)
     shared = getattr(args, "shared_fight", False)
+    restart = getattr(args, "restart", False)
+    if restart and (args.relog or two or zoning or shared or args.kick or args.target_change):
+        raise H.UsageError("--restart requires a solo run without another mode")
     if shared and (not two or zoning or args.relog):
         raise H.UsageError("--shared-fight requires --clients 2 and cannot be used with --zoning or --relog")
     two_zoning = two and zoning
@@ -346,7 +367,7 @@ def stock_run(args) -> int:
     names = SC.opcode_names(root / "patch_RoF2.conf")
     characters = [F.CHARACTER, H.HOLD_CHARACTER_2]
     # Native runs promoted by hand (README): with none, a native run still plays and reports, without comparing.
-    rounds = 2 if args.relog else 1
+    rounds = 2 if args.relog or restart else 1
     # The references that play the rounds asked for, parsed once: the same set is checked here, compared and reported.
     suffix = ("-two" if two else "") + ("-zoning" if zoning else "")
     if two_zoning and args.relog:
@@ -355,6 +376,8 @@ def stock_run(args) -> int:
         suffix = "-two-shared"
     if kick or retarget:
         suffix = "-kick" if kick else "-target-change"
+    if restart:
+        suffix = "-restart"
     reference_dir = root / f"references{suffix}"
     found = sorted(p for p in reference_dir.glob("*") if (p / "transcript.jsonl").is_file())
     roster = read_roster(found[0]) if found else None
@@ -395,20 +418,22 @@ def stock_run(args) -> int:
     server = (["--native", args.native] if args.native else
               ["--server", args.server, "--server-revision", args.server_revision or ""])
     hold_argv = [sys.executable, "-I", "-B", str(H.REPO / "scripts/qeynos2-journey"), "--state-root", args.state_root,
-                 "run", *server, "--variant", "hold", "--sealed", "--stock-client", str(root / "game"),
-                 "--client", args.client, "--maps", args.maps, "--label", f"stock-run-{out.name}"]
+                 "run", *server, "--sealed", "--stock-client", str(root / "game"),
+                 "--label", f"stock-run-{out.name}"]
     if two:
         hold_argv.append("--second-account")
     if zoning:
         hold_argv.append("--zoning")
     # The pinned revision goes only with the pinned client; another client's revision is the caller's to give.
     revision = args.client_revision or (DEFAULT_CLIENT_REVISION if args.client == DEFAULT_CLIENT else None)
-    if revision:
+    if args.native:
+        hold_argv += ["--client", args.client, "--maps", args.maps]
+    if args.native and revision:
         hold_argv += ["--client-revision", revision]
     prepared = json.loads((root / "prepared.json").read_text())
     result = {"schema": "qeynos2-stock-run/v1", "started_utc": H.utc(), "dir": str(out), "image": args.image,
               "server": "native" if args.native else "rust", "server_revision": args.server_revision,
-              "relog": bool(args.relog), "clients": len(clients),
+              "restart": restart, "kick": kick, "target_change": retarget, "relog": bool(args.relog), "clients": len(clients),
               # The client build: Brian's eqgame.exe and the copy's (the large-address-aware flag, if set, changes it).
               "client_build": {k: v for k, v in prepared.items()
                                if k in ("eqgame_sha256_source", "eqgame_sha256", "large_address_aware")},
@@ -452,6 +477,8 @@ def stock_run(args) -> int:
                 argv += ["--env", f"DISPLAY_NUM={98 + n}", "--env", f"PEER={characters[2 - n]}",
                          "--env", f"AFTER_PEER={1 if n == 2 else 0}",
                          "--mount", f"type=bind,src={out / 'barrier'},dst=/barrier"]
+            if restart:
+                argv += ["--env", "RESTART=1"]
             if shared:
                 argv += ["--env", "SHARED_FIGHT=1"]
                 if "ENTER_DELAY" in os.environ:
@@ -465,7 +492,9 @@ def stock_run(args) -> int:
             argv += ["--entrypoint", "/stock/session.sh", args.image]
             result["client_argv" if n == 1 else f"client{n}_argv"] = argv
             sessions[n] = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        deadline = time.monotonic() + SESSION_TIMEOUT
+        deadline = time.monotonic() + SESSION_TIMEOUT + (600 if restart else 0)
+        if restart:
+            relay_restart(evidence[1], run_dir / "output", sessions[1], hold, deadline)
         for n, session in sessions.items():
             key = "client_exit" if n == 1 else f"client{n}_exit"
             try:
@@ -554,6 +583,10 @@ def stock_run(args) -> int:
                             # the log-back-in round must start where the camp left the client, measured
                             and (rounds == 1 or SC.relog_ok(result["facts"], 2)) else "FAIL")
     result["finished_utc"] = H.utc()
+    if run_dir and (run_dir / "manifest.json").is_file():
+        manifest = H.read_guest_json(run_dir / "manifest.json")
+        manifest["stock_mode"] = suffix.lstrip("-") or "default"
+        H.write_json(run_dir / "manifest.json", manifest)
     H.write_json(out / "stock-result.json", result)
     (out / "report.md").write_text(report(result))
     keys = ("status", "dir", "hold_run", "client") + (("client2",) if two else ())

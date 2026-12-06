@@ -1,11 +1,8 @@
-"""Host side of the headless Qeynos2 journey.
+"""Host for the Qeynos2 stock-client hold.
 
-Owns input identity, a disposable rootless Docker daemon started for one
-command, the one container it runs, result assembly and cleanup. Candidate
-binaries run only inside that container (no network, private loopback).
-The ``hold`` variant (central-9lwd native, central-ojv4.3 Rust) is the one exception: its container
-shares RootlessKit's private network namespace, and only native's three UDP
-game ports are forwarded into it from ``fixture.HOLD_ADDRESS``.
+Runs each server in its own container on a disposable rootless daemon.
+A sealed hold uses private loopback. An interactive hold forwards the three
+game ports from ``fixture.HOLD_ADDRESS`` into RootlessKit's network namespace.
 """
 
 from __future__ import annotations
@@ -35,7 +32,7 @@ import compare  # noqa: E402
 import fixture as F  # noqa: E402
 
 REPO = HERE.parent.parent
-HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "wire.py", "launcher.py",
+HARNESS_FILES = ("guest.py", "fixture.py", "servertrace.py", "checks.py", "observer.py", "launcher.py",
                  "transcript.py", "native.py")
 DEFAULT_STATE_ROOT = Path.home() / ".local/state/eqemu-rust-journey"
 DEFAULT_IMAGE = "sha256:630e294d6568c1b5f253f2967c5704b52ee3d0e5f73db0ba2ab01de77e71e873"
@@ -49,8 +46,6 @@ EXIT_USAGE = 2
 EXIT_ENVIRONMENT = 3
 EXIT_CLEANUP = 4
 
-GUEST_TIMEOUT = 900
-NATIVE_GUEST_TIMEOUT = 1800  # the native database import takes minutes
 HOLD_GUEST_TIMEOUT = 3300  # native.HOLD_TIMEOUT plus startup, inside DAEMON_RUNTIME_MAX
 HOLD_ACCOUNT = "stockcap"
 # The second stock client's account and character (central-enys), on a hold run with --second-account. Native's
@@ -372,7 +367,9 @@ def stage_inputs(args, run_dir: Path) -> dict:
     store = Path(getattr(args, "state_root", None) or run_dir.parent.parent).expanduser().resolve() / "inputs-store"
     identity = {}
     native = getattr(args, "native", None)
-    roles = (("client", args.client),) if native else (("server", args.server), ("client", args.client))
+    if native and not (args.client and args.maps):
+        raise UsageError("--native requires --client and --maps for the character seed")
+    roles = [("client", args.client)] if native else [("server", args.server)]
     for role, given in roles:
         source = Path(given).expanduser().resolve()
         if not source.is_file():
@@ -388,24 +385,24 @@ def stage_inputs(args, run_dir: Path) -> dict:
         if role == "client":
             record["validation_pin"] = F.VALIDATION_CLIENTS.get(record["sha256"])
         identity[role] = record
-    maps = Path(args.maps).expanduser().resolve()
-    if not maps.is_dir():
-        raise UsageError(f"--maps {args.maps} is not a directory")
-    (inputs / "maps").mkdir(mode=0o700)
-    files = {}
-    pinned_maps = F.PINNED_MAPS | F.ZONING_MAPS if getattr(args, "zoning", False) else F.PINNED_MAPS
-    for name, pinned in pinned_maps.items():
-        source = maps / name
-        if not source.is_file():
-            raise UsageError(f"--maps lacks {name}")
-        store_input(source, inputs / "maps" / name, store, mode=0o400)
-        digest = sha256(inputs / "maps" / name)
-        files[name] = {"sha256": digest, "bytes": source.stat().st_size, "pinned": digest == pinned}
-    identity["maps"] = {"dir": str(maps), "files": files}
-    unpinned = [n for n, f in files.items() if not f["pinned"]]
-    if unpinned and not args.allow_unpinned_maps:
-        raise UsageError(f"maps differ from the pinned fixture: {unpinned} (pass --allow-unpinned-maps to run anyway)")
     if native:
+        maps = Path(args.maps).expanduser().resolve()
+        if not maps.is_dir():
+            raise UsageError(f"--maps {args.maps} is not a directory")
+        (inputs / "maps").mkdir(mode=0o700)
+        files = {}
+        pinned_maps = F.PINNED_MAPS | F.ZONING_MAPS if getattr(args, "zoning", False) else F.PINNED_MAPS
+        for name, pinned in pinned_maps.items():
+            source = maps / name
+            if not source.is_file():
+                raise UsageError(f"--maps lacks {name}")
+            store_input(source, inputs / "maps" / name, store, mode=0o400)
+            digest = sha256(inputs / "maps" / name)
+            files[name] = {"sha256": digest, "bytes": source.stat().st_size, "pinned": digest == pinned}
+        identity["maps"] = {"dir": str(maps), "files": files}
+        unpinned = [n for n, f in files.items() if not f["pinned"]]
+        if unpinned and not args.allow_unpinned_maps:
+            raise UsageError(f"maps differ from the pinned fixture: {unpinned} (pass --allow-unpinned-maps to run anyway)")
         identity["native"] = stage_native(Path(native).expanduser().resolve(), inputs / "native")
     harness = run_dir / "harness"
     harness.mkdir(mode=0o700)
@@ -447,7 +444,7 @@ def fixture_identity() -> dict:
     return {
         "mode": F.SERVER_MODE, "character": F.CHARACTER, "zone_id": F.ZONE_ID, "zone": F.ZONE_NAME,
         "seed_xyz": list(F.SEED_XYZ), "seed_heading": F.SEED_HEADING, "rat_spawn_id": F.RAT_SPAWN_ID,
-        "rat_npc_type": F.RAT_NPC_TYPE, "move": F.MOVE, "pinned_maps": F.PINNED_MAPS,
+        "rat_npc_type": F.RAT_NPC_TYPE, "pinned_maps": F.PINNED_MAPS,
     }
 
 
@@ -470,13 +467,12 @@ def read_guest_json(path: Path) -> dict | None:
     return data
 
 
-def milestone_table(guest_rows: list[dict] | None, pre: dict, cleanup_ok: bool | None,
-                    variant: str = "routine", native: bool = False) -> list[dict]:
+def milestone_table(guest_rows: list[dict] | None, pre: dict, cleanup_ok: bool | None) -> list[dict]:
     table = []
     for name in F.HOST_PRE:
         table.append(pre.get(name, {"name": name, "status": "not_run"}))
     rows = {m["name"]: m for m in (guest_rows or []) if isinstance(m, dict) and "name" in m}
-    for name in F.NATIVE_VARIANTS[variant] if native or variant not in F.VARIANTS else F.VARIANTS[variant]["milestones"]:
+    for name in F.GUEST:
         table.append(rows.get(name, {"name": name, "status": "not_run"}))
     if cleanup_ok is None:
         table.append({"name": "cleanup", "status": "not_run"})
@@ -507,14 +503,14 @@ def hold_manifest(result: dict, guest_rows) -> dict:
         "native": {k: native.get(k) for k in ("source", "binaries", "manifest_sha256", "perl_image")} if native else None,
         "dump_sha256": native.get("db_sha256"),
         "native_rules": result.get("native_rules") or [],
-        "rust": {"revision": rust.get("revision"), "sha256": rust.get("sha256"), "pin": result.get("server_pin")}
+        "rust": {"revision": rust.get("revision"), "sha256": rust.get("sha256")}
         if rust else None,
         "stack": {k: result["harness"].get(k) for k in ("commit", "dirty")},
         "sealed": result.get("sealed"),
         "fixture": F.HOLD_FIXTURE,
         **({"zoning_fixture": F.ZONING_FIXTURE} if result.get("zoning") else {}),
         "published": ((result.get("environment") or {}).get("daemon") or {}).get("published"),
-        "hold": {k: (hold.get("evidence") or {}).get(k) for k in ("address", "ready_utc", "stop_utc")},
+        "hold": {k: (hold.get("evidence") or {}).get(k) for k in ("address", "ready_utc", "stop_utc", "restart") if k in (hold.get("evidence") or {})},
         "transcript": ((result.get("guest") or {}).get("transcript")),
     }
 
@@ -561,7 +557,7 @@ def command_run(args) -> int:
         "argv": sys.argv[1:], "server_kind": "native" if args.native else "rust",
         "exit_code": None, "first_failed_milestone": None, "failure": None, "started_utc": utc(),
         "harness": harness_identity(), "fixture": fixture_identity(), "image": args.image,
-        "variant": args.variant, "server_mode": F.VARIANTS.get(args.variant, {}).get("server_mode"),
+        "variant": "hold", "server_mode": None if args.native else F.SERVER_MODE,
     }
     pre: dict = {}
     state = {"run_dir": None, "daemon": None, "container": None}
@@ -584,24 +580,19 @@ def command_run(args) -> int:
         try:
             if bool(args.native) == bool(args.server):
                 raise UsageError("pass exactly one of --server (Rust) and --native (a prepare-native bundle)")
-            if args.native and args.variant not in F.NATIVE_VARIANTS:
-                raise UsageError(f"--native runs {sorted(F.NATIVE_VARIANTS)}")
             if args.native_rule and not args.native:
                 raise UsageError("--native-rule needs --native")
             for rule in args.native_rule:
                 if not re.fullmatch(F.NATIVE_RULE, rule):
                     raise UsageError(f"--native-rule {rule!r}: give Category:Name=value")
             result["native_rules"] = list(args.native_rule)
-            hold = args.variant == "hold"
-            if hold != bool(args.stock_client):
-                raise UsageError("the hold variant needs --stock-client; the others do not take it")
-            if args.sealed and not hold:
-                raise UsageError("--sealed is a hold option: it needs --variant hold")
+            if not args.stock_client:
+                raise UsageError("the hold needs --stock-client")
             if args.second_account and not args.sealed:
-                raise UsageError("--second-account is a sealed hold option: it needs --variant hold --sealed")
-            if args.zoning and (not hold or not args.sealed):
-                raise UsageError("--zoning needs --variant hold --sealed")
-            if hold and args.server and not re.fullmatch(r"[0-9a-f]{40}", args.server_revision or ""):
+                raise UsageError("--second-account is a sealed hold option: it needs --sealed")
+            if args.zoning and not args.sealed:
+                raise UsageError("--zoning needs --sealed")
+            if args.server and not re.fullmatch(r"[0-9a-f]{40}", args.server_revision or ""):
                 raise UsageError("a Rust hold needs --server-revision FULL_40_CHARACTER_SHA: the manifest names the "
                                  "Rust commit")
             server = Path(args.native or args.server).expanduser()
@@ -612,33 +603,28 @@ def command_run(args) -> int:
             state["run_dir"] = run_dir
             result["artifacts"] = {"dir": str(run_dir)}
             result["identity"] = stage_inputs(args, run_dir)
-            pin = result["identity"]["client"].get("validation_pin") or {}
-            # A pinned client that implements the launcher contract must follow it.
-            result["launcher_contract"] = ("required" if pin.get("launcher_contract") or args.launcher_contract == "required"
+            if args.native:
+                pin = result["identity"]["client"].get("validation_pin") or {}
+                # A pinned client that implements the launcher contract must follow it.
+                result["launcher_contract"] = ("required" if pin.get("launcher_contract") or args.launcher_contract == "required"
                                            else "auto")
-            known = F.SERVER_REVISIONS.get(args.server_revision or "")
-            result["server_pin"] = None if known is None else {
-                **known, "revision": args.server_revision,
-                "binary_matches": result["identity"]["server"].get("sha256") == known["binary_sha256"]}
-            result["server_mode"] = F.VARIANTS.get(args.variant, {}).get("server_mode")
             result["sealed"] = bool(args.sealed)
             if args.zoning:
                 result["zoning"] = True
-            if hold:
-                client_dir = Path(args.stock_client).expanduser().resolve()
-                result["stock_client"] = {"dir": str(client_dir),
-                                          "files": {name: file_identity(client_dir / name)
-                                                    for name in STOCK_CLIENT_FILES}}
-                # A throwaway login for the hand-played client, on the account the guest seeds the character on.
-                # It lives only in the run's (deleted) database; the host removes this file after the run.
-                hold_file = run_dir / "inputs/hold.json"
-                hold_file.write_text(json.dumps({"account": HOLD_ACCOUNT, "password": secrets.token_hex(6)}))
-                hold_file.chmod(0o600)
-                if args.second_account:  # the second stock client's login, which native's seed gives a character
-                    second = run_dir / "inputs/hold2.json"
-                    second.write_text(json.dumps({"account": HOLD_ACCOUNT_2, "password": secrets.token_hex(6),
-                                                  "character": HOLD_CHARACTER_2}))
-                    second.chmod(0o600)
+            client_dir = Path(args.stock_client).expanduser().resolve()
+            result["stock_client"] = {"dir": str(client_dir),
+                                      "files": {name: file_identity(client_dir / name)
+                                                for name in STOCK_CLIENT_FILES}}
+            # A throwaway login for the hand-played client, on the account the guest seeds the character on.
+            # It lives only in the run's (deleted) database; the host removes this file after the run.
+            hold_file = run_dir / "inputs/hold.json"
+            hold_file.write_text(json.dumps({"account": HOLD_ACCOUNT, "password": secrets.token_hex(6)}))
+            hold_file.chmod(0o600)
+            if args.second_account:  # the second stock client's login, which native's seed gives a character
+                second = run_dir / "inputs/hold2.json"
+                second.write_text(json.dumps({"account": HOLD_ACCOUNT_2, "password": secrets.token_hex(6),
+                                              "character": HOLD_CHARACTER_2}))
+                second.chmod(0o600)
             if result["harness"].get("dirty"):
                 result["harness"]["warning"] = "harness files differ from the recorded commit"
             pre["inputs"] = {"name": "inputs", "status": "pass", "seconds": round(time.monotonic() - at, 3)}
@@ -651,7 +637,7 @@ def command_run(args) -> int:
             try:
                 with harness_lock(state_root):
                     try:
-                        state["daemon"] = daemon = Daemon(state_root, run_id, network=hold and not args.sealed,
+                        state["daemon"] = daemon = Daemon(state_root, run_id, network=not args.sealed,
                                                        memory_max=HOLD_MEMORY_MAX[bool(args.second_account)])
                         daemon.start()
                         if daemon.docker("image", "inspect", args.image, check=False).returncode != 0:
@@ -665,7 +651,7 @@ def command_run(args) -> int:
                             mounts.append((run_dir / "inputs/native/perl", "/opt/eqemu-perl", True))
                             argv = ["python3", "-B", "-s", "-E", "/journey/native.py", "--output", "/output",
                                     "--native", "/inputs/native", "--client", "/inputs/client",
-                                    "--maps", "/inputs/maps", "--variant", args.variant,
+                                    "--maps", "/inputs/maps",
                                     "--launcher-contract", result["launcher_contract"]]
                             if args.sealed:
                                 argv += ["--hold-address", "127.0.0.1"]
@@ -673,33 +659,29 @@ def command_run(args) -> int:
                         else:
                             argv = (["python3", "-B", "-s", "-E",
                                      "/journey/guest.py", "--output", "/output",
-                                     "--server", "/inputs/server", "--client", "/inputs/client", "--maps", "/inputs/maps",
-                                     "--variant", args.variant,
-                                     "--launcher-contract", result["launcher_contract"]]
+                                     "--server", "/inputs/server"]
                                     + (["--hold-address", "127.0.0.1"] if args.sealed else []))
                         if args.zoning:
                             argv.append("--zoning")
-                        if hold:
-                            ready = {"hold": str(run_dir / "inputs/hold.json"),
-                                     "ready_when": str(out / "progress.json") + " shows hold running",
-                                     "stop": f"touch {out / 'hold-stop'}"}
-                            if args.sealed:
-                                # Nothing is published: one extra container joins with --network container:NAME
-                                # on this daemon and reaches native on 127.0.0.1 (central-ojv4 automation).
-                                ready |= {"docker_host": f"unix://{daemon.socket}", "container": container.name,
-                                          "join_label": LABEL}
-                                if args.second_account:
-                                    ready["hold2"] = str(run_dir / "inputs/hold2.json")
-                            else:
-                                daemon.publish_udp(F.HOLD_ADDRESS, F.NATIVE_PORTS)
-                            print(json.dumps(ready), flush=True)
+                        ready = {"hold": str(run_dir / "inputs/hold.json"),
+                                 "ready_when": str(out / "progress.json") + " shows hold running",
+                                 "stop": f"touch {out / 'hold-stop'}"}
+                        if args.sealed:
+                            # Nothing is published: one extra container joins with --network container:NAME
+                            # on this daemon and reaches native on 127.0.0.1 (central-ojv4 automation).
+                            ready |= {"docker_host": f"unix://{daemon.socket}", "container": container.name,
+                                      "join_label": LABEL}
+                            if args.second_account:
+                                ready["hold2"] = str(run_dir / "inputs/hold2.json")
+                        else:
+                            daemon.publish_udp(F.HOLD_ADDRESS, F.NATIVE_PORTS)
+                        print(json.dumps(ready), flush=True)
                         container.create(args.image, mounts, argv,
-                                         network="host" if hold and not args.sealed else "none")
+                                         network="host" if not args.sealed else "none")
                         result["environment"] = {"daemon": daemon.record, "container_argv": container.argv}
                         pre["environment"] = {"name": "environment", "status": "pass",
                                               "seconds": round(time.monotonic() - at, 3)}
-                        run = container.run(run_dir / "guest.log", HOLD_GUEST_TIMEOUT if hold else
-                                            NATIVE_GUEST_TIMEOUT if args.native else GUEST_TIMEOUT)
+                        run = container.run(run_dir / "guest.log", HOLD_GUEST_TIMEOUT)
                         result["container"] = run
                         guest = read_guest_json(out / "guest-result.json")
                         if guest is None:
@@ -746,7 +728,6 @@ def command_run(args) -> int:
         if guest:
             result["guest"] = {k: guest.get(k) for k in ("started_utc", "finished_utc", "processes",
                                                          "guest_processes_reaped", "log_redactions",
-                                                         "trace_contract_violations", "command_receipts",
                                                          "transcript", "transcript_error")}
         cleanup_ok = None
         if pre.get("inputs", {}).get("status") == "pass":
@@ -755,7 +736,7 @@ def command_run(args) -> int:
             if guest is not None:
                 cleanup_ok = cleanup_ok and bool(guest.get("guest_processes_reaped"))
         result["cleanup"] = cleanup
-        table = milestone_table(guest_rows, pre, cleanup_ok, args.variant, native=bool(args.native))
+        table = milestone_table(guest_rows, pre, cleanup_ok)
         if guest is not None:
             # Run-level guest checks and any guest FAIL the rows do not show.
             reasons = [str(r)[:300] for r in (guest.get("verdict_failures") or [])][:10]
@@ -1037,26 +1018,21 @@ def parser() -> argparse.ArgumentParser:
     top.add_argument("--state-root", default=str(DEFAULT_STATE_ROOT),
                      help="harness state: Docker data root, lock, default runs/ and builds/")
     sub = top.add_subparsers(dest="command", required=True)
-    run = sub.add_parser("run", help="run the full journey once")
+    run = sub.add_parser("run", help="start a stock-client hold")
     run.add_argument("--server", help="Rust server executable")
     run.add_argument("--native", help="a prepare-native bundle: run the pinned native server instead of Rust")
-    run.add_argument("--client", required=True, help="eqoxide-headless executable")
-    run.add_argument("--maps", required=True, help="directory with qeynos2.map and qeynos2.wtr "
+    run.add_argument("--client", help="eqoxide-headless executable")
+    run.add_argument("--maps", help="directory with qeynos2.map and qeynos2.wtr "
                      "(plus qeytoqrg.map and qeytoqrg.wtr with --zoning)")
-    run.add_argument("--server-revision", help="source revision the server was built from: recorded, and a revision "
-                                                "in fixture.SERVER_REVISIONS is compared with the binary's hash (a mismatch is recorded; the run "
-                                                "proceeds)")
+    run.add_argument("--server-revision", help="full source revision the server was built from")
     run.add_argument("--client-revision", help="source revision the client was built from (recorded only)")
     run.add_argument("--label", help="free-form label recorded in the result")
     run.add_argument("--output-root", help="parent directory for the run directory")
     run.add_argument("--image", default=DEFAULT_IMAGE)
     run.add_argument("--allow-unpinned-maps", action="store_true")
     run.add_argument("--launcher-contract", choices=("auto", "required"), default="auto",
-                     help="require the headless launcher contract (EQOXIDE_READY/EXIT, exit codes) even for an "
+                     help="require the native seed client's launcher readiness record even for an "
                           "unpinned candidate; pinned contract clients always require it")
-    run.add_argument("--variant", choices=sorted(set(F.VARIANTS) | set(F.NATIVE_VARIANTS)), default="routine",
-                     help="routine (default, ~40 s) or hold, which waits "
-                          "for a hand-played stock client")
     run.add_argument("--stock-client", help="hold only: the stock RoF2 client directory, hashed for the manifest")
     run.add_argument("--sealed", action="store_true",
                      help="hold only: publish nothing and advertise 127.0.0.1; one extra container joins "
@@ -1098,6 +1074,7 @@ def parser() -> argparse.ArgumentParser:
                            "or fight and camp in separate zones with --zoning. --relog only together with --zoning.")
     srun.add_argument("--cpus", type=int, default=16, help="CPU quota for each client's software rendering")
     srun.add_argument("--fight-cap", type=int, default=90, help="seconds from attack on before the script moves on")
+    srun.add_argument("--restart", action="store_true", help="restart the server and client between two rounds")
     srun.add_argument("--relog", action="store_true", help="also play the log-back-in round (central-expg): Enter "
                       "World again, kill the respawned rat, camp again. With --clients 2 --zoning, Clientab instead Enters "
                       "World again after its return camp and camps without a fight (central-6uof). The client can crash at "
@@ -1117,16 +1094,9 @@ def parser() -> argparse.ArgumentParser:
     prep.add_argument("--archive", required=True)
     prep.add_argument("--image", default=DEFAULT_IMAGE)
     prep.set_defaults(func=command_prepare_image)
-    noise = sub.add_parser("noise", help="what differs between two runs' transcripts (the noise floor)")
-    noise.add_argument("a", help="run directory, its result.json, or a transcript.jsonl")
-    noise.add_argument("b")
-    noise.add_argument("--opcodes", help="EQEmu opcode file for names (a native bundle's opcodes/patch_RoF2.conf)")
-    noise.add_argument("--output", help="write the full JSON report here")
-    noise.set_defaults(func=compare.command_noise)
     cmp = sub.add_parser("compare", help="compare a Rust run with a native run under the central-yzof rules")
-    cmp.add_argument("native", help="native run directory (or its result.json)")
-    cmp.add_argument("rust", help="Rust run directory of the same journey")
-    cmp.add_argument("--native-b", required=True, help="a second native run of the same journey: the noise floor")
+    cmp.add_argument("rust", help="Rust stock-run directory")
+    cmp.add_argument("--references", required=True, help="directory of native stock captures")
     cmp.add_argument("--differences", required=True, help="the Rust repo's native-differences.json")
     cmp.add_argument("--opcodes", help="EQEmu opcode file for names (a native bundle's opcodes/patch_RoF2.conf)")
     cmp.add_argument("--output", help="write the full JSON report here")

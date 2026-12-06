@@ -9,7 +9,7 @@ sealed hold, compared with native ([Scripted stock client](#scripted-stock-clien
 For a bump-eqemu-rust change, build the exact commit, then run the stock client against it (central-3ohd, Brian,
 2026-12-03). One round, about 3.2 minutes. It needs a one-time `stock-prepare` and a native reference (see
 [Scripted stock client](#scripted-stock-client-central-35hv)). Its status covers the session, the hold, the number of
-rounds played (`rounds`), the fight within the cap (`kill_within_cap`) and, with `--relog`, the log-back-in position
+rounds played (`rounds`), the fight within the cap (`kill_within_cap`) and, with `--relog` or `--restart`, the log-back-in position
 (`relog_at_camp_position`). Those gates fail the run. Every other difference from
 native it lists does not, so read them (`stock-result.json`, `report.md`):
 
@@ -28,172 +28,14 @@ Optional checks, only for changes that touch them (Brian, 2026-12-03):
   central-dhsr). See [Kick and target change](#kick-and-target-change-central-k2i1).
 - `--clients 2 --shared-fight`: both players fight the same NPC, and an NPC respawn reaches one of them mid-entry
   (central-0kxp, for central-166k); see [Two clients, one fight](#two-clients-one-fight-central-0kxp).
-- `run --variant routine`: saving across a server restart (`restart`, then `relog` at the saved pose), on the
-  headless client.
-- `compare`: the byte-level, per-opcode comparison with native, against bump-eqemu-rust's
-  `native-differences.json`, for changes to the wire bytes. It compares routine transcripts (Rust against two native
-  ones); see [Native comparison](#native-comparison). Since central-trsp native's routine rolls loot too: its
-  spawns and `OP_WearChange` carry rolled loot; rows for them belong in `native-differences.json` until the Rust
-  port matches.
+- `--restart` checks persistence across a server restart. The second round starts with a fresh stock client.
+- `compare` checks wire differences against the Rust repository's `native-differences.json`. See
+  [Native comparison](#native-comparison).
 
-```sh
-scripts/qeynos2-journey run --variant routine \
-  --server BIN --server-revision FULL_SERVER_SHA \
-  --client /abs/eqoxide-headless-eb68b87 --client-revision eb68b874a8cc2eb785511f712b4a572e23616e1c \
-  --maps /abs/dir-with-qeynos2.map-and-qeynos2.wtr
-```
-
-**Why the real client.** The headless EQOxide journeys kept passing while the real client could not get through
-server select, hung entering the world, froze on sit and on camp, and could not return to character select;
-bump-eqemu-rust PRs #36-#47 fixed those. The headless client was tuned alongside this server, and the native
-comparison only covers what its driver sends. The headless client (eb68b87, never published) is used only for the
-native hold's seed login that has native create Clientab (`native.py`, `client0-seed`) and for the two optional
-checks above. It is not extended. Adding a server restart and the byte-level comparison to `stock-run`, so the
-headless client can go, is central-90mp. The headless journey's client-api evidence mode has been removed.
-
-## Older client pins
-
-Routine runs against Rust 4056f6e (`05e6144d…`) on 2026-11-30, using observer evidence:
-
-| Client | Routine |
-| --- | --- |
-| eb68b87 (routine pin) | PASS `041735Z-309ae1` |
-| 74394d3 | PASS `041915Z-6043b3` |
-| d034b7e | PASS `042055Z-8108d6` |
+The headless client at eb68b87 seeds characters for the native hold. The retired headless journey and
+its results are in Stack history at 810d173.
 
 ## Run
-
-```sh
-scripts/qeynos2-journey run \
-  --server BIN --server-revision FULL_SERVER_SHA \
-  --client /abs/eqoxide-headless --client-revision FULL_CLIENT_SHA \
-  --maps /abs/dir-with-qeynos2.map-and-qeynos2.wtr
-```
-
-The script hashes every input and records those hashes. The server and client
-binaries are kept once in `inputs-store/<sha256>` beside the runs
-folder and hardlinked into each run's `inputs/` (a plain copy on another
-filesystem); maps and the harness are copied. `scripts/qeynos2-journey
-dedupe-inputs --report FILE` is the one-off pass that hardlinked existing
-runs' byte-identical inputs to the store (central-3mbr). It never
-compares against a hard-coded binary hash. `--server-revision` and
-`--client-revision` are labels only. The script does not check that a binary
-was built from the named revision. Use `build-server` to produce a binary
-together with its commit receipt. `--label` adds free text. `--output-root`
-chooses the parent of the run directory and must be outside this source tree.
-Maps must match the pinned fixture hashes in `fixture.py` unless
-`--allow-unpinned-maps` is given.
-
-### Servers
-
-The routine Rust server is bump-eqemu-rust main
-`27e1fe2ad1126808b8a0a928fdb36fe09bf1b0bc`, after PR 37 (binary
-`69d2aefb26cdd1004fe6f4cd5f49fe9c3f81ee9c7d38bbf3abbec7a8c026b182` from
-`build-server`). Like native, its zone closes the session right after
-`OP_Logout`, so the client records `server_disconnect` at camp and relog.
-Servers before PR 37 report `camp_timer_completed_logout_sent` and now fail
-`camp`. The previous pin is PR 30's merge `78f2d45` (binary `6c95f538…`).
-Like native, both send no self
-echo for an accepted sample and no `OP_TargetCommand`, send a respawn on
-`0x5089`, name NPCs uniquely, lift the player's own zone-entry spawn 0.75
-in z, and call their world `Native Qeynos2` (`fixture.WORLD_NAME`, shared
-with the native fixture). Servers before PR 30 advertise `Rust Qeynos2` and
-no longer match. The earlier pin 4070fad (PR 28, binary `6f26f9ed…`) has
-the same wire with the old world name. Servers before PR 28, a869a55 (binary
-`07135a76…`) included, send the unlifted spawn and now fail `entry`. Older
-pins in `fixture.SERVER_REVISIONS` (98fc209, f44aee1, b395aee) are kept as
-history; they echo accepted samples and now fail `stop`. `result.json`
-records `server_pin` (with `binary_matches`).
-
-The Rust server no longer limits movement to an area: from bump-eqemu-rust
-PR 33 (central-ly44.3) it commits x, y and z as the client sends them, on
-its 1/8 grid with no floor snap. It still rejects non-finite, too-fast and
-mid-camp samples. The journeys do not depend on an area.
-
-### Clients
-
-Routine runs use headless EQOxide `eb68b874a8cc2eb785511f712b4a572e23616e1c`,
-binary SHA-256 `76c7d51109020c95015916c428a73d0658f5867775fd42855bb42392097e19b8`.
-Both this client and the previous routine client
-`4e01bd7345576ef511e86f928a5015eeed828653` implement the launcher contract below
-(`launcher_contract: true`).
-fb883ca (binary `e95528a7…`) was the first client with `goto`, `face` and `jump`.
-It and ca15a39 (binary
-`d9ac239ec71e5d08cc611d51ff249e1b3d85963714af5934b3483b59c67551bc`) are
-historical, along with a297c1a (binary
-`a946b53487819d8f84c87dbec09d642850fb7e162b492f6c713ce948fc7e159c`) and ab56712
-(binary `a58dcdcdec6130e36b19192b745b337fd753ae02fb98eebc5f36e57b9ef9cb6b`).
-Until central-3ohd the older client
-`d034b7eafae6a0c9cbd4461da6a09a847d61ba4a` (binary
-`6271c614d1668d2966f68867e2cdab50df6b94f4c8339a37c1750c564c460505`) also ran
-the routine journey for wire or transport changes; that is no longer a check.
-`fixture.VALIDATION_CLIENTS` lists both. It also lists the previous routine
-client and the historical a297c1a, ab56712, 1097f46 (binary
-`ae3b5fbb3abadee6b87f174c05636713ec2641ca3b40a4c1df26aab06554e5fd`, a
-launcher-contract client), 74394d3, 64492b6, 9623e8a and fea4596, so that older results still name their role. `identity.client.validation_pin` in `result.json` names the
-matching role, or is null for any other client. Any client still runs. The
-routine journey keeps the 200 ms move. In the stop-timing probes, a longer
-move with client fea4596 stopped past the fixture's accepted strip at
-X −934.1 (the strip is X −934 to −924).
-
-The client is frozen at eb68b87 as a test instrument (central-yzof.4), so no
-pin move is planned.
-
-Server move to f44aee1 (2026-11-29), client fb883ca, Stack a9dcfe6.
-The routine runs on f44aee1 were compared with runs on b395aee.
-
-* **Every server line other than the movement samples is identical** across
-  the routine runs on both servers. The 22 lines cover entry, target, melee,
-  camp and logout.
-* **The movement samples and the pose saved and loaded from them differ by
-  run**, in four shapes. In one, `moved` and `stopped` share sequence 0 at
-  −931.25. In another they share sequence 0 at −931.875. In the other two,
-  `stopped` is on sequence 1: once after `moved` 0 at −931.875, and once
-  after `moved` 0 at −931.25 and `moved` 1 at −931.875. Each shape occurs on
-  both servers, and two b395aee runs of the same journey differ from each
-  other. This is the move's timer-driven variation, not a server change.
-* **A rule change no journey reaches**, from the source: b395aee logs
-  `stopped` for a zero-planar-delta sample while moving even with an
-  animation or vertical delta. f44aee1 also requires zero vertical delta and
-  animation 0, and a grounded z.
-
-Runs: f44aee1 `20261129T170855Z-c0877b` and `…171211Z-4c2a6b` (observer routine).
-b395aee `…171528Z-a7db21`,
-`…165743Z-54bd63`, `…171606Z-8a99b8`, `…165821Z-cc7ec5`, `…171706Z-d35ac3`,
-`…165921Z-7dedff`, `…171744Z-fb5855` and `…165959Z-217105`.
-
-Qualification on merged c2d8454:
-
-| Journey | Run |
-| --- | --- |
-| Observer, routine | `20261129T214119Z-685354` |
-| Motion, observer | `…214441Z-875174` |
-
-Qualification runs for 4e01bd7 on Stack 0d705ee: `…190812Z-4ec048`, `…190851Z-a4eee2`,
-`…190951Z-3db76c`, `…191029Z-6e77cf`, `…191127Z-ffe3f9`, and motion
-`…191130Z-eaabbd`, `…191313Z-61e683`.
-
-Qualification on merged d09feeb:
-
-| Journey | Run |
-| --- | --- |
-| Observer, routine | `20261129T162323Z-9b8df0` |
-
-The observer routine run with the session-end check passed on Stack de8eca7:
-
-| Journey | Run |
-| --- | --- |
-| Observer, routine | `20261129T050154Z-969333` |
-
-The run records the flag false and `transactions_blocked_by`
-null before camp, during camp and before the relog's logout. a297c1a has no
-`transactions_blocked_by` and was not run with the check.
-
-Qualification on merged ba3f8c3:
-
-| Journey | Run |
-| --- | --- |
-| Observer, routine | `20261129T044733Z-2e143c` |
 
 One-time preparation loads the runtime image into the harness data root:
 
@@ -242,13 +84,8 @@ scripts/qeynos2-journey prepare-native \
   --quests ~/.local/share/eqemu-upstream/state/server/quests \
   --perl-image sha256:567ab88c5e9fb6632b0b3d8fd94d71083deb72aa1d7896af510d48ff256e2090 \
   --output ~/.local/state/runs/bump-akk-stack/<run>/bundle-3486590
-scripts/qeynos2-journey run --native BUNDLE --variant routine \
-  --client /abs/eqoxide-headless-eb68b87 --client-revision eb68b874… --maps /abs/maps
+scripts/qeynos2-journey stock-run --native BUNDLE
 ```
-
-For the optional `compare`, prepare the bundle once, run
-`run --native BUNDLE --variant routine` twice (two native routine runs), and
-then run the Rust routine run.
 
 `prepare-native` copies `loginserver`, `world`, `zone` and `shared_memory`
 and the source's RoF2 and login opcode files and login schema at the named
@@ -268,8 +105,8 @@ player data, so it stays private: the guest imports it into a fresh MariaDB
 under `output/native/db` and deletes that directory when the run ends. The
 host then deletes the run's copy of the bundle (`inputs/native`) and, in
 case the guest was killed, the imported database (`artifacts.native_private_removed`).
-A transcript with undecoded datagrams also fails `guest_verdict`, except
-in a `hold` run. The
+Undecoded datagrams remain in the hold transcript.
+The
 public PEQ seed used on 2026-11-24 is no longer on disk.
 
 `native.py` starts MariaDB, imports the dump, then runs loginserver, world
@@ -290,25 +127,11 @@ human monk on its first login. Content-only fixture rules:
   `051727Z-e4c0c6` the rat fled at 9% and the client could not reach it. The
   Rust rat never flees, so this is a fixture rule on both servers too.
 
-Native has no typed trace, so its milestones check outcomes only
-(`fixture.NATIVE_VARIANTS`):
-
-| Milestone | Passes when |
-| --- | --- |
-| `server_start` | The dump imports at the expected schema. World connects to loginserver and the zone to world. |
-| `entry` | The client is Ready in Qeynos2 with the pinned geometry, spawned at the seed XY. |
-| `move`, `stop` | The client's update is on the wire, and it rests west of the seed. |
-| `target` | The client's target is the fixture rat. |
-| `hit` | A player `OP_Damage` on the rat is on the wire. A miss (damage 0) counts. |
-| `camp` | The client exits 0 with `camped`. Native closes the session when the camp completes, so `observed` is `server_disconnect`. |
-| `restart` | Zone and world stop and start again. |
-| `relog` | The client is Ready within 0.5 units of its camp position. SIGTERM ends it with `signal_logout`, `observed` `server_disconnect`, because native closes the session on `OP_Logout`. |
-
 ### Stock client hold (central-9lwd, central-ojv4.3)
 
 ```sh
 docker stop eqemu-login-loginserver-1 eqemu-upstream-eqemu-server-1  # they hold 5999 and 9000 on that address
-scripts/qeynos2-journey run --native BUNDLE --variant hold \
+scripts/qeynos2-journey run --native BUNDLE \
   --stock-client /home/bump/Projects/eqclient/Everquest-RoF2 \
   --client /abs/eqoxide-headless-eb68b87 --client-revision eb68b874… --maps /abs/maps
 # when output/progress.json shows hold running, play; then:
@@ -402,7 +225,11 @@ server's NPCs never path or flee.
    with F8 (nearest NPC, which sends `OP_TargetMouse` as a click does), kill it, loot its corpse, camp again;
 4. compares the transcript with native.
 
-The session was handed off by the stock-client automation thread (Brian approved, 2026-12-02).
+With `--restart`, the client quits to server select after the first camp and stops Wine. The hold
+marks the transcript, restarts native zone and world against the same database, or restarts Rust on the
+same state directory and requires `load outcome=ok`. A fresh stock client logs in and plays round two
+from the saved pose. The hold records the exits, restart times and Rust load line in its result and manifest.
+Promote native captures of this mode to `stock-client/references-restart/`. Use this flag on its own.
 
 ```sh
 # once: the image (system daemon, needs the network), then into the journey daemon
@@ -419,7 +246,7 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA
 `--client`, `--client-revision` and `--maps` default to the fixture's pinned eb68b87 headless client and the pinned
 maps in `~/.local/state/eqemu-rust-journey/maps`. Native's hold logs the headless client in once
 so native creates Clientab (`native.py`, `client0-seed`), and it must reach Ready with the maps. The Rust server
-seeds Clientab itself and takes them only because `run` requires them.
+seeds Clientab itself. Only native stages the headless client and maps.
 
 **stock-prepare** reads `/home/bump/Projects/eqclient/Everquest-RoF2`, which it never modifies, and requires the
 pinned `eqgame.exe` (`2a8702ad…`).
@@ -449,7 +276,7 @@ two files under the second character's name), its own `pristine/`, a copy of the
 home. `prepared.json` records it under `client2`. It is remade on every `stock-prepare`.
 
 **stock-run**, one command for both servers:
-- **The hold:** `run --variant hold --sealed` with the copy as `--stock-client`, so the manifest hashes it.
+- **The hold:** `run --sealed` with the copy as `--stock-client`, so the manifest hashes it.
 - **The client:** once the hold is running, `stock/session.sh` runs in a container on the hold's daemon with
   `--network container:HOLD`, `--cap-drop ALL`, 1536 MB, `--cpus 16` and the hold's label. It reads the account
   from the hold's `hold.json`, read-only.
@@ -492,13 +319,13 @@ home. `prepared.json` records it under `client2`. It is remade on every `stock-p
   - `stock-result.json`, `report.md`;
   - `client/`: screenshots, timeline, `summary.txt`, chat log, `dbg.txt`, network before and after.
 - **Status:** `PASS` (exit 0) when the session reached every step, the hold passed, it played the rounds asked for,
-  with `--relog` the log-back-in round started within 1 unit (XY) of the camp (measured, `relog_at_camp_position`),
+  with `--relog` or `--restart` the log-back-in round started within 1 unit (XY) of the camp (measured, `relog_at_camp_position`),
   and each round's fight ended within the cap (the kill, or the rat's despawn on a server without the death set); otherwise `FAIL` (exit 1).
   Differences from native are listed either way.
 
 **Comparison** (`stockcompare.py`, the rules from the 2026-12-02 native runs 1-3), against every run folder in
 `stock-client/references/` (its `transcript.jsonl`). Each zone session that camped is a round, and each round is
-compared with the references' same round: one round by default, two with `--relog`. Round 2's checks are named
+compared with the references' same round: one round by default, two with `--relog` or `--restart`. Round 2's checks are named
 `round2.<check>`. References may play more rounds than the run:
 - **References** are native `stock-run`s promoted by hand. On a fresh state root the first native run plays and
   reports with nothing to compare; a Rust run refuses to start until a reference plays the rounds asked for
@@ -526,7 +353,7 @@ compared with the references' same round: one round by default, two with `--relo
   - attack off within 1 s;
   - camp to logout 29.5-30.5 s;
   - character select within 2 s of `OP_Logout`;
-  - with `--relog`, the log-back-in round's first client position within 1 unit (x, y) of the first round's last.
+  - with `--relog` or `--restart`, the log-back-in round's first client position within 1 unit (x, y) of the first round's last.
 - **Facing (central-k2i1, for central-yzof.16).** The first server `OP_Damage` involving the target after attack-on
   marks engagement. Within 1 s the NPC must face the player's latest position to within 2 heading units per 512-unit
   circle. Its last update through death must also meet that heading bound. Each hit by the NPC must carry its latest
@@ -561,7 +388,7 @@ scripts/qeynos2-journey stock-run --native BUNDLE --zoning
 scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --zoning
 ```
 
-One client, one login, no `--relog`. The hold is `run --variant hold --sealed --zoning`. Native also runs Qeynos
+One client, one login, no `--relog`. The hold is `run --sealed --zoning`. Native also runs Qeynos
 Hills (`qeytoqrg`, zone 4) as a static zone on UDP 7002, and the transcript records that port as stream `qeytoqrg`.
 `--maps` must hold both zones' `.map` and `.wtr` files (`fixture.PINNED_MAPS`, `fixture.ZONING_MAPS`).
 The Hills files in `~/.local/state/eqemu-rust-journey/maps` were copied by hand from the akk-stack server's maps
@@ -629,7 +456,7 @@ scripts/qeynos2-journey stock-run --native BUNDLE --clients 2
 scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clients 2
 ```
 
-- **The hold:** `run --variant hold --sealed --second-account`: a second login (`stockcap2`, character `Clientcd`,
+- **The hold:** `run --sealed --second-account`: a second login (`stockcap2`, character `Clientcd`,
   seeded by native) in `hold2.json`, and a 6 GB unit for two 1536 MB clients.
 - **The clients:** two containers join the hold, each with its own instance (`stock-client/` and
   `stock-client/client2/`), Xvfb display (:99 and :100: X's abstract socket belongs to the network namespace
@@ -680,7 +507,7 @@ scripts/qeynos2-journey stock-run --native BUNDLE --clients 2 --zoning
 scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clients 2 --zoning
 ```
 
-The hold is `run --variant hold --sealed --second-account --zoning`: both accounts, Qeynos2 and the Hills, a 6 GB unit.
+The hold is `run --sealed --second-account --zoning`: both accounts, Qeynos2 and the Hills, a 6 GB unit.
 
 | Decision | Value | Why |
 | --- | --- | --- |
@@ -1117,7 +944,7 @@ changes the zoning rosters. Their central-6zzx runs are in `references-retired/p
 
 ## Transcripts
 
-Every observer-mode run, Rust or native, writes
+Every hold, Rust or native, writes
 `output/evidence/transcript.jsonl` (`transcript.py`). It is one passive
 capture of every datagram on the server's login, world and zone ports, with
 the session layer undone: CRC checked and stripped, compression undone,
@@ -1127,29 +954,28 @@ layers they came through (`zlib`/`uncompressed`, `combined`,
 `reliable`/`fragment`, `app_combined`), and every row but a mark names its
 `client` port (`transcript.py` has the details). Each row is one application packet
 (`stream`, `dir`, `reliable`, `seq`, `opcode`, `len`, `body` in hex), a
-session row (ACK, keepalive and so on), or a mark where a milestone started.
+session row (ACK, keepalive and so on), or a mark where the hold or a restart started.
 Login bodies and the first client world packet are redacted to their length.
-
-`scripts/qeynos2-journey noise RUN_A RUN_B [--opcodes FILE] [--output JSON]`
-prints what differs between two transcripts, in three phases: `entry`
-(before the `move` mark), `gameplay`, and `relog` (from the `relog` mark).
-In each phase, reliable and unreliable packets are aligned in order (apart),
-and the report lists order and count changes, length changes and the body
-bytes that differ.
 
 ## Native comparison
 
 ```sh
-scripts/qeynos2-journey compare NATIVE_RUN RUST_RUN --native-b NATIVE_RUN_2 \
+scripts/qeynos2-journey compare RUST_STOCK_RUN --references DIR \
   --differences /abs/bump-eqemu-rust/native-differences.json \
   [--opcodes BUNDLE/opcodes/patch_RoF2.conf] [--output report.json] [--emit unlisted.json]
 ```
 
-`compare` applies the central-yzof rules to two runs of the same journey,
-one native and one Rust (`compare.py`). `NATIVE_RUN_2` sets the noise floor:
-all three runs must PASS the same journey, and the first and third must be
-native runs. Then, by phase (`entry`, `gameplay` and `relog`, as in
-`noise`):
+Use a passing single-client Rust stock-run folder and at least two passing native references of its mode. Each reference
+contains a hold manifest and transcript.
+References may play more rounds than the run. For a one-round comparison, the Rust transcript and every native transcript
+end just before the first world session request after the first camp. The first reference in directory-name order is the baseline.
+Every additional reference contributes to the noise floor.
+
+The comparison selects stock sessions by port and character using the stock-run session splitter.
+Entry starts at login and includes the first zone session through the client's `OP_ClientReady`.
+For a second round, relog begins when the client returns to world after camp, or at the fresh login after
+the restart mark. It ends with the second round's client `OP_ClientReady`. Other application packets
+belong to gameplay. A one-round run has no relog phase.
 
 * Reliable rows in `entry` and `relog` are exact. An opcode native sends and
   Rust does not is `missing`, the reverse is `extra`. `count`, `length` and
@@ -1161,20 +987,16 @@ native runs. Then, by phase (`entry`, `gameplay` and `relog`, as in
   name only one server sends is `missing` or `extra`, with the name in the
   difference's `spawn` field. Order covers every copy both servers
   send (the first k of an opcode both send k times), and an order difference
-  cannot be listed. A body byte that differs between the two native runs is
-  never compared.
-* A count that differs between the two native runs is a range: Rust must
-  fall inside it (`missing` if Rust sends none).
+  cannot be listed. Each Rust copy uses the first reference that sent that copy of the opcode or named spawn.
+  If native copies vary at a byte offset, the comparison ignores that offset across copies of the same
+  opcode, or across spawns with the same base name for spawn packets.
+* Reliable counts in entry and relog must fall between the smallest and largest native counts.
 * Unreliable rows, and all of `gameplay`, are compared for `missing` and
   `extra` only.
-* Ranges, which fail the run and cannot be listed: the self spawn's position
-  at entry and at relog (the saved position) and the client's last
-  position, each within 1 unit per axis of native, and the self spawn's
-  heading within 64 of 4096; the number of client
-  position updates within half to twice the native range. For archived
-  kill-respawn runs, the respawn delay must be within 3 s of native. The
-  native run times it from `OP_Death` and the Rust run from the delete.
-  The two native runs' own spread widens each tolerance.
+* At entry the player's self spawn must be within one unit per axis and 64 heading ticks of
+  the baseline, widened by the observed native spread. The scripted walk and combat approach depend on frame
+  rate, distance to the rat and the number of approach taps. Their final position and update count have no fixed
+  native target. The stock run checks its own second-round position against its first camp.
 
 Every remaining difference must match a row of the Rust repository's
 `native-differences.json`, a JSON array agreed with its owner:
@@ -1193,10 +1015,9 @@ a row without it covers every packet of the opcode. `bytes` are matched byte
 by byte: each differing byte must be covered by exactly one matching row, so
 one packet can hold a `deliberate` and an `ignored` part. A byte no row
 covers is unlisted, and a byte two rows cover is `AMBIGUOUS`; both fail. A
-`bytes` row cannot be a `range` (exit 2). A spawn name only one of the two
-native runs sends is noise, not `missing` or `extra`. A `range` row bounds the Rust
+`bytes` row cannot be a `range` (exit 2). A spawn name some native runs omit is noise, not `missing` or `extra`. A `range` row bounds the Rust
 count or length. A `deliberate` row needs `way_back`. Anything unlisted
-fails (exit 1), and so does a failed outcome. A malformed file exits 2.
+fails (exit 1), as does a failed spawn range check. A malformed file exits 2.
 Unused rows are reported but do not fail. `--emit` writes the unlisted
 differences as rows to fill in.
 
@@ -1205,7 +1026,7 @@ starts, so both servers' transcripts begin with an existing character.
 
 ## Environment
 
-Each command starts its own `dockerd-rootless.sh` as a transient user systemd
+Commands that run a container start their own `dockerd-rootless.sh` as a transient user systemd
 unit, `eqemu-rust-journey-<id>.service`, on its own socket. The unit has
 `RuntimeMaxSec=3600`, and a private RootlessKit state directory. If a killed
 host process leaves a unit behind, later commands refuse to start until it
@@ -1216,11 +1037,10 @@ instead of sharing it. The default image is the PR118 runtime image
 `sha256:630e294d…`: Debian 12, Python 3.11 and OpenSSL 3 with the legacy
 provider.
 
-The container has no network (except a native `hold` run), 2 GiB memory without swap, one CPU, 256 PIDs, a
+The sealed hold has loopback only. The server container has 2 GiB memory without swap, one CPU, 256 PIDs, a
 read-only root filesystem, a private `/tmp`, all capabilities dropped except
 `NET_RAW`, and `no-new-privileges`. Inputs and the harness copy are mounted
-read-only, and the run's `output/` is the only writable mount. Credentials and
-the control token are generated inside the container. Every JSON file the
+read-only, and the run's `output/` is the only writable mount. The host generates throwaway account credentials for each hold. The native guest generates the seed client control token. Every JSON file the
 guest writes (`guest-result.json`, `progress.json`, `evidence/`) is written
 with those values replaced by `[REDACTED]`. After the processes exit, the same
 replacement is applied to the logs, and `log_redactions` counts it. Nothing
@@ -1240,102 +1060,10 @@ touch `bump-akk-stack-validation`, the system Docker daemon, or other
 
 ## Milestones
 
-In order: `inputs`, `environment`, `observer_self_check`, `server_start`,
-`entry`, `move`, `stop`, `target`, `hit`, `camp`, `restart`, `relog`,
-`cleanup`. The journey stops at the first failure. Each later milestone is
-`not_run`, except `cleanup`, which always runs. `environment` covers the
-daemon and the container from start to exit. A container that is OOM-killed,
-times out, or exits with a status that disagrees with the guest report fails
-`environment`. If the guest dies without a report, the milestone it had
-checkpointed in `progress.json` fails instead.
-
-| Milestone | Passes when |
-| --- | --- |
-| `observer_self_check` | Known loopback datagrams of all seven selected opcodes (eight replies), and their ACK, are captured and decoded exactly. This check found the real observer bug in the first movement run. |
-| `server_start` | The endpoint line is first, with `zone_id=2`. The empty state directory reports `load outcome=seeded` at the seed pose. |
-| `entry` | The client reports Ready in zone 2, with the pinned geometry digest and ready region data. The seven `entry` stages appear in order on one attempt, all `ok`. The ACKed self spawn is at the seed pose lifted 0.75 in z, as native lifts the player's own zone-entry spawn (bump-EQEmu client_packet.cpp:1757-1759; the Rust zone from bump-eqemu-rust PR 28; servers before it fail here). |
-| `move` | One 200 ms westward `move_for` runs and the client's lease ends on its own. The server reports at least one `moved` sample. |
-| `stop` | After `stop`, the server reports exactly one `stopped`, within 8 s. All samples move strictly west on unchanged Y, with sequences moving forward, and the stop equals the **final** accepted sample. Z is the client's own on the server's 1/8 grid (bump-eqemu-rust PR 33) and is not compared. The client's still first sample can come in just under the seed's z (3.12497, committed as 3.0); the server then logs a `moved` and `stopped` pair at the seed's X/Y before the move, which the check skips. The server sends the player no reliable `0x7dfc` for accepted samples, as native does (bump-eqemu-rust PR 22; servers before it, 98fc209 and df0c2b1 included, echoed each sample and fail here). A rest sample at a new position (server PR 14) logs `moved` then `stopped` with one sequence. |
-| `target` | The rat is the live NPC named `a_large_rat` in the roster within 1 unit of spawn 10863's XY (`fixture.fixture_rats`); Qeynos2 may hold other rats. The server's `targeted` line matches its entity, incarnation, spawn and NPC type, and the client's state names the rat as its target. The server sends no `OP_TargetCommand` `0x58e2`, as native does (bump-eqemu-rust PR 23; servers before it fail here). |
-| `hit` | Exactly one attributed player swing resolves, `melee_hit` or `melee_miss` (native misses about 15 %), followed by `attack_off`. A hit does 1–8 damage from 11 HP (native's formula for Clientab's club; the Rust server did 1–3 before central-yzof.13). On the wire the player's swing is one ACKed `0x6f15` from the player: a hit with type 0 (native's 1H blunt) or 4 (the Rust server before central-yzof.13), the trace's damage and a `0x37b1` at the new percent; a miss with damage 0 and no health reply. Health replies at 100 % (native answers the target with one) or repeated are allowed. The rat's own `0x6f15` at the player is not counted. The client logs a hit. |
-| (session end) | In `camp` just before the camp command and once more after it (a read error there is recorded, since the client may already be logging out), and in `relog` before its SIGTERM, the state must report `transactions_blocked_until_relog: false`. When the state has `transactions_blocked_by` (ca15a39 and later), it must be `null`; its absence is recorded (`by_present`), so older clients still run. Nothing in the journey sends an inventory-changing request. The check is recorded as `transactions_at_session_end` (and `transactions_during_camp`) in the evidence. |
-| `camp` | The client exits 0 on its own within 60 s. The server logs `camp_started`, `camp_completed` and one `save outcome=ok`. The save line, the pose file and the stop pose agree. With a launcher-contract client, `EQOXIDE_EXIT` must be the last stdout line, with status `camped`, `command_id` `journey-camp-1`, and exit code 0. |
-| `restart` | `server1` stops on TERM. A new process on the same state directory reports `load outcome=ok` with the saved pose. |
-| `relog` | A fresh client reaches Ready. All entry stages pass again. The ACKed self spawn has the saved pose, lifted 0.75 in z (native's zone-entry lift, bump-eqemu-rust PR 28), and heading. The client then settles its feet on the ground, within a unit of Z − 3.125. The pose file is unchanged. The journey then sends SIGTERM. With a launcher-contract client this must exit 0 with `EQOXIDE_EXIT` status `signal_logout`. |
-
-The older client d034b7e reports its resting position only at a 1300 ms
-keepalive, and its first stationary packet about 1300 ms after that. The
-clients fea4596, 9623e8a, 64492b6, 74394d3, 1097f46 and ab56712 send a rest update on the first step at rest. The stop
-check therefore waits for the server's `stopped` line and compares against the
-last sample. It passes whether the stop arrives before the stop command, as a
-client that reports rest itself may do, or after it. `stop.evidence` records
-`stop_seconds` and `move.evidence.stopped_before_stop_command`.
-
-The journey never uses command receipts or client events as evidence of an
-effect. Effects are proven by the server trace, by ACKed wire replies, and by
-client log lines. Server trace parsing lives only in `servertrace.py`. Its shapes are
-closed and mirror the server's single emitter, `src/rof2/trace.rs`. A line in
-the `entry`, `gameplay`, `persistence` or `zone` family with an unknown stage,
-outcome, field set or field order fails the current milestone as a trace
-contract violation. This includes the exact detail of successful entry
-stages. A new server line therefore needs a matching parser change. Any
-`entry ... stage=gameplay outcome=rejected` line fails the milestone during
-which it appears.
-
-## Launcher contract
-
-From bump-eqoxide 1097f46 (PR 11, docs/headless-player.md "Launch"), the
-client's stdout carries only three kinds of record, and its logs go to
-stderr:
-
-* `API_PORT=<port>` first;
-* `EQOXIDE_READY {"api_port","session","zone_epoch"}` once, at first Ready;
-* `EQOXIDE_EXIT {"status","reason","command_id","observed","clock_ms"}` last,
-  exactly once.
-
-The exit code follows the status (`launcher.EXIT_CODES`): 0 `camped` or
-`signal_logout`, 4 `login_failed`, and so on. The journey writes each
-client's stdout to `logs/clientN.stdout.log` and its stderr to
-`logs/clientN.log`. The client log text matches (
-"EQ: combat: … hits") read both files, so they work for clients that log on
-stdout and for those that log on stderr. `launcher.py` parses and checks the
-records.
-
-A pinned client whose `fixture.VALIDATION_CLIENTS` entry has
-`launcher_contract: true` must follow the contract. `result.json` records
-`launcher_contract: required`, and any violation fails the milestone:
-
-* a stdout line that is not a launcher record;
-* a missing or repeated record, or an `EQOXIDE_EXIT` that is not last;
-* a READY that disagrees with the state poll on session, zone epoch or API
-  port (the state poll stays as the cross-check);
-* an EXIT status that does not match the exit code.
-
-For any other client the mode is `auto`: the records are parsed and recorded
-under `launcher` in `output/guest-result.json`, and problems are reported but
-not enforced. `run --launcher-contract required` enforces the contract for an
-unpinned candidate. Expected EXIT records are:
-
-* camp: `camped`, `reason` null, `observed` `server_disconnect` (the server closes
-  the session after `OP_Logout`, as native does, from bump-eqemu-rust PR 37);
-* SIGTERM after Ready: `signal_logout`, `reason` null, `observed`
-  `server_disconnect` (likewise), corroborated by the server's `logout_without_camp`.
-
-## Wire evidence
-
-The external raw-socket observer captures the server replies and client ACKs.
-For each checked reply, a covering ACK must be seen on the wire. The proof is
-labelled `wire_observed`. The `observer_self_check` uses known loopback traffic
-to verify capture and decoding.
-
-## Motion variant (retired)
-
-The `motion` variant checked `goto`, `face` and `jump` against a model of
-the Rust server's accepted movement area (strip, box, box-corrected). From
-bump-eqemu-rust PR 33 (central-ly44.3) the server has no such area, so the
-variant and its model were removed (Brian, 2026-11-30: retire it or reduce
-it to plain movement, whichever is simpler). The last motion runs are in Stack's
-history before this change.
+The host checks inputs and environment. The guest starts the server, then captures during the hold.
+Cleanup runs after success or failure. Native starts the database, loginserver, world and zone,
+and waits for its character seed to reach Ready. Rust checks its endpoint line and initial load.
+The hold watches the active server processes until the host creates `output/hold-stop`.
 
 ## Result
 
@@ -1350,20 +1078,15 @@ history before this change.
   name the first failure. `guest_traceback` holds the guest traceback.
 * `milestones` lists every milestone with its `status` (`pass`, `fail` or
   `not_run`) and `seconds`. Guest milestones also carry `evidence`.
-* `identity` records the hashes, sizes and paths of the server and client,
-  their revision labels, and the hash of each map with whether it matches the
-  pin.
+* `identity` records the Rust binary and revision, or the native bundle, seed client and maps.
 * `fixture` records the fixture constants used.
 * `harness` records the Stack commit, whether the harness files were dirty,
   and the hash of each harness file that ran.
 * `image`, `environment` (daemon record and container argv), `container`
   (exit, OOM, timeout), and `cleanup` (container and daemon) describe the
   environment.
-* `guest` holds the process exits, redaction counts, trace contract
-  violations and command receipts.
-* `artifacts` gives the paths to the raw logs (`output/logs/server1.log`,
-  `client1.log`, `server2.log`, `client2.log`), `guest.log`, observer evidence
-  and the state directory.
+* `guest` records process exits, log redactions and transcript statistics.
+* `artifacts` gives paths to the server logs, guest log, evidence and state directory.
 
 ## Exit codes
 
@@ -1381,8 +1104,5 @@ history before this change.
 python3 -B -m unittest discover -s tests/journey -v
 ```
 
-These tests cover the trace contract, the movement and wire checks (including
-the old first-sample assertion as a red control), pose parsing, input identity
-and the result table. Live observer tests run in `unshare -rn`, including a
-negative control that reproduces the historical outgoing-only filter. No test
-runs a candidate binary.
+The offline tests cover the hold lifecycle, Rust startup records, seed readiness, transcript decoding,
+stock sessions, phase boundaries and native comparison rules. No test runs a candidate binary.

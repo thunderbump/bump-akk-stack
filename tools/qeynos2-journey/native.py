@@ -14,7 +14,7 @@ Native has no typed trace, so milestones check outcomes only: the client's
 state and the application-layer transcript (``transcript.py``), which is the
 evidence. Client receipts are never evidence.
 
-The ``hold`` variant (central-9lwd) runs no headless journey. Native
+The hold (central-9lwd) runs no headless journey. Native
 advertises ``fixture.HOLD_ADDRESS``, the host publishes the UDP login,
 world and zone ports there, and the guest seeds the character on the account
 in ``/inputs/hold.json`` (and a second account's character from ``/inputs/hold2.json``, when the host
@@ -40,8 +40,7 @@ from pathlib import Path
 
 import fixture as F
 import guest
-import transcript as T
-from checks import CheckFailed, require
+from checks import require
 
 ROOT = Path("/output/native")
 Endpoints = collections.namedtuple("Endpoints", "login world zone")
@@ -52,11 +51,8 @@ DB_VERSION = "9328\t9055\t0"  # bump-EQEmu bf50825 common/version.h:41-43
 # A human monk of the Rust fixture's deity, created for zone 2 (world/worlddb.cpp GetStartZone, SoF+ query).
 CREATE = {"race": 1, "class": 7, "gender": 0, "deity": 396, "start_zone": F.ZONE_ID,
           "str": 80, "sta": 80, "agi": 105, "dex": 85, "wis": 75, "int": 75, "cha": 75}
-OP_DAMAGE = "0x6f15"  # patch_RoF2.conf
 STARTUP_TIMEOUT = 180.0
-RELOG_TOLERANCE = 0.5
 SECOND_RAT_SPAWN_ID = 10865  # the Rust hunting modes' second rat (bump-eqemu-rust PR 21)
-POLL = 0.5  # each transcript read decodes the whole capture so far: keep it off the one CPU
 
 
 _ZONES = f"'{F.ZONE_NAME}','{F.HILLS_ZONE_NAME}'"
@@ -84,7 +80,7 @@ PARITY_SQL = {
 }
 
 
-def content_sql(variant: str, zoning: bool = False, second_account: bool = False) -> str:
+def content_sql(zoning: bool = False, second_account: bool = False) -> str:
     zoning_seed = zoning and not second_account
     start = F.ZONING_START_XYZ if zoning_seed else F.SEED_XYZ
     heading = F.ZONING_START_HEADING if zoning_seed else F.SEED_HEADING
@@ -98,7 +94,7 @@ def content_sql(variant: str, zoning: bool = False, second_account: bool = False
         "start_zone,bind_x,bind_y,bind_z) VALUES ({0},{1},{2},{3},{4},{4},0,{5},{6},{7},{4},{0},{1},{2})".format(
             *start, heading, F.ZONE_ID, CREATE["class"], CREATE["deity"], CREATE["race"]),
     ]
-    # Native NPCs fight back: the rat (7 per hit) killed a level 1 monk about 21 s after the routine hit
+    # Native NPCs fight back: the rat (7 per hit) killed a level 1 monk about 21 s after the monk hit it
     # (run 044525Z-c96b1a), during the camp. A rat with min/max damage 1 (0-2 a hit on the wire) keeps native
     # combat (hate list, swings, experience and loot) while the monk survives the journey. This is a fixture rule.
     sql.append(f"UPDATE npc_types SET mindmg=1, maxdmg=1 WHERE id={F.RAT_NPC_TYPE}")
@@ -114,14 +110,13 @@ def content_sql(variant: str, zoning: bool = False, second_account: bool = False
     # 20261203T234626Z).
     sql.append(no_flee.format(F.HILLS_RAT_NPC_TYPE))
     sql.append(f"UPDATE npc_types SET mindmg=1, maxdmg=1, hp={F.RAT_MAX_HP} WHERE id={F.HILLS_RAT_NPC_TYPE}")
-    if zoning and variant == "hold":
+    if zoning:
         # No rat on the fight path drops coin in PEQ. Guarantee one platinum on the Hills corpse.
         rat = F.ZONING_FIXTURE["hills"]["rat"]
         sql.append("UPDATE loottable SET mincash={mincash}, maxcash={maxcash} WHERE id={loottable_id}".format(**rat))
-    if variant == "hold":
-        # The stock client's log-back-in round fights the rat it killed before its camp (central-expg): both rats
-        # respawn after 10 s, as the Rust server's qeynos2-hunting-fast mode does.
-        sql.append(f"UPDATE spawn2 SET respawntime=10, variance=0 WHERE id IN ({F.RAT_SPAWN_ID},{SECOND_RAT_SPAWN_ID})")
+    # The stock client's log-back-in round fights the rat it killed before its camp (central-expg): both rats
+    # respawn after 10 s, as the Rust server's qeynos2-hunting-fast mode does.
+    sql.append(f"UPDATE spawn2 SET respawntime=10, variance=0 WHERE id IN ({F.RAT_SPAWN_ID},{SECOND_RAT_SPAWN_ID})")
     return ";\n".join(sql) + ";\n"
 
 
@@ -246,12 +241,13 @@ class NativeJourney(guest.Journey):
     def __init__(self, args):
         super().__init__(args)
         self.native = Path(args.native)
-        self.milestones = F.NATIVE_VARIANTS[self.variant]
-        self.second_account = self.variant == "hold" and guest.HOLD_FILE_2.is_file()
+        self.client_bin = args.client
+        self.maps = Path(args.maps)
+        self.second_account = guest.HOLD_FILE_2.is_file()
         self.rules = getattr(args, "rule", None) or []
         self.db = None
         # The address native gives clients for world and zone. Loopback, except in a hold run.
-        self.address = self.hold_address if self.variant == "hold" else "127.0.0.1"
+        self.address = self.hold_address
 
     # ---- native processes -------------------------------------------------
     def sql(self, text: str, capture=False) -> str:
@@ -286,7 +282,7 @@ class NativeJourney(guest.Journey):
         version = self.sql("SELECT version,bots_version,custom_version FROM db_version;", capture=True)
         ev["db_version"] = version
         require(version == DB_VERSION, f"db_version {version!r}, want {DB_VERSION!r}")
-        content = content_sql(self.variant, self.zoning, self.second_account)
+        content = content_sql(self.zoning, self.second_account)
         ev["content_sql"] = content
         self.sql(content)
         ev["spawn_roster"] = self.save_evidence("spawn-roster", spawn_roster(self.sql(ROSTER_SQL, capture=True)))
@@ -370,25 +366,8 @@ class NativeJourney(guest.Journey):
             self.wait(lambda: tcp_link(self.hills.process.pid, self.world.process.pid, ENDPOINTS.world),
                       STARTUP_TIMEOUT, "Hills connected to world", interval=0.5, watch=[self.world, self.hills])
 
-    # ---- transcript reads -------------------------------------------------
-    def app_rows(self, opcode: str, direction: str = "s2c") -> list[dict]:
-        with self.capture._lock:
-            datagrams = list(self.capture.datagrams)
-        return [r for r in T.decode(datagrams, self.capture.ports)
-                if r["layer"] == "app" and r["stream"] == "zone" and r["dir"] == direction and r["opcode"] == opcode]
-
-    def damage(self, source: int, target: int) -> list[dict]:
-        out = []
-        for r in self.app_rows(OP_DAMAGE):
-            body = bytes.fromhex(r["body"])
-            if len(body) >= 13 and int.from_bytes(body[0:2], "little") == target \
-                    and int.from_bytes(body[2:4], "little") == source:
-                out.append({"t": r["t"], "seq": r["seq"], "damage": int.from_bytes(body[9:13], "little", signed=True)})
-        return out
-
-    # ---- milestones ---------------------------------------------------------
     def m_server_start(self, ev):
-        user, password = self.hold_login("jrny" + secrets.token_hex(8), secrets.token_hex(24))
+        user, password = self.hold_login()
         token = secrets.token_hex(32)
         self.secrets = [user, password, token]
         private = Path("/tmp/journey")
@@ -452,98 +431,13 @@ class NativeJourney(guest.Journey):
                 require(tuple(map(float, row.split())) == (F.ZONE_ID, x, y, z, heading), f"zoning start {row!r}")
         del self.profile["login"]["character_create"]
 
-    def m_entry(self, ev):
-        self.client = self.start_client("client1", self.endpoints)
-        state = self.await_ready(self.zone, self.client)
-        ev["client_ready"] = {k: state.get(k) for k in ("phase", "zone", "geometry", "self")}
-        self.player = state["self"]["id"]
-        spawn = state["self"]["server_position"]
-        require(spawn and spawn["position"][:2] == list(F.SEED_XYZ[:2]), f"spawn {spawn}")
-        self.start_state = state
-
-    def m_move(self, ev):
-        before = len(self.app_rows("0x7dfc", "c2s"))
-        self.api.command("journey-move-1", F.MOVE)
-        moved_at, seen = time.monotonic(), False
-
-        def expired():
-            nonlocal seen
-            active = self.api.state()["self"]["motion_active"]
-            seen = seen or active
-            return time.monotonic() - moved_at >= F.MOVE["duration_ms"] / 1000 and not active
-
-        self.wait(expired, F.MOTION_EXPIRE_TIMEOUT + 0.2, "client movement lease expiry", interval=0.02,
-                  watch=[self.zone, self.client])
-        require(seen, "client never reported the movement active")
-        self.wait(lambda: len(self.app_rows("0x7dfc", "c2s")) > before, F.STOP_TIMEOUT,
-                  "client position update on the wire", interval=POLL, watch=[self.zone, self.client])
-
-    def m_stop(self, ev):
-        self.api.command("journey-stop-1", {"kind": "stop"})
-        self.wait(lambda: not self.api.state()["self"]["motion_active"], F.STOP_TIMEOUT, "client at rest",
-                  watch=[self.zone, self.client])
-        time.sleep(F.STOP_QUIET)
-        state = self.api.state()
-        ev["client_self"] = state["self"]
-        require(state["self"]["position"][0] < F.SEED_XYZ[0], f"client did not move west: {state['self']['position']}")
-        self.stopped_state = state
-
-    def m_target(self, ev):
-        rats = F.fixture_rats(self.stopped_state["nearby"]["entities"])
-        require(len(rats) == 1, f"{len(rats)} live rats in received roster")
-        self.rat = rats[0]["id"]
-        ev["roster_target"] = rats[0]
-        self.api.command("journey-target-1", {"kind": "target", "entity_id": self.rat})
-        self.wait(lambda: self.api.state()["self"]["target_id"] == self.rat, F.TARGET_TIMEOUT,
-                  "client target set", watch=[self.zone, self.client])
-
-    def m_hit(self, ev):
-        self.api.command("journey-attack-1", {"kind": "attack", "lease_ms": F.ATTACK_LEASE_MS})
-        try:
-            swings = self.wait(lambda: self.damage(self.player, self.rat), F.HIT_TIMEOUT,
-                               "player OP_Damage on the rat", interval=POLL, watch=[self.zone, self.client])
-        finally:
-            self.api.command("journey-attack-off-1", {"kind": "attack_off"})
-        ev["swings"] = swings
-
-    def m_camp(self, ev):
-        self.camp_state = self.api.state()["self"]
-        ev["client_self"] = self.camp_state
-        camp_at = time.monotonic()
-        self.api.command("journey-camp-1", {"kind": "camp"})
-        self.wait(lambda: self.client.process.poll() is not None, F.CAMP_TIMEOUT + 1, "client exit after camp",
-                  interval=0.2)
-        code = self.client.process.poll()
-        self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
-        ev["client_exit"] = {"exit": code, "seconds": round(time.monotonic() - camp_at, 3)}
-        require(code == 0, f"client exited {code} after camp")
-        # Native ends a completed camp by closing the session (2026-11-30 run 044338Z-e22fa5): the client
-        # reports it as `server_disconnect`. The Rust server does the same from bump-eqemu-rust PR 37.
-        self.check_exit_line(self.client, code, status="camped", command_id="journey-camp-1",
-                             observed="server_disconnect", check_reason=True)
-
-    def m_restart(self, ev):
+    def restart_server(self, ev):
         for child in (self.zone, self.world):
             child.exit = child.stop(F.SERVER_STOP_TIMEOUT)
             ev[child.name + "_exit"] = child.exit
             require(child.exit["group_absent"], f"{child.name} processes remain")
         self.start_world_and_zone("2")
-
-    def m_relog(self, ev):
-        self.client = self.start_client("client2", self.endpoints)
-        state = self.await_ready(self.zone, self.client)
-        ev["client_ready"] = {k: state.get(k) for k in ("phase", "zone", "geometry", "self")}
-        spawn = state["self"]["server_position"]["position"]
-        camped = self.camp_state["position"]
-        ev["relog_spawn"], ev["camp_position"] = spawn, camped
-        require(all(abs(a - b) <= RELOG_TOLERANCE for a, b in zip(spawn[:2], camped[:2])),
-                f"relog at {spawn}, camped at {camped}")
-        self.client.exit = self.client.stop(F.CHILD_STOP_TIMEOUT)
-        ev["client2_sigterm_exit"] = self.client.exit
-        # Native answers OP_Logout by closing the session first (run 044813Z-dc3896), so the client
-        # records server_disconnect, as with the Rust server from bump-eqemu-rust PR 37.
-        self.check_exit_line(self.client, self.client.exit["exit"], status="signal_logout",
-                             observed="server_disconnect", check_reason=True)
+        self.hold_watch[:] = [self.login, self.world, self.zone]
 
     def cleanup(self):
         super().cleanup()
@@ -558,7 +452,6 @@ def main(argv=None) -> int:
     parser.add_argument("--native", required=True)
     parser.add_argument("--client", required=True)
     parser.add_argument("--maps", required=True)
-    parser.add_argument("--variant", choices=sorted(F.NATIVE_VARIANTS), default="routine")
     parser.add_argument("--rule", action="append", default=[], help="NAME=VALUE: override one rule_values row")
     parser.add_argument("--launcher-contract", choices=("auto", "required"), default="auto")
     parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
