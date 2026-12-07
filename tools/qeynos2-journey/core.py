@@ -33,6 +33,9 @@ camp, and what follows); all but gameplay are exact. On top of compare's rules i
   ``PERIODIC_MIN`` times in the gameplay phase, and every gap between statistics requests
   (``session_stats_request_first``, the first gap of each session, and ``session_stats_request``, the later ones),
   within the references' range widened by ``INTERVAL_SLACK_S``.
+
+Against ``references-l1`` (stock mode l1), ``core-diff`` runs the movement comparison instead (``movement.py``,
+central-00d6.4.7), with its own differences file and, given ``--stream``, the own check.
 """
 from __future__ import annotations
 
@@ -49,6 +52,7 @@ from pathlib import Path
 import compare as C
 import fixture as F
 import host as H
+import movement as M
 import stock
 import stockcompare as SC
 import transcript as T
@@ -366,17 +370,39 @@ def write_stream_check(report: dict, names: dict[str, str], output: Path) -> Non
 
 def write_diff(report: dict, names: dict[str, str], output: Path) -> None:
     H.write_json(output / "core-diff.json", report)
-    (output / "core-diff.md").write_text("# Client core against the real client's L0 references\n\n"
-                                         f"Run `{report['run']}`\n\n" + C.compare_table(report, names, "Core"))
+    level = "L1" if "steps" in report else "L0"
+    lines = [f"- {v['group']} say {v['say']}: bytes {v['bytes']} vary among the references" for v in
+             report.get("varying", [])]
+    if "steps" in report and not report["own_checked"]:
+        lines.append("- own records: not checked (no --stream)")
+    (output / "core-diff.md").write_text(f"# Client core against the real client's {level} references\n\n"
+                                         f"Run `{report['run']}`\n\n" + C.compare_table(report, names, "Core")
+                                         + "".join(f"{line}\n" for line in lines))
 
 
-def read_rows(path) -> list[dict]:
-    return C.check_rows(json.loads(Path(path).read_text()), PHASES, KINDS)
+def read_rows(path, movement: bool = False) -> list[dict]:
+    """The core's differences file: L0's phases and kinds, or the movement comparison's (a file of its own)."""
+    rows = json.loads(Path(path).read_text())
+    return C.check_rows(rows, M.PHASES, M.KINDS) if movement else C.check_rows(rows, PHASES, KINDS)
+
+
+def stock_mode(directory: Path) -> str | None:
+    """The stock mode of the references in a directory (its first reference's manifest), or None."""
+    for ref in sorted(p for p in Path(directory).iterdir() if p.is_dir()):
+        return json.loads((ref / "manifest.json").read_text()).get("stock_mode")
+    return None
 
 
 def command_core_diff(args) -> int:
     try:
-        report = diff(Path(args.transcript), Path(args.references), read_rows(args.differences))
+        references = Path(args.references)
+        if stock_mode(references) == "l1":
+            report = M.diff(Path(args.transcript), references, read_rows(args.differences, movement=True), load,
+                            Path(args.stream) if args.stream else None)
+        else:
+            if args.stream:
+                raise ValueError("--stream goes with l1 references only (the own check)")
+            report = diff(Path(args.transcript), references, read_rows(args.differences))
     except (OSError, ValueError, KeyError) as error:
         print(f"core-diff: {error}", file=sys.stderr)
         return H.EXIT_USAGE
