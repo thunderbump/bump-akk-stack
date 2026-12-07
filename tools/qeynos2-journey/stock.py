@@ -332,6 +332,20 @@ def hunt_complete(facts, reference=False):
                 and reentry["camped"] and reentry["first_position"])
 
 
+def l1_inputs(log: Path, guest: dict | None) -> list[dict]:
+    """session.sh's input log (``WALL_CLOCK KIND KEY_OR_TEXT`` per line, read just before xdotool sends) on the
+    capture's clock: ``{"t", "kind", "key" | "text"}``, ``t`` the wall time less the capture's ``started_unix`` (both
+    containers read the host's real-time clock). ``kind`` is key_down, key_up, key (one press) or command (a typed
+    line, timed at the Return that sends it)."""
+    start = guest["transcript"]["started_unix"]
+    out = []
+    for line in log.read_text().splitlines():
+        wall, kind, rest = line.split(" ", 2)
+        out.append({"t": round(float(wall) - start, 4), "kind": kind,
+                    ("text" if kind == "command" else "key"): rest})
+    return out
+
+
 def read_roster(directory: Path) -> dict:
     path = directory / "spawn-roster.json"
     try:
@@ -371,19 +385,21 @@ def stock_run(args) -> int:
     if (kick or retarget) and (two or zoning or args.relog or (kick and retarget)):
         raise H.UsageError("--kick and --target-change are one-client modes: not together, nor with --clients 2, "
                            "--zoning or --relog")
-    l0 = getattr(args, "l0", False)
-    if l0 and (two or zoning or args.relog or restart or shared or kick or retarget):
-        raise H.UsageError("--l0 is a one-client mode of its own (only --raw-datagrams goes with it)")
+    l0, l1 = getattr(args, "l0", False), getattr(args, "l1", False)
+    if (l0 or l1) and (two or zoning or args.relog or restart or shared or kick or retarget or (l0 and l1)):
+        raise H.UsageError("--l0 and --l1 are one-client modes of their own (only --raw-datagrams goes with them)")
     create = getattr(args, "create", False)
-    if create and (two or zoning or args.relog or restart or shared or kick or retarget or l0):
+    if create and (two or zoning or args.relog or restart or shared or kick or retarget or l0 or l1):
         raise H.UsageError("--create requires one client and its own session")
     death = getattr(args, "death", False)
-    if death and (two or zoning or args.relog or restart or shared or kick or retarget or l0 or create):
+    if death and (two or zoning or args.relog or restart or shared or kick or retarget or l0 or l1 or create):
         raise H.UsageError("--death requires one client and its own session")
     merchant = getattr(args, "merchant", False)
-    if merchant and (two or zoning or args.relog or restart or shared or kick or retarget or l0 or create or death):
+    if merchant and (two or zoning or args.relog or restart or shared or kick or retarget or l0 or l1 or create or death):
         raise H.UsageError("--merchant requires one client and its own session")
     step = create or death or merchant
+    if l1 and not args.native:
+        raise H.UsageError("--l1 records the real client against native only (--native BUNDLE)")
     hunt = zoning and not two and (args.relog or restart)
     hunt_cap = args.fight_cap if hunt else None
     if two and args.relog and not zoning:
@@ -404,8 +420,8 @@ def stock_run(args) -> int:
         suffix = "-kick" if kick else "-target-change"
     if restart:
         suffix += "-restart"
-    if l0:
-        suffix = "-l0"
+    if l0 or l1:
+        suffix = "-l0" if l0 else "-l1"
     if create:
         suffix = "-create"
     if death:
@@ -413,8 +429,8 @@ def stock_run(args) -> int:
     if merchant:
         suffix = "-merchant"
     reference_dir = root / f"references{suffix}"
-    # l0 references are for the client core (central-00d6.2.6): an l0 stock-run reads and compares none.
-    found = [] if l0 else sorted(p for p in reference_dir.glob("*") if (p / "transcript.jsonl").is_file())
+    # l0 and l1 references are for the client core (central-00d6.2.6, .4.1): such a stock-run reads and compares none.
+    found = [] if l0 or l1 else sorted(p for p in reference_dir.glob("*") if (p / "transcript.jsonl").is_file())
     rosters = [] if step else found
     roster = read_roster(rosters[0]) if rosters else None
     for directory in rosters[1:]:
@@ -450,7 +466,7 @@ def stock_run(args) -> int:
         parsed = [(p, SC.facts(p / "transcript.jsonl", names, args.fight_cap, roster)) for p in found]
         eligible = [(p, f) for p, f in parsed if len(f.get("rounds", [])) >= rounds]
     references = [p for p, _ in eligible]
-    if not args.native and not eligible and not l0:
+    if not args.native and not eligible and not (l0 or l1):
         required = ("trades and carries the result through relog" if merchant else
                     "dies, respawns at bind and visits the corpse" if death else "creates the character and camps"
                     if create else "reaches the shared kill and mid-entry respawn"
@@ -463,7 +479,7 @@ def stock_run(args) -> int:
     evidence = {n: out / ("client" if n == 1 else f"client{n}") for n in clients}
     for n in clients:
         evidence[n].mkdir(parents=True, mode=0o700)
-        loot = shared or two_zoning or not (two or zoning or l0 or step)
+        loot = shared or two_zoning or not (two or zoning or l0 or l1 or step)
         reset_game(instance(root, n), loot=loot, death=death)
     if two:
         (out / "barrier").mkdir(mode=0o700)
@@ -501,8 +517,8 @@ def stock_run(args) -> int:
         result["merchant"] = True
     if create:
         result["create"] = True
-    if l0:
-        result["l0"] = True
+    if l0 or l1:
+        result["l0" if l0 else "l1"] = True
     if getattr(args, "raw_datagrams", False):
         result["raw_datagrams"] = True
     hold = subprocess.Popen(hold_argv, stdout=subprocess.PIPE, stderr=open(out / "hold.stderr", "wb"), text=True)
@@ -555,8 +571,8 @@ def stock_run(args) -> int:
                 argv += ["--env", "ZONING=1"]
             if create:
                 argv += ["--env", f"CREATE_CHARACTER={F.CREATED_CHARACTER}"]
-            if l0:
-                argv += ["--env", "L0=1"]
+            if l0 or l1:
+                argv += ["--env", "L0=1" if l0 else "L1=1"]
             argv += ["--entrypoint", "/stock/session.sh", args.image]
             result["client_argv" if n == 1 else f"client{n}_argv"] = argv
             sessions[n] = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -598,13 +614,21 @@ def stock_run(args) -> int:
     hold_result = H.read_guest_json(run_dir / "result.json") if run_dir else None
     result["hold_status"] = (hold_result or {}).get("status")
     transcript = run_dir / "output/evidence/transcript.jsonl" if run_dir else None
-    if transcript and transcript.is_file() and l0:
+    if transcript and transcript.is_file() and (l0 or l1):
         result["facts"] = SC.l0_facts(transcript, names)
     elif transcript and transcript.is_file() and step:
         facts = result["facts"] = step_facts(transcript, names)
         result["differences"] = step_compare(facts, [f for _, f in eligible])
     elif transcript and transcript.is_file() and roster is None:
         roster = read_roster(transcript.parent)  # first native run, before promotion
+    if l1 and run_dir:
+        try:
+            inputs = l1_inputs(evidence[1] / "inputs.txt", H.read_guest_json(run_dir / "output/guest-result.json"))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            result["inputs_error"] = str(error)
+        else:
+            (out / "inputs.jsonl").write_text("".join(json.dumps(i) + "\n" for i in inputs))
+            result["inputs"] = len(inputs)
     if transcript and transcript.is_file() and two:
         rows = [json.loads(line) for line in transcript.read_text().splitlines()]
         for character, mine in SC.split(rows, names, characters).items():  # one transcript per client
@@ -615,7 +639,7 @@ def stock_run(args) -> int:
         result["facts"] = facts
         compare = SC.compare_shared if shared else SC.compare_two_zoning if two_zoning else SC.compare_two
         result["differences"] = compare(facts, [f for _, f in eligible])
-    elif transcript and transcript.is_file() and not (l0 or step):
+    elif transcript and transcript.is_file() and not (l0 or l1 or step):
         facts = SC.zoning_facts(transcript, names, roster, hunt_cap) if zoning else SC.facts(transcript, names, args.fight_cap, roster)
         result["facts"] = facts
         refs = [f for _, f in eligible]
@@ -644,9 +668,10 @@ def stock_run(args) -> int:
         if (client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
                 and hunt_complete(result.get("facts") or {})):
             result["status"] = "PASS"
-    elif l0:
+    elif l0 or l1:
+        complete = SC.l0_complete if l0 else SC.l1_complete
         if (client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
-                and SC.l0_complete(result.get("facts") or {})):
+                and complete(result.get("facts") or {}) and (l0 or result.get("inputs"))):
             result["status"] = "PASS"
     elif zoning:
         facts = result.get("facts") or {}

@@ -42,3 +42,7 @@ The client core's L0 (central-00d6.2) is checked against the real client's `refe
 `--build BUILD_DIR --differences FILE`, where build-server built the server and the core's binary from one commit.
 The binary's contract and `core-diff` are in
 `tools/qeynos2-journey/README.md`. Its runs are queued through the Stack thread that owns the stock environment.
+
+For L1 movement and chat references (central-00d6.4.1), use
+`scripts/qeynos2-journey stock-run --native BUNDLE --l1 --raw-datagrams`.
+L1 runs alone with one client. Promote passing runs to `stock-client/references-l1/`.

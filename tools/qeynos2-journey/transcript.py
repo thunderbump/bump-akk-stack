@@ -103,6 +103,7 @@ class Capture:
         self.copies = copies
         self.max_datagrams = max_datagrams
         self.started = time.monotonic()
+        self.started_unix = time.time()  # the same instant on the host's real-time clock, for other containers' times
         self.datagrams: list[tuple[float, int, int, bytes]] = []
         self.marks: list[tuple[float, str]] = []
         self.error: str | None = None
