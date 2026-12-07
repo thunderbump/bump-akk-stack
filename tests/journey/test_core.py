@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -79,6 +80,12 @@ def write_reference(directory: Path, rows: list[dict], **manifest) -> Path:
     (directory / "manifest.json").write_text(json.dumps({"server_kind": "native", "status": "PASS",
                                                          "stock_mode": "l0", **manifest}))
     return directory / "transcript.jsonl"
+
+
+HEADER = {"t": 0, "kind": "stream", "schema": 1, "ops": ["0x5089", "0x7dfc", "0x1795"]}
+# A stream for l0_transcript(), which has no server rows: the header and two zone sessions that camped.
+STREAM_OK = "".join(json.dumps(r) + "\n" for r in (HEADER, {"t": 9, "kind": "zone_left", "entry": 1, "reason": "camp"},
+                                                   {"t": 99, "kind": "zone_left", "entry": 2, "reason": "camp"}))
 
 
 class CoreDiff(unittest.TestCase):
@@ -244,7 +251,8 @@ class CoreRun(unittest.TestCase):
         self.hold_dir = self.state / "hold"
         (self.hold_dir / "output/evidence").mkdir(parents=True)
 
-    def play(self, *, client_exit=0, hold_status="PASS", rows=None, server=("--native", "/n"), stamp="1", source=None):
+    def play(self, *, client_exit=0, hold_status="PASS", rows=None, server=("--native", "/n"), stamp="1", source=None,
+             stream_text=STREAM_OK):
         transcript = self.hold_dir / "output/evidence/transcript.jsonl"
         transcript.write_text("".join(json.dumps(r) + "\n" for r in (rows or l0_transcript())))
         transcript.with_name(core.RAW).write_text("")
@@ -263,6 +271,7 @@ class CoreRun(unittest.TestCase):
                 out = Path(next(a for a in argv if a.endswith("dst=/out")).split(",")[1][4:])
                 (out / "events.jsonl").write_text('{"t": 1, "event": "zone_entered"}\n'
                                                   f'{{"t": 2, "event": "exit", "code": {client_exit}}}\n')
+                (out / "stream.jsonl").write_text(stream_text)
             return mock.Mock(returncode=client_exit)
 
         with contextlib.ExitStack() as stack:
@@ -356,6 +365,108 @@ class CoreRun(unittest.TestCase):
                                       "--differences", str(self.listed)])
 
 
+    def test_a_missing_or_unmatched_stream_fails_the_run(self):
+        code, result, *_ = self.play(stamp="nostream", stream_text="")
+        self.assertEqual((code, result["status"], "stream_check_error" in result), (host.EXIT_FAIL, "FAIL", True))
+        code, result, _, _, out = self.play(stamp="ok")
+        self.assertEqual((code, result["stream_check_passed"]), (host.EXIT_PASS, True))
+        self.assertIn("PASS", (out / "stream-check.md").read_text())
+
+
+class StreamCheck(unittest.TestCase):
+    """The core's stream against the observer's capture (central-00d6.3.3)."""
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def check(self, transcript_rows, records):
+        transcript, stream = self.tmp / "transcript.jsonl", self.tmp / "stream.jsonl"
+        transcript.write_text("".join(json.dumps(r) + "\n" for r in transcript_rows))
+        stream.write_text("".join(json.dumps(r) + "\n" for r in records))
+        return core.stream_check(transcript, stream)
+
+    @staticmethod
+    def packet(t, opcode, body, client=7):
+        return {"layer": "app", "t": t, "stream": "zone", "dir": "s2c", "client": client, "reliable": True,
+                "seq": 0, "opcode": opcode, "len": len(body) // 2, "body": body, "crc": "ok"}
+
+    @staticmethod
+    def record(t, op, body, kind="spawn"):
+        return {"t": t, "kind": kind, "op": op, "crc": f"{zlib.crc32(bytes.fromhex(body)):08x}"}
+
+    def capture(self):
+        """Two zone sessions on one reused port: a spawn twice (the same bytes), a move, NewZone, and a packet the
+        header does not list; the second session sends one move."""
+        request = lambda t: {"layer": "session", "t": t, "stream": "zone", "dir": "c2s", "client": 7,
+                             "kind": "session_request", "len": 24}
+        return [request(0.0), self.packet(0.1, "0x5089", "aa"), self.packet(0.2, "0x5089", "aa"),
+                self.packet(0.3, "0x7dfc", "bb"), self.packet(0.4, "0x1795", "cc"), self.packet(0.5, "0x1111", "dd"),
+                {"layer": "app", "t": 0.6, "stream": "zone", "dir": "c2s", "client": 7, "reliable": False,
+                 "seq": None, "opcode": "0x7dfc", "len": 1, "body": "ee", "crc": "ok"},  # the core's own: not checked
+                request(5.0), self.packet(5.1, "0x7dfc", "ff")]
+
+    def stream(self):
+        return [HEADER, self.record(10, "0x5089", "aa"), self.record(11, "0x5089", "aa"),
+                self.record(9, "0x7dfc", "bb", "move"),  # t can step back: file order is kept, t is not used
+                self.record(12, "0x1795", "cc", "zone"), {"t": 13, "kind": "own", "id": 1},
+                {"t": 14, "kind": "snapshot", "entry": 1}, {"t": 14, "kind": "zone_left", "entry": 1, "reason": "camp"},
+                self.record(20, "0x7dfc", "ff", "move"), {"t": 21, "kind": "zone_left", "entry": 2, "reason": "camp"}]
+
+    def test_every_listed_packet_has_its_record_in_its_session(self):
+        report = self.check(self.capture(), self.stream())
+        self.assertTrue(report["passed"])
+        self.assertEqual([(s["entry"], s["captured"], s["recorded"], s["missing"], s["extra"]) for s in report["sessions"]],
+                         [(1, 4, 4, [], []), (2, 1, 1, [], [])])
+
+    def test_a_lost_duplicate_a_record_in_the_wrong_session_and_a_changed_body_are_listed(self):
+        records = self.stream()
+        del records[2]  # one of the two identical spawns: identical copies cannot be told apart, the first is listed
+        records[-2] = self.record(20, "0x7dfc", "f0", "move")  # different bytes
+        report = self.check(self.capture(), records)
+        self.assertFalse(report["passed"])
+        self.assertEqual([(s["missing"], s["extra"]) for s in report["sessions"]], [
+            ([{"t": 0.1, "op": "0x5089", "len": 1}], []),
+            ([{"t": 5.1, "op": "0x7dfc", "len": 1}], [{"t": 20, "op": "0x7dfc", "kind": "move"}])])
+        moved = self.stream()
+        moved.insert(6, moved.pop(-2))  # the second session's move recorded in the first session
+        self.assertEqual([(len(s["missing"]), len(s["extra"])) for s in self.check(self.capture(), moved)["sessions"]],
+                         [(0, 1), (1, 0)])
+
+    def test_a_session_that_failed_before_newzone_and_one_left_unclosed_still_pair_in_order(self):
+        capture = self.capture()
+        records = [HEADER, self.record(1, "0x5089", "aa"), self.record(2, "0x5089", "aa"),
+                   self.record(3, "0x7dfc", "bb"), self.record(4, "0x1795", "cc"),
+                   {"t": 5, "kind": "zone_left", "entry": 1, "reason": "failed"}, self.record(6, "0x7dfc", "ff")]
+        report = self.check(capture, records)
+        self.assertEqual([(s["entry"], s["missing"], s["extra"]) for s in report["sessions"]],
+                         [(1, [], []), (2, [], [])])
+        self.assertTrue(report["passed"])
+        report = self.check(capture, records[:-1])  # the binary stopped before the second session's records
+        self.assertEqual([(s["entry"], len(s["missing"])) for s in report["sessions"]], [(1, 0), (2, 1)])
+        with self.assertRaisesRegex(ValueError, "no stream header"):
+            self.check(capture, records[1:])
+
+    def test_what_the_core_could_not_see_and_the_entries_it_recorded_decide(self):
+        session = lambda t, kind, direction: {"layer": "session", "t": t, "stream": "zone", "dir": direction,
+                                              "client": 7, "kind": kind, "len": 6}
+        capture = self.capture()
+        # The server's disconnect ends what the core sees: a move after it (and its resend) is not expected.
+        late = capture[:6] + [session(0.7, "session_disconnect", "s2c"), self.packet(0.8, "0x7dfc", "99")] + capture[6:]
+        self.assertTrue(self.check(late, self.stream())["passed"])
+        # A session request the server has not answered yet is a retry, not a new session.
+        retry = capture[:1] + [session(0.05, "session_request", "c2s")] + capture[1:]
+        self.assertTrue(self.check(retry, self.stream())["passed"])
+        # Sessions pair by entry: swapped labels put each session's records against the other's packets.
+        swapped = [dict(r, entry=3 - r["entry"]) if r.get("kind") == "zone_left" else r for r in self.stream()]
+        self.assertEqual([len(s["missing"]) for s in self.check(capture, swapped)["sessions"]], [4, 1])
+        # A record with no captured packet is listed, not failed; one whose opcode the header leaves out is ignored.
+        extra = self.stream()
+        extra[5:5] = [self.record(13, "0x7dfc", "12", "move"), self.record(13, "0x9999", "12", "other")]
+        report = self.check(capture, extra)
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["sessions"][0]["extra"], [{"t": 13, "op": "0x7dfc", "kind": "move"}])
+
+
 class Wrapper(unittest.TestCase):
     """core/session.sh, its paths moved into a temporary folder and the namespace stubbed."""
 
@@ -394,7 +505,7 @@ tail(){
                 hold = Path(tmp) / "hold.json"
                 self.assertEqual((Path(tmp) / "out/client.log").read_text(),
                                  f"ran --hold {hold} --login 127.0.0.1:5999 --events {Path(tmp) / 'out'}/events.jsonl"
-                                 " pw [REDACTED]\n")
+                                 f" --stream {Path(tmp) / 'out'}/stream.jsonl pw [REDACTED]\n")
                 self.assertEqual((Path(tmp) / "out/exit.txt").read_text(), f"{code}\n")
 
 

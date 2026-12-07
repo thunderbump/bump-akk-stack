@@ -15,7 +15,7 @@ if [ "$ifs" != "lo " ] || [ "$routes" != 0 ]; then
 fi
 
 PW=$(sed -n 's/.*"password": *"\([^"]*\)".*/\1/p' /hold.json)
-{ /core/client --hold /hold.json --login "$1" --events $E/events.jsonl; echo $? > /tmp/exit; } 2>&1 |
+{ /core/client --hold /hold.json --login "$1" --events $E/events.jsonl --stream $E/stream.jsonl; echo $? > /tmp/exit; } 2>&1 |
   sed "s/$PW/[REDACTED]/g" > $E/client.log
 code=$(cat /tmp/exit)
 echo "$code" > $E/exit.txt

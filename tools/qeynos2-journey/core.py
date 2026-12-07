@@ -4,9 +4,17 @@
 network namespace, as stock-run joins the stock client. The container runs the journey image, read-only, with no
 game files: the core binary at ``/core/client`` (read-only), the hold's ``/hold.json`` (read-only) and ``/out``.
 ``core/session.sh`` refuses anything but a loopback-only namespace (exit 3), then runs
-``/core/client --hold /hold.json --login 127.0.0.1:5999 --events /out/events.jsonl``. The binary's contract
-(central-00d6.2.7) is in the README. The run passes when the binary exits 0, the hold passes, the transcript has two
-Qeynos2 sessions that camped (``stockcompare.l0_complete``) and core-diff passes.
+``/core/client --hold /hold.json --login 127.0.0.1:5999 --events /out/events.jsonl --stream /out/stream.jsonl``.
+The binary's contract (central-00d6.2.7) is in the README. The run passes when the binary exits 0, the hold passes,
+the transcript has two Qeynos2 sessions that camped (``stockcompare.l0_complete``), core-diff passes and the stream
+check passes.
+
+The stream check (``stream_check``, central-00d6.3.3) holds the core's stream (central-00d6.3.2) against the
+observer's transcript: every server packet the transcript has in a zone session before the server's disconnect
+(the core leaves the zone on it), with an opcode the stream's header lists, must have one record with the same ``op``
+and ``crc`` (``zlib.crc32`` of the body) in the same zone session, counting duplicates. Records without a captured
+packet are listed but do not fail the check. The transcript's Nth zone session (a session request starts one, even on
+a reused port) pairs with the stream's ``entry`` N: its records up to that ``zone_left``, in file order.
 
 ``core-diff`` compares one transcript's client-to-server rows with ``references-l0``, under compare's rules and
 differences file (``compare.differences``, ``compare.verdicts``). Its phases (``c2s_phases``) are compare's plus
@@ -271,6 +279,91 @@ def diff(transcript: Path, reference_dir: Path, rows: list[dict]) -> dict:
             "passed": all(d["verdict"] not in ("UNLISTED", "AMBIGUOUS") for d in found)}
 
 
+def stream_sessions(records: list[dict], ops: set[str]) -> dict[int, list[dict]]:
+    """entry -> the records with a listed ``op``, in file order, each zone session ending at its ``zone_left``.
+    Records after the last ``zone_left`` (a binary that stopped mid-session) belong to the next entry."""
+    out, current = {}, []
+    for record in records:
+        if record.get("kind") == "zone_left":
+            out[record["entry"]] = current
+            current = []
+        elif record.get("op") in ops:
+            current.append(record)
+    if current:
+        out[max(out, default=0) + 1] = current
+    return out
+
+
+def captured_sessions(rows: list[dict], ops: set[str]) -> list[list[dict]]:
+    """The transcript's zone sessions in order, as the core could see them: the server's app rows with a listed
+    opcode, up to the session's first server ``session_disconnect`` (the core leaves the zone on it). A client
+    session request starts a session, even on a reused port, unless it retries one the server has not answered."""
+    out, answered, ended = [], False, False
+    for r in rows:
+        if r["stream"] != "zone":
+            continue
+        if r.get("kind") == "session_request" and r["dir"] == "c2s":
+            if not out or answered:
+                out.append([])
+                answered = ended = False
+        elif out and r["dir"] == "s2c":
+            answered = True
+            if r.get("kind") == "session_disconnect":
+                ended = True
+            elif r["layer"] == "app" and r["opcode"] in ops and not ended:
+                out[-1].append(r)
+    return out
+
+
+def first(items: list[dict], key, budget: collections.Counter) -> list[dict]:
+    """The items whose key still has budget, in order, each spending one: which copies a count difference is."""
+    out = []
+    for item in items:
+        if budget[key(item)] > 0:
+            budget[key(item)] -= 1
+            out.append(item)
+    return out
+
+
+def stream_check(transcript: Path, stream: Path) -> dict:
+    """Each zone session's recorded server packets against the transcript's (the module docstring). It passes when
+    no captured packet lacks its record (``missing``); records without a captured packet are listed (``extra``)."""
+    records = [json.loads(line) for line in Path(stream).read_text().splitlines() if line.strip()]
+    header = next((r for r in records if r.get("kind") == "stream"), None)
+    if header is None:
+        raise ValueError(f"{stream} has no stream header")
+    ops = set(header["ops"])
+    captured, recorded = captured_sessions(load(transcript), ops), stream_sessions(records, ops)
+    packet = lambda r: (r["opcode"], f"{zlib.crc32(bytes.fromhex(r['body'])):08x}")
+    record = lambda r: (r["op"], r["crc"])
+    sessions = []
+    for entry in range(1, max(len(captured), max(recorded, default=0)) + 1):
+        rows = captured[entry - 1] if entry <= len(captured) else []
+        mine = recorded.get(entry, [])
+        seen, kept = collections.Counter(map(packet, rows)), collections.Counter(map(record, mine))
+        sessions.append({
+            "entry": entry, "captured": len(rows), "recorded": len(mine),
+            "missing": [{"t": r["t"], "op": r["opcode"], "len": r["len"]} for r in first(rows, packet, seen - kept)],
+            "extra": [{"t": r["t"], "op": r["op"], "kind": r["kind"]} for r in first(mine, record, kept - seen)]})
+    return {"transcript": str(transcript), "stream": str(stream), "ops": sorted(ops), "sessions": sessions,
+            "passed": bool(sessions) and not any(s["missing"] for s in sessions)}
+
+
+def write_stream_check(report: dict, names: dict[str, str], output: Path) -> None:
+    H.write_json(output / "stream-check.json", report)
+    lines = ["# The core's stream against the observer's capture", "", f"Stream `{report['stream']}`", "",
+             "| Entry | Captured | Recorded | Missing | Extra |", "| --- | --- | --- | --- | --- |"]
+    for s in report["sessions"]:
+        lines.append(f"| {s['entry']} | {s['captured']} | {s['recorded']} | {len(s['missing'])} | {len(s['extra'])} |")
+    for s in report["sessions"]:
+        for what in ("missing", "extra"):
+            for r in s[what]:
+                lines.append(f"- entry {s['entry']} {what}: t {r['t']} {r['op']} {names.get(r['op'], '')}"
+                             + (f" ({r['kind']})" if "kind" in r else f", {r['len']} bytes"))
+    lines += ["", "PASS" if report["passed"] else "FAIL"]
+    (output / "stream-check.md").write_text("\n".join(lines) + "\n")
+
+
 def write_diff(report: dict, names: dict[str, str], output: Path) -> None:
     H.write_json(output / "core-diff.json", report)
     (output / "core-diff.md").write_text("# Client core against the real client's L0 references\n\n"
@@ -406,11 +499,19 @@ def command_core_run(args) -> int:
         else:
             write_diff(report, names, out)
             result["diff_passed"] = report["passed"]
+        try:
+            check = stream_check(transcript, evidence / "stream.jsonl")
+        except (OSError, ValueError, KeyError) as error:
+            result["stream_check_error"] = str(error)
+        else:
+            write_stream_check(check, names, out)
+            result["stream_check_passed"] = check["passed"]
     if (result.get("client_exit") == 0 and result["hold_status"] == "PASS"
-            and SC.l0_complete(result.get("facts") or {}) and result.get("diff_passed")):
+            and SC.l0_complete(result.get("facts") or {}) and result.get("diff_passed")
+            and result.get("stream_check_passed")):
         result["status"] = "PASS"
     result["finished_utc"] = H.utc()
     H.write_json(out / "core-result.json", result)
     print(json.dumps({k: result.get(k) for k in ("status", "dir", "hold_run", "client_exit", "client_exit_name",
-                                                 "hold_status", "diff_passed")}, indent=1))
+                                                 "hold_status", "diff_passed", "stream_check_passed")}, indent=1))
     return H.EXIT_PASS if result["status"] == "PASS" else H.EXIT_FAIL
