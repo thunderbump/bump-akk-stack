@@ -221,7 +221,7 @@ if [ "${L1:-0}" = 1 ]; then
   # Run toward the wall to about 25 units short of it, then walk into it: about 2 s of travel and 2 s against it.
   T wall; hold Right 1.36; sleep 3; at=$(where) || fail loc_wall
   run_s=$(echo "$at" | awk '{t = ($2 + 1100 - 25 - 0.9) / 29.9; printf "%.2f", (t < 0.3 ? 0.3 : t)}')
-  S "wall_from=$at wall_run=$run_s"
+  S "wall_from=$(echo "$at" | tr ' ' ,) wall_run=$run_s"
   hold Up "$run_s"; sleep 3; run_toggle; sleep 1.5; hold Up 4; sleep 5
   T camp_1; say_cmd "/camp"
   waitfor dbg "completed camping" 1 60 || fail camp_1

@@ -1550,7 +1550,7 @@ chat(){ [ "$ANSWERS" = 1 ] && grep "command /loc" "$E/inputs.txt" 2>/dev/null | 
         # x -620.5: (-620.5 + 1100 - 25 - 0.9) / 29.9 = 15.17 s; then the 4 s walk into it.
         self.assertEqual(holds, ["sleep 2.51", "sleep 0.73", "sleep 4", "sleep 8", "sleep 0.3", "sleep 0.3",
                                  "sleep 0.3", "sleep 1.36", "sleep 15.17", "sleep 4"])
-        self.assertIn("wall_from=1270 -620.5 wall_run=15.17", summary)
+        self.assertIn("wall_from=1270,-620.5 wall_run=15.17", summary)
         self.assertEqual(calls[-1], "left")
 
     def test_a_client_that_does_not_answer_loc_fails_the_wall_step(self):
