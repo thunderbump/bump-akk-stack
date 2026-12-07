@@ -34,6 +34,11 @@ camp, and what follows); all but gameplay are exact. On top of compare's rules i
   (``session_stats_request_first``, the first gap of each session, and ``session_stats_request``, the later ones),
   within the references' range widened by ``INTERVAL_SLACK_S``.
 
+``core-run --script l1`` (central-00d6.4.6) replays a references-l1 run's inputs (``replay_inputs``, timed from
+``entry_anchor``) with the prepared client mounted read-only at ``/eq``, and passes on the movement comparison;
+``--script follow`` runs two cores on the hold's second account and checks the follower kept up (``follow_check``).
+The README has both pass rules.
+
 Against ``references-l1`` (stock mode l1), ``core-diff`` runs the movement comparison instead (``movement.py``,
 central-00d6.4.7), with its own differences file and, given ``--stream``, the own check.
 """
@@ -41,6 +46,7 @@ from __future__ import annotations
 
 import collections
 import json
+import math
 import shutil
 import statistics
 import subprocess
@@ -69,6 +75,11 @@ EXIT_NAMES = {0: "complete", 1: "failure", 2: "usage", 3: "network refused", 10:
               11: "missing server packet", 12: "lost session", 101: "panic", 124: "timeout"}
 SESSION_SCRIPT = H.HERE / "core/session.sh"
 RAW = "raw-datagrams.jsonl"
+SCRIPTS = ("l0", "l1", "follow")
+HP_UPDATE = "0x2828"
+ZONE_ENTRY = "0x5089"
+FOLLOW_REACH = 10 + 5  # the follow script's range, plus 5 units
+FOLLOW_SETTLE_S = 3.0  # the follower gets this long after the walker starts moving
 RELIABLE = tuple(bytes([op]) for op in range(0x09, 0x0d))  # reliable packets, 00 09 to 00 0c
 FRAGMENT = tuple(bytes([op]) for op in range(0x0d, 0x11))  # fragment pieces, 00 0d to 00 10
 
@@ -433,27 +444,123 @@ def core_binary(args) -> tuple[Path, dict]:
     return path, {"build": str(record_path), "commit": build["commit"]}
 
 
-def client_command(args, binary: Path, ready: dict, name: str, evidence: Path) -> list[str]:
-    """The core's container: the hold's namespace, read-only, no game files (see the module docstring)."""
+def client_command(args, binary: Path, ready: dict, name: str, evidence: Path, hold: Path,
+                   more: tuple = ()) -> list[str]:
+    """The core's container: the hold's namespace, read-only, no game files but L1's ``more`` mounts (see the
+    module docstring). ``more`` is (source, destination) pairs, mounted read-only."""
     argv = ["docker", "--host", ready["docker_host"], "run", "--rm", "--name", name, "--label", ready["join_label"],
             "--pull", "never", "--network", f"container:{ready['container']}", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", *stock.CLIENT_LIMITS, "--cpus", "2", "--read-only",
             "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777"]
-    for src, dst, readonly in ((binary, "/core/client", True), (SESSION_SCRIPT, "/session.sh", True),
-                               (Path(ready["hold"]), "/hold.json", True), (evidence, "/out", False)):
+    mounts = ((binary, "/core/client", True), (SESSION_SCRIPT, "/session.sh", True), (hold, "/hold.json", True),
+              (evidence, "/out", False), *((src, dst, True) for src, dst in more))
+    for src, dst, readonly in mounts:
         argv += ["--mount", f"type=bind,src={src},dst={dst}" + (",readonly" if readonly else "")]
-    return argv + ["--entrypoint", "/bin/sh", args.image, "/session.sh", LOGIN]
+    script = [] if args.script == "l0" else ["--install", "/eq", "--script", args.script]
+    if args.script == "l1":
+        script += ["--inputs", "/inputs.jsonl"]
+    return argv + ["--entrypoint", "/bin/sh", args.image, "/session.sh", LOGIN, *script]
+
+
+def entry_anchor(rows: list[dict]) -> float:
+    """The capture time the L1 script's inputs are timed from: the server's first HPUpdate after the client's
+    ClientReady that names the player's own spawn (the ID in the client's own ClientUpdate), when the core reports
+    its zone entry."""
+    zone = [r for r in rows if r.get("layer") == "app" and r["stream"] == "zone"]
+    own = next(r for r in zone if r["dir"] == "c2s" and r["opcode"] == M.UPDATE)
+    spawn = bytes.fromhex(own["body"])[2:4]
+    ready = next(r["t"] for r in zone if r["dir"] == "c2s" and r["opcode"] == C.READY)
+    return next(r["t"] for r in zone if r["dir"] == "s2c" and r["opcode"] == HP_UPDATE and r["t"] >= ready
+                and bytes.fromhex(r["body"])[:2] == spawn)
+
+
+def replay_inputs(reference: Path) -> list[dict]:
+    """A reference's inputs for the core's L1 script, each ``t`` rewritten as seconds after its entry anchor."""
+    at = entry_anchor(load(reference / "transcript.jsonl"))
+    return [{**i, "t": round(i["t"] - at, 4)}
+            for i in map(json.loads, (reference / "inputs.jsonl").read_text().splitlines())]
+
+
+def core_inputs(events: Path, started_unix: float) -> list[dict]:
+    """The core's ``input`` events as ``inputs.jsonl``, on the capture's clock (``unix`` less its start)."""
+    out = []
+    for event in map(json.loads, events.read_text().splitlines()):
+        if event.get("event") == "input":
+            out.append({"t": round(event["unix"] - started_unix, 4), "kind": event["kind"],
+                        **{k: event[k] for k in ("key", "text") if k in event}})
+    return out
+
+
+def follow_check(rows: list[dict]) -> dict:
+    """The follow script's outside check: at each of the walker's (Clientcd's) client updates from FOLLOW_SETTLE_S
+    after its first moving one to its last, the follower (Clientab) is within FOLLOW_REACH of it, the follower taken
+    where its last update says it is by then: that update's position moved on by its own velocity (the deltas × 20
+    units a second) to the walker's time, as other clients show it. At the real client's cadence a moving player
+    sends about one update a second, so its last packet alone can be some 13 units behind at walking speed (Sol's
+    stock-cadence measurement for central-00d6.4.4: the packet distance's p95 15.6, the extrapolated one's 13.5
+    against the true 13.4). Each sample reports both distances. Each core's updates are its zone session's, the
+    session named by the client's ZoneEntry."""
+    names, updates = {}, collections.defaultdict(list)
+    for r in rows:
+        if r.get("layer") != "app" or r["stream"] != "zone" or r["dir"] != "c2s":
+            continue
+        if r["opcode"] == ZONE_ENTRY:
+            names[r["client"]] = bytes.fromhex(r["body"])[4:].split(b"\0")[0].decode(errors="replace")
+        elif r["opcode"] == M.UPDATE:
+            updates[r["client"]].append((r["t"], M.decode(r["body"])))
+    by_name = {name: updates[port] for port, name in names.items()}
+    walker, follower = by_name.get(H.HOLD_CHARACTER_2, []), by_name.get("Clientab", [])
+    moving = [t for t, u in walker if not M.at_rest(u)]
+    report = {"walker": H.HOLD_CHARACTER_2, "follower": "Clientab", "reach": FOLLOW_REACH, "checked": 0,
+              "too_far": [], "samples": [], "passed": False}
+    if not moving or not follower:
+        report["error"] = "no walker movement" if not moving else "no follower updates"
+        return report
+    for t, u in walker:
+        if moving[0] + FOLLOW_SETTLE_S <= t <= moving[-1]:
+            behind = [(ft, f) for ft, f in follower if ft <= t]
+            if behind:
+                ft, f = behind[-1]
+                packet = math.hypot(u["x"] - f["x"], u["y"] - f["y"])
+                x, y = f["x"] + f["dx"] * 20 * (t - ft), f["y"] + f["dy"] * 20 * (t - ft)
+                distance = math.hypot(u["x"] - x, u["y"] - y)
+            else:
+                packet = distance = math.inf
+            report["checked"] += 1
+            report["samples"].append({"t": t, "distance": round(distance, 3), "packet": round(packet, 3)})
+            if distance > FOLLOW_REACH:
+                report["too_far"].append({"t": t, "distance": round(distance, 3), "packet": round(packet, 3)})
+    report["passed"] = report["checked"] > 0 and not report["too_far"]
+    return report
+
+
+def follow_hold(ready: dict, path: Path) -> Path:
+    """The follow script's ``/hold.json``: the hold's login with the second account's as ``second``."""
+    hold = json.loads(Path(ready["hold"]).read_text())
+    hold["second"] = json.loads(Path(ready["hold2"]).read_text())
+    path.touch(mode=0o600)
+    path.write_text(json.dumps(hold))
+    return path
 
 
 def command_core_run(args) -> int:
     if bool(args.native) == bool(args.server) or bool(args.server) != bool(args.server_revision):
         raise H.UsageError("pass --native BUNDLE, or --server BIN --server-revision SHA")
+    if args.inputs and args.script != "l1":
+        raise H.UsageError("--inputs goes with --script l1")
     try:  # a bad file fails before the hold starts
-        rows = read_rows(args.differences)
+        rows = read_rows(args.differences, movement=args.script == "l1")
     except (OSError, ValueError) as error:
         raise H.UsageError(f"--differences: {error}") from error
     binary, built = core_binary(args)
     root = stock.stock_root(args)
+    replay = None
+    if args.script == "l1":
+        try:
+            reference = Path(args.inputs) if args.inputs else M.reference_dirs(root / "references-l1")[0]
+            replay = replay_inputs(reference)
+        except (OSError, ValueError, KeyError, StopIteration) as error:
+            raise H.UsageError(f"--inputs: no L1 reference to replay: {error}") from error
     names = SC.opcode_names(root / "patch_RoF2.conf")
     out = root / "core-runs" / f"{H.stamp()}-{'native' if args.native else 'rust'}"
     evidence = out / "client"
@@ -464,11 +571,17 @@ def command_core_run(args) -> int:
     # run requires a stock client directory, which it only hashes for the manifest; nothing of it is mounted here.
     hold_argv = [sys.executable, "-I", "-B", str(H.REPO / "scripts/qeynos2-journey"), "--state-root", args.state_root,
                  "run", *server, "--maps", args.maps, "--sealed", "--raw-datagrams", "--stock-client", str(root / "game"),
-                 "--label", f"core-run-{out.name}"]
+                 "--label", f"core-run-{out.name}"] + (["--second-account"] if args.script == "follow" else [])
     result = {"schema": "qeynos2-core-run/v1", "started_utc": H.utc(), "dir": str(out), "image": args.image,
               "server": "native" if args.native else "rust", "server_revision": args.server_revision,
               "binary": str(binary), "binary_sha256": H.sha256(binary), "binary_build": built or None,
-              "differences_file": str(Path(args.differences).resolve()), "status": "FAIL"}
+              "script": args.script, "differences_file": str(Path(args.differences).resolve()), "status": "FAIL"}
+    more = () if args.script == "l0" else ((root / "game", "/eq"),)
+    if replay is not None:
+        (out / "replay-inputs.jsonl").write_text("".join(json.dumps(i) + "\n" for i in replay))
+        result["replayed"] = str(reference)
+        more += ((out / "replay-inputs.jsonl", "/inputs.jsonl"),)
+    combined = out / "hold.json"  # the follow script's two logins, removed when the binary ends
     hold = subprocess.Popen(hold_argv, stdout=subprocess.PIPE, stderr=open(out / "hold.stderr", "wb"), text=True)
     run_dir = docker = None
     try:
@@ -479,7 +592,8 @@ def command_core_run(args) -> int:
         result["hold_run"] = str(run_dir)
         docker = ["docker", "--host", ready["docker_host"]]
         stock.wait_for(lambda: stock.hold_running(run_dir), stock.HOLD_READY_TIMEOUT, "the hold milestone", hold)
-        argv = client_command(args, binary, ready, name, evidence)
+        login = follow_hold(ready, combined) if args.script == "follow" else Path(ready["hold"])
+        argv = client_command(args, binary, ready, name, evidence, login, more)
         result["client_argv"] = argv
         at = time.monotonic()
         try:
@@ -488,9 +602,10 @@ def command_core_run(args) -> int:
             code = 124
         result.update(client_exit=code, client_exit_name=EXIT_NAMES.get(code, "unknown"),
                       client_seconds=round(time.monotonic() - at, 3))
-    except H.EnvironmentFailure as error:
+    except (H.EnvironmentFailure, KeyError) as error:  # KeyError: a follow hold without its second login
         result["error"] = str(error)
     finally:
+        combined.unlink(missing_ok=True)
         if docker:
             try:
                 subprocess.run([*docker, "rm", "-f", name], capture_output=True, timeout=60)
@@ -518,23 +633,40 @@ def command_core_run(args) -> int:
         if transcript.with_name(RAW).is_file():  # core-diff reads it beside the copy too
             shutil.copyfile(transcript.with_name(RAW), out / RAW)
         result["facts"] = SC.l0_facts(transcript, names)
-        try:
-            report = diff(transcript, root / "references-l0", rows)
-        except (OSError, ValueError, KeyError) as error:
-            result["diff_error"] = str(error)
-        else:
-            write_diff(report, names, out)
-            result["diff_passed"] = report["passed"]
-        try:
-            check = stream_check(transcript, evidence / "stream.jsonl")
-        except (OSError, ValueError, KeyError) as error:
-            result["stream_check_error"] = str(error)
-        else:
-            write_stream_check(check, names, out)
-            result["stream_check_passed"] = check["passed"]
+        if args.script == "l1":  # the core's inputs beside the copy, for the movement comparison
+            try:
+                started = H.read_guest_json(run_dir / "output/guest-result.json")["transcript"]["started_unix"]
+                inputs = core_inputs(events, started)
+            except (OSError, ValueError, KeyError, TypeError, H.EnvironmentFailure) as error:
+                result["inputs_error"] = str(error)
+            else:
+                (out / "inputs.jsonl").write_text("".join(json.dumps(i) + "\n" for i in inputs))
+                result["inputs"] = len(inputs)
+        if args.script == "follow":
+            check = follow_check(load(transcript))
+            H.write_json(out / "follow-check.json", check)
+            result["follow_check_passed"] = check["passed"]
+        else:  # one stream and one script to compare; follow has neither
+            try:
+                report = (M.diff(out / "transcript.jsonl", root / "references-l1", rows, load, evidence / "stream.jsonl")
+                          if args.script == "l1" else diff(transcript, root / "references-l0", rows))
+            except (OSError, ValueError, KeyError) as error:
+                result["diff_error"] = str(error)
+            else:
+                write_diff(report, names, out)
+                result["diff_passed"] = report["passed"]
+            try:
+                check = stream_check(transcript, evidence / "stream.jsonl")
+            except (OSError, ValueError, KeyError) as error:
+                result["stream_check_error"] = str(error)
+            else:
+                write_stream_check(check, names, out)
+                result["stream_check_passed"] = check["passed"]
+    complete = SC.l1_complete if args.script == "l1" else SC.l0_complete  # follow: both cores' sessions camped
+    compared = (result.get("follow_check_passed") if args.script == "follow"
+                else result.get("diff_passed") and result.get("stream_check_passed"))
     if (result.get("client_exit") == 0 and result["hold_status"] == "PASS"
-            and SC.l0_complete(result.get("facts") or {}) and result.get("diff_passed")
-            and result.get("stream_check_passed")):
+            and complete(result.get("facts") or {}) and compared):
         result["status"] = "PASS"
     result["finished_utc"] = H.utc()
     H.write_json(out / "core-result.json", result)

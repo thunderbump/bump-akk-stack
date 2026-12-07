@@ -19,8 +19,11 @@ import compare as C  # noqa: E402
 import core  # noqa: E402
 import host  # noqa: E402
 import stock  # noqa: E402
+import movement as M  # noqa: E402
 import stockcompare as SC  # noqa: E402
 import transcript  # noqa: E402
+
+from . import test_movement as TM  # noqa: E402
 
 UPDATE, ENTER = "0x7dfc", "0x1111"
 
@@ -252,13 +255,18 @@ class CoreRun(unittest.TestCase):
         (self.hold_dir / "output/evidence").mkdir(parents=True)
 
     def play(self, *, client_exit=0, hold_status="PASS", rows=None, server=("--native", "/n"), stamp="1", source=None,
-             stream_text=STREAM_OK):
+             stream_text=STREAM_OK, script=(), sessions=2, events="", started_unix=1000.0):
         transcript = self.hold_dir / "output/evidence/transcript.jsonl"
         transcript.write_text("".join(json.dumps(r) + "\n" for r in (rows or l0_transcript())))
         transcript.with_name(core.RAW).write_text("")
         (self.hold_dir / "result.json").write_text(json.dumps({"status": hold_status}))
+        (self.hold_dir / "output/guest-result.json").write_text(json.dumps({"transcript": {"started_unix": started_unix}}))
+        (self.hold_dir / "inputs").mkdir(exist_ok=True)
+        (self.hold_dir / "inputs/hold.json").write_text('{"account": "a", "password": "p"}')
+        (self.hold_dir / "inputs/hold2.json").write_text('{"account": "b", "password": "q", "character": "Clientcd"}')
         ready = {"hold": str(self.hold_dir / "inputs/hold.json"), "docker_host": "mock", "join_label": "mock",
-                 "container": "hold"}
+                 "container": "hold", "hold2": str(self.hold_dir / "inputs/hold2.json")}
+        self.seen_hold = None
         hold = mock.Mock(stdout=io.StringIO(json.dumps(ready) + "\n"), returncode=0)
         hold.communicate.return_value = ("", "")
 
@@ -269,9 +277,11 @@ class CoreRun(unittest.TestCase):
         def run(argv, **kwargs):
             if "rm" not in argv:
                 out = Path(next(a for a in argv if a.endswith("dst=/out")).split(",")[1][4:])
-                (out / "events.jsonl").write_text('{"t": 1, "event": "zone_entered"}\n'
+                (out / "events.jsonl").write_text('{"t": 1, "event": "zone_entered"}\n' + events +
                                                   f'{{"t": 2, "event": "exit", "code": {client_exit}}}\n')
                 (out / "stream.jsonl").write_text(stream_text)
+                hold_mount = next(a for a in argv if a.endswith("dst=/hold.json,readonly"))
+                self.seen_hold = json.loads(Path(hold_mount.split(",")[1][4:]).read_text())
             return mock.Mock(returncode=client_exit)
 
         with contextlib.ExitStack() as stack:
@@ -280,11 +290,11 @@ class CoreRun(unittest.TestCase):
             stack.enter_context(mock.patch.object(stock, "wait_for"))
             stack.enter_context(mock.patch.object(host, "stamp", return_value=stamp))
             stack.enter_context(mock.patch.object(SC, "l0_facts", return_value={"sessions": [
-                {"stream": "zone", "camped": True, "camp_to_logout_s": 30.0}] * 2}))
+                {"stream": "zone", "camped": True, "camp_to_logout_s": 30.0}] * sessions}))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             args = host.parser().parse_args(["--state-root", str(self.state), "core-run", *server,
                                              *(source or ["--binary", str(self.binary)]),
-                                             "--differences", str(self.listed)])
+                                             "--differences", str(self.listed), *script])
             code = args.func(args)
         out = self.root / "core-runs" / f"{stamp}-{'native' if server[0] == '--native' else 'rust'}"
         return code, json.loads((out / "core-result.json").read_text()), launch.call_args.args[0], \
@@ -336,6 +346,137 @@ class CoreRun(unittest.TestCase):
         self.assertEqual((code, result["server"]), (host.EXIT_PASS, "rust"))
         self.assertEqual(hold_argv[hold_argv.index("--maps") + 1], stock.DEFAULT_MAPS)
 
+
+    def l1_reference(self):
+        """references-l1 with two copies of one run (TM.l1_run plus its entry: ClientReady, then the HPUpdate for
+        the player's spawn, at 5.1), and the run as the core would capture it, its inputs as events."""
+        rows, inputs = TM.l1_run()
+        zone = {"layer": "app", "stream": "zone", "client": 3, "reliable": True}
+        entry = [{"layer": "session", "stream": "zone", "client": 3, "t": 4.9, "dir": "c2s", "kind": "session_request"},
+                 {**zone, "t": 5.0, "dir": "c2s", "opcode": C.READY, "len": 0, "body": ""},
+                 {**zone, "t": 5.05, "dir": "s2c", "opcode": core.HP_UPDATE, "len": 10, "body": "0100" + "00" * 8},
+                 {**zone, "t": 5.1, "dir": "s2c", "opcode": core.HP_UPDATE, "len": 10, "body": "0000" + "00" * 8}]
+        rows = entry + rows
+        for name in ("a", "b"):
+            TM.write_l1(self.root / "references-l1" / name, rows, inputs)
+        (self.root / "game").mkdir(exist_ok=True)
+        events = "".join(json.dumps({"t": 0, "event": "input", "unix": 1000.0 + i["t"], **{k: v for k, v in i.items()
+                                                                                          if k != "t"}}) + "\n"
+                         for i in inputs)
+        stream = "".join(json.dumps(r) + "\n" for r in [{**HEADER, "schema": 2, "ops": [core.HP_UPDATE]},
+                                                         *({"t": r["t"], "kind": "hp", "op": core.HP_UPDATE,
+                                                            "crc": f"{zlib.crc32(bytes.fromhex(r['body'])):08x}"}
+                                                           for r in rows[2:4])]
+                         + TM.own_records(rows) + [{"t": 60, "kind": "zone_left", "entry": 1, "reason": "camp"}])
+        return rows, inputs, events, stream
+
+    def test_the_l1_script_replays_a_reference_from_its_entry_with_the_client_mounted_and_compares_movement(self):
+        rows, inputs, events, stream = self.l1_reference()
+        code, result, hold_argv, client_argv, out = self.play(rows=rows, script=["--script", "l1"], sessions=1,
+                                                              events=events, stream_text=stream)
+        self.assertEqual((code, result["status"], result["script"], result["inputs"]),
+                         (host.EXIT_PASS, "PASS", "l1", len(inputs)))
+        self.assertEqual((result["diff_passed"], result["stream_check_passed"]), (True, True))
+        mounts = [a.split(",")[1:] for a in client_argv if a.startswith("type=bind")]
+        self.assertIn([f"src={self.root / 'game'}", "dst=/eq", "readonly"], mounts)
+        self.assertIn([f"src={out / 'replay-inputs.jsonl'}", "dst=/inputs.jsonl", "readonly"], mounts)
+        self.assertEqual(client_argv[-7:], ["127.0.0.1:5999", "--install", "/eq", "--script", "l1", "--inputs",
+                                            "/inputs.jsonl"])
+        self.assertNotIn("--second-account", hold_argv)
+        replay = [json.loads(line) for line in (out / "replay-inputs.jsonl").read_text().splitlines()]
+        self.assertEqual([i["t"] for i in replay], [round(i["t"] - 5.1, 4) for i in inputs])
+        self.assertEqual(result["replayed"], str(self.root / "references-l1/a"))
+        self.assertEqual((out / "inputs.jsonl").read_text().splitlines(), [json.dumps(i) for i in inputs])
+        report = json.loads((out / "core-diff.json").read_text())
+        self.assertEqual((report["steps"][0], report["own_checked"]), ("/say Hi 1", True))
+
+    def test_an_l1_run_fails_on_its_movement_its_own_records_or_missing_inputs(self):
+        rows, inputs, events, stream = self.l1_reference()
+        walked = [dict(r) for r in rows]
+        for r in walked:
+            u = M.decode(r["body"]) if r.get("opcode") == M.UPDATE else {}
+            if u.get("anim") == 12:  # 10 % faster
+                r["body"] = TM.body(u["x"], u["y"], heading=u["heading"], anim=12, dx=u["dx"] * 1.1, dy=u["dy"] * 1.1)
+        for i, (change, kinds) in enumerate(((dict(rows=walked), {"steady", "held_last", "ramp", "own"}),
+                                             (dict(stream_text=stream.replace('"anim": 12', '"anim": 27')), {"own"}),
+                                             (dict(events=""), {"steps"}))):  # the core's input events are the steps
+            with self.subTest(kinds=kinds):
+                code, result, *_, out = self.play(stamp=f"l1-{i}", script=["--script", "l1"], sessions=1,
+                                                  **{"rows": rows, "events": events, "stream_text": stream, **change})
+                self.assertEqual((code, result["status"], result["diff_passed"]), (host.EXIT_FAIL, "FAIL", False))
+                report = json.loads((out / "core-diff.json").read_text())
+                self.assertEqual({d["kind"] for d in report["differences"]}, kinds)
+
+    @staticmethod
+    def follow_transcript(lag=0.0, gap=4.0, speed=1.0, offset=0.5) -> list[dict]:
+        """Two zone sessions, one update a second each: Clientcd walks north at ``speed`` units a second for 20 s
+        from t 10; Clientab follows ``gap`` units behind, ``lag`` s late, its updates ``offset`` s after Clientcd's.
+        Deltas are velocities (units a second / 20)."""
+        rows = []
+
+        def app(t, port, opcode, body):
+            rows.append({"layer": "app", "t": t, "stream": "zone", "dir": "c2s", "client": port, "reliable": False,
+                         "opcode": opcode, "len": len(body) // 2, "body": body})
+
+        for port, name in ((3, b"Clientab"), (4, b"Clientcd")):
+            app(1.0, port, core.ZONE_ENTRY, (b"\0\0\0\0" + name + b"\0").hex())
+        for k in range(0, 31):
+            t = 5.0 + k
+            walking = 10 <= t < 30
+            y = speed * min(max(t - 10, 0), 20)
+            app(t, 4, M.UPDATE, TM.body(0.0, y, anim=12 if walking else 0, dy=speed / 20 if walking else 0))
+            ft = t + offset
+            following = 10 + lag <= ft < 30 + lag
+            fy = speed * min(max(ft - lag - 10, 0), 20) - gap
+            app(ft, 3, M.UPDATE, TM.body(0.0, fy, anim=27 if following else 0, dy=speed / 20 if following else 0))
+        return rows
+
+    def test_the_follow_check_reads_both_cores_from_the_transcript(self):
+        found = core.follow_check(self.follow_transcript())
+        self.assertEqual((found["passed"], found["checked"], found["too_far"]), (True, 17, []))
+        found = core.follow_check(self.follow_transcript(lag=12.0))
+        self.assertFalse(found["passed"])
+        self.assertEqual(found["too_far"][0], {"t": 22.0, "distance": 16.0, "packet": 16.0})  # 12 ahead, 4 behind
+        alone = [r for r in self.follow_transcript() if r["client"] != 4]
+        self.assertEqual(core.follow_check(alone)["error"], "no walker movement")
+
+    def test_the_follower_is_taken_where_its_last_update_puts_it_by_then(self):
+        # walking (12.8 units a second), 8 behind, the follower's update 0.9 s old at each of the walker's: its packet
+        # is 8 + 11.52 away, but other clients show it 8 away
+        found = core.follow_check(self.follow_transcript(gap=8.0, speed=12.8, offset=0.1))
+        self.assertTrue(found["passed"])
+        sample = found["samples"][5]
+        self.assertEqual((sample["distance"], sample["packet"]), (8.0, 19.52))
+
+    def test_the_follow_script_gets_both_logins_and_passes_on_two_camps_and_the_check(self):
+        code, result, hold_argv, client_argv, out = self.play(script=["--script", "follow"],
+                                                              rows=self.follow_transcript())
+        self.assertEqual((code, result["status"], result["script"]), (host.EXIT_PASS, "PASS", "follow"))
+        self.assertIn("--second-account", hold_argv)
+        self.assertEqual(self.seen_hold, {"account": "a", "password": "p",
+                                          "second": {"account": "b", "password": "q", "character": "Clientcd"}})
+        self.assertFalse((out / "hold.json").exists())  # the two passwords do not outlive the binary
+        self.assertEqual(client_argv[-5:], ["127.0.0.1:5999", "--install", "/eq", "--script", "follow"])
+        self.assertNotIn("diff_passed", result)
+        self.assertTrue(json.loads((out / "follow-check.json").read_text())["passed"])
+        for i, change in enumerate((dict(sessions=1), dict(rows=self.follow_transcript(lag=12.0)))):
+            with self.subTest(change=list(change)):
+                code, result, *_ = self.play(stamp=f"follow-{i}", script=["--script", "follow"],
+                                             **{"rows": self.follow_transcript(), **change})
+                self.assertEqual(result["status"], "FAIL")
+        code, result, hold_argv, *_ = self.play(stamp="rust", script=["--script", "follow"],
+                                                server=("--server", "/s", "--server-revision", "a" * 40),
+                                                rows=self.follow_transcript())
+        self.assertEqual((code, result["server"], "--second-account" in hold_argv), (host.EXIT_PASS, "rust", True))
+
+    def test_inputs_go_with_l1_and_l1_needs_a_reference(self):
+        for argv in (["--native", "/n", "--inputs", "x"], ["--native", "/n", "--script", "l1"]):
+            args = host.parser().parse_args(["--state-root", str(self.state), "core-run", *argv,
+                                             "--binary", str(self.binary), "--differences", str(self.listed)])
+            with self.subTest(argv=argv), self.assertRaises(host.UsageError), \
+                    mock.patch.object(core.subprocess, "Popen") as launch:
+                args.func(args)
+            launch.assert_not_called()
 
     def test_the_core_binary_comes_from_a_build_checked_against_its_hash(self):
         build = self.state / "builds/b1"
@@ -470,7 +611,8 @@ class StreamCheck(unittest.TestCase):
 class Wrapper(unittest.TestCase):
     """core/session.sh, its paths moved into a temporary folder and the namespace stubbed."""
 
-    def run_wrapper(self, tmp: Path, interfaces="lo:", route="", client_exit=0):
+    def run_wrapper(self, tmp: Path, interfaces="lo:", route="", client_exit=0, more=(),
+                    hold='{"account": "stockcap", "password": "0a1b2c3d4e5f"}'):
         script = core.SESSION_SCRIPT.read_text()
         for path, here in (("/core/client", tmp / "client"), ("/hold.json", tmp / "hold.json"),
                            ("/tmp/exit", tmp / "exit"), ("E=/out", f"E={tmp / 'out'}")):
@@ -485,11 +627,11 @@ tail(){
 }
 '''
         (tmp / "out").mkdir()
-        (tmp / "hold.json").write_text('{"account": "stockcap", "password": "0a1b2c3d4e5f"}')
-        (tmp / "client").write_text(f'#!/bin/sh\necho "ran $* pw 0a1b2c3d4e5f"\nexit {client_exit}\n')
+        (tmp / "hold.json").write_text(hold)
+        (tmp / "client").write_text(f'#!/bin/sh\necho "ran $* pw 0a1b2c3d4e5f 5e6f7a8b"\nexit {client_exit}\n')
         (tmp / "client").chmod(0o755)
         env = dict(os.environ, INTERFACES=interfaces, IPV4_ROUTE=route)
-        return subprocess.run(["sh", "-c", stub + script, "sh", "127.0.0.1:5999"], env=env).returncode
+        return subprocess.run(["sh", "-c", stub + script, "sh", "127.0.0.1:5999", *more], env=env).returncode
 
     def test_a_namespace_with_more_than_loopback_is_refused_before_the_binary(self):
         for interfaces, route in (("lo:\neth0:", ""), ("lo:", "default route")):
@@ -505,8 +647,15 @@ tail(){
                 hold = Path(tmp) / "hold.json"
                 self.assertEqual((Path(tmp) / "out/client.log").read_text(),
                                  f"ran --hold {hold} --login 127.0.0.1:5999 --events {Path(tmp) / 'out'}/events.jsonl"
-                                 f" --stream {Path(tmp) / 'out'}/stream.jsonl pw [REDACTED]\n")
+                                 f" --stream {Path(tmp) / 'out'}/stream.jsonl pw [REDACTED] 5e6f7a8b\n")
                 self.assertEqual((Path(tmp) / "out/exit.txt").read_text(), f"{code}\n")
+
+    def test_l1_arguments_reach_the_binary_and_both_follow_passwords_are_scrubbed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hold = '{"account": "a", "password": "0a1b2c3d4e5f", "second": {"account": "b", "password": "5e6f7a8b"}}'
+            self.assertEqual(self.run_wrapper(Path(tmp), more=("--install", "/eq", "--script", "follow"), hold=hold), 0)
+            self.assertTrue((Path(tmp) / "out/client.log").read_text().endswith(
+                "stream.jsonl --install /eq --script follow pw [REDACTED] [REDACTED]\n"))
 
 
 if __name__ == "__main__":
