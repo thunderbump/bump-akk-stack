@@ -10,7 +10,10 @@ import tempfile
 import sys
 import unittest
 import zlib
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "qeynos2-journey"))
 
@@ -383,13 +386,67 @@ class CompareTest(unittest.TestCase):
             path.write_text("".join(json.dumps(r) + "\n" for r in quit_rows))
             self.assertEqual(compare.stock_phases(path, False, False), one)
 
+    def test_compare_step_modes_and_reference_manifests(self):
+        entry, ready, camp = compare.ZONE_ENTRY, compare.READY, compare.CAMP
+        cases = {
+            "create": (
+                [("world", ["create", "new_list"]), ("zone", [entry, ready, camp]),
+                 ("world", ["after_camp"]), ("login", ["quit"])],
+                {"entry": ["create", "new_list", entry, ready], "gameplay": [camp, "after_camp", "quit"], "relog": []}),
+            "death": (
+                [("zone", [entry, ready]), ("world", ["to_hills"]), ("qeytoqrg", [entry, ready, "death", "to_bind"]),
+                 ("world", ["bind_world"]), ("zone", [entry, "bind_profile", ready]),
+                 ("world", ["return_to_hills"]), ("qeytoqrg", [entry, "corpse", ready, camp])],
+                {"entry": [entry, ready, "to_hills", entry, ready, "bind_world", entry, "bind_profile", ready,
+                           "return_to_hills", entry, "corpse", ready], "gameplay": ["death", "to_bind", camp], "relog": []}),
+            "merchant": (
+                [("zone", [entry, ready, "sell", "buy", camp]), ("world", ["select"]),
+                 ("zone", [entry, "inventory", ready, camp])],
+                {"entry": [entry, ready], "gameplay": ["sell", "buy", camp, camp], "relog": ["select", entry, "inventory", ready]})
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "output/evidence/transcript.jsonl"
+            path.parent.mkdir(parents=True)
+            rules = root / "differences.json"
+            rules.write_text("[]")
+            for mode, (sessions, expected) in cases.items():
+                with self.subTest(mode=mode):
+                    character = b"Arelan" if mode == "create" else b"Clientab"
+                    rows = []
+                    for port, (stream, ops) in enumerate(sessions):
+                        rows.append(dict(layer="session", t=len(rows), stream=stream, kind="session_request",
+                                         dir="c2s", client=port))
+                        for op in ops:
+                            body = (bytes(4) + character + bytes(1)).hex() if op == entry else ""
+                            rows.append(dict(row(op, body, len(rows), stream=stream, direction="c2s"),
+                                             crc="ok", client=port))
+                    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+                    got = compare.stock_phases(path, mode == "merchant", False, mode=mode)
+                    self.assertEqual({phase: [r["opcode"] for r in rs] for phase, rs in got.items()}, expected)
+                    (root / "stock-result.json").write_text(json.dumps({
+                        "hold_run": tmp, "server": "rust", "status": "PASS", "clients": 1, "relog": False, mode: True}))
+                    refs = root / f"references-{mode}"
+                    manifest = {"stock_mode": mode, "server_kind": "native", "status": "PASS"}
+                    for ref in (refs / "a", refs / "b"):
+                        ref.mkdir(parents=True)
+                        (ref / "transcript.jsonl").symlink_to(path)
+                        (ref / "manifest.json").write_text(json.dumps(manifest))
+                    args = SimpleNamespace(rust=root, differences=rules, references=refs, output=None, emit=None, opcodes=None)
+                    with redirect_stdout(StringIO()) as output:
+                        self.assertEqual(compare.command_compare(args), 0, output.getvalue())
+                        for other in (None, "default", mode + "-relog"):
+                            (refs / "b/manifest.json").write_text(json.dumps(dict(manifest, stock_mode=other)))
+                            self.assertEqual(compare.command_compare(args), 2, other)
+                            self.assertIn(f"need a passing native reference for {mode}", output.getvalue().splitlines()[-1])
+
     def test_heading_is_circular(self):
         # Sol, PR 62 round 3: 4095 and 0 are one tick apart, and a one-tick native spread is not 4095.
-        def self_spawn(heading):
-            body = bytearray(430)
-            body[:9] = b"Clientab\x00"
-            body[32] = 1  # one body type in the RoF2 spawn
-            struct.pack_into("<I", body, 347 + 8, heading << 19)
+        def self_spawn(heading, name=b"Clientab"):
+            body = bytearray(422 + len(name))
+            body[:len(name)] = name
+            body[len(name) + 24] = 1  # one body type in the RoF2 spawn
+            struct.pack_into("<I", body, 347 + len(name), heading << 19)
             return row("0x5089", bytes(body).hex(), 0.1)
         native, rust = [self_spawn(4095)], [self_spawn(0)]
         self.assertEqual(compare.gameplay(compare.phases(native), compare.phases(rust), [compare.phases(native)]), [])
@@ -397,6 +454,11 @@ class CompareTest(unittest.TestCase):
         self.assertTrue(compare.gameplay(compare.phases(native), compare.phases(far), [compare.phases(native_b)]))
         self.assertEqual(compare.gameplay({"entry": native, "relog": native},
                                           {"entry": native, "relog": far}, []), [])
+        created = compare.phases([self_spawn(0, b"Arelan")])
+        nearby = compare.phases([self_spawn(1, b"Arelan")])
+        far = compare.phases([self_spawn(100, b"Arelan")])
+        self.assertTrue(compare.compare(created, nearby, [created], [], "Arelan")["passed"])
+        self.assertTrue(compare.compare(created, far, [created], [], "Arelan")["outcome_problems"])
 
 def native_crc(data: bytes, key: int) -> int:
     """common/net/crc32.cpp Crc32(data, size, key), ported loop for loop (table built from the reflected polynomial)."""

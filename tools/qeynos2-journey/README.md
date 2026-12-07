@@ -1190,17 +1190,27 @@ scripts/qeynos2-journey compare RUST_STOCK_RUN --references DIR \
   [--opcodes BUNDLE/opcodes/patch_RoF2.conf] [--output report.json] [--emit unlisted.json]
 ```
 
-Use a passing single-client Clientab stock-run folder from Rust and at least two passing native references of its mode. Each reference
-contains a hold manifest and transcript.
-References may play more rounds than the run. For a one-round comparison, the Rust transcript and every native transcript
-end just before the first world session request after the first camp. The first reference in directory-name order is the baseline.
-Every additional reference contributes to the noise floor.
+Use a passing single-client Rust stock run and at least two passing native references. Each reference
+contains a hold manifest and transcript. For `--create`, `--death` and `--merchant`, use
+`references-create/`, `references-death/` and `references-merchant/`, respectively. Each manifest
+must declare the matching `stock_mode`.
+For a one-round comparison other than `--create`, the Rust transcript and every native transcript
+end just before the first world session request after the first camp. Those references may play additional rounds.
+The first reference in directory-name order is the baseline. Every additional reference contributes to the noise floor.
 
 The comparison selects stock sessions by port and character using the stock-run session splitter.
 Entry starts at login and includes the first zone session through the client's `OP_ClientReady`.
 For a second round, relog begins when the client returns to world after camp, or at the fresh login after
 the restart mark. It ends with the second round's client `OP_ClientReady`. Other application packets
 belong to gameplay. A one-round run has no relog phase.
+
+* In `--create`, entry includes the character creation exchange and Arelan's zone-in. Gameplay
+  includes the camp, the return to character select and the quit to server select.
+* In `--death`, each world handoff before camp starts another entry through the new zone's
+  `OP_ClientReady`. This includes the first Hills entry, the return to bind and the second Hills
+  entry with the corpse. The wisp fight, death and final camp belong to gameplay.
+* In `--merchant`, the trade and camps belong to gameplay. Returning to world after the first camp
+  starts relog, which includes the profile and inventory from the second zone-in.
 
 * Reliable rows in `entry` and `relog` are exact. An opcode native sends and
   Rust does not is `missing`, the reverse is `extra`. `count`, `length` and
@@ -1245,8 +1255,6 @@ count or length. A `deliberate` row needs `way_back`. Anything unlisted
 fails (exit 1), as does a failed spawn range check. A malformed file exits 2.
 Unused rows are reported but do not fail. `--emit` writes the unlisted
 differences as rows to fill in.
-
-`stock-run --create` compares Arelan’s creation and first entry in its own report.
 
 ## Environment
 
