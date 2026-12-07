@@ -1312,6 +1312,119 @@ fail(){{ echo "step=$1"; exit 1; }}
                 self.assertIn(expected, stock.report(result))
 
 
+def l0_rows() -> list[dict]:
+    """Two Qeynos2 sessions that each idle and camp."""
+    rows = []
+    for client, start in ((11, 0.0), (12, 100.0)):
+        rows += [{"layer": "session", "t": start, "stream": "zone", "dir": "c2s", "kind": "session_request",
+                  "client": client},
+                 app(start + 1, "zone", "c2s", "OP_ClientUpdate", update(0x4D), client=client),
+                 app(start + 2, "zone", "c2s", "OP_ClientUpdate", update(0x4D), client=client),
+                 app(start + 60, "zone", "c2s", "OP_Camp", "00000000", client=client),
+                 app(start + 90, "zone", "c2s", "OP_Logout", client=client),
+                 app(start + 90.7, "world", "c2s", "OP_WorldClientReady", client=client + 10)]
+    return rows
+
+
+class L0(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(tmp) / "stock-client"
+        self.root.mkdir()
+        for name, content in (("prepared.json", "{}"), ("patch_RoF2.conf", "")):
+            (self.root / name).write_text(content)
+        self.tmp = tmp
+
+    def test_facts_name_each_camp(self):
+        path = Path(self.tmp) / "transcript.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n" for r in l0_rows()))
+        facts = SC.l0_facts(path, NAMES)
+        self.assertEqual([(s["client"], s["camped"], s["client_updates"], s["camp_to_logout_s"], s["return_s"])
+                          for s in facts["sessions"]], [(11, True, 2, 30.0, 0.7), (12, True, 2, 30.0, 0.7)])
+        self.assertTrue(SC.l0_complete(facts))
+        self.assertFalse(SC.l0_complete(dict(facts, sessions=facts["sessions"][:1])))
+        self.assertFalse(SC.l0_complete(dict(facts, sessions=[facts["sessions"][0], dict(facts["sessions"][1], camped=False)])))
+
+    def test_the_session_idles_without_input_between_entries_and_camps(self):
+        """session.sh's L0 block, its tools stubbed: the only in-zone action is the camp, twice, then the quit; a dropped
+        Enter World click is retried."""
+        script = (Path(stock.STOCK_DIR) / "session.sh").read_text()
+        start = script.index('if [ "${L0:-0}" = 1 ]; then')
+        block = script[start:script.index("\nfi\n", start) + 4]
+        stub = """
+log(){ echo "$*" >> "$OUT"; }
+T(){ log "T $1"; }; sleep(){ log "sleep $1"; }; camp(){ log "camp $1"; }; leave(){ log leave; }
+click(){ log "click $1 $2"; }; cmd(){ log "cmd $1"; }; shot(){ :; }; xdotool(){ log "xdotool $*"; }
+fail(){ log "fail $1"; exit 1; }; waitfor(){ [ "$($1 | grep -c "$2")" -ge "$3" ]; }
+chat(){ printf 'You have entered\\nYou have entered\\n'; }
+# The first entry's log, and the first Enter World click dropped: one more entry per later click. The first entry's
+# other "Zone Connect" lines must not pass for the second connection.
+dbg(){ for i in $(seq "$(grep -c "click 126 630" "$OUT")"); do printf 'Zone Connect -- 0 -- x\\nZone Connect -- 2 -- y\\n'; done; }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "calls"
+            run = subprocess.run(["sh", "-c", stub + block], env=dict(os.environ, L0="1", OUT=str(out)))
+            self.assertEqual(run.returncode, 0)
+            self.assertEqual(out.read_text().splitlines(), [
+                "T idle_1", "sleep 50", "camp 1", "click 112 147", "sleep 1.5", "T enter_world_2_click_1",
+                "click 126 630", "T enter_world_2_click_2", "click 126 630", "T zonein_2_logged", "sleep 10", "xdotool mousemove 700 250", "T idle_2", "sleep 50",
+                "camp 2", "leave"])
+
+    def test_l0_is_a_mode_of_its_own(self):
+        for extra in (["--clients", "2"], ["--zoning"], ["--relog"], ["--restart"], ["--kick"], ["--target-change"]):
+            args = host.parser().parse_args(["--state-root", self.tmp, "stock-run", "--native", "/n", "--l0", *extra])
+            with self.subTest(extra=extra), self.assertRaisesRegex(host.UsageError, "--l0"):
+                stock.stock_run(args)
+
+    def test_a_native_l0_run_reads_no_references_and_passes_on_both_camps(self):
+        (self.root / "references-l0/old").mkdir(parents=True)
+        (self.root / "references-l0/old/transcript.jsonl").write_text("not read")
+        hold_dir = self.root / "hold"
+        (hold_dir / "output/evidence").mkdir(parents=True)
+        transcript = hold_dir / "output/evidence/transcript.jsonl"
+        transcript.write_text("")
+        ready = {"hold": str(hold_dir / "inputs/hold.json"), "docker_host": "mock", "join_label": "mock",
+                 "container": "mock"}
+        both = {"sessions": [{"stream": "zone", "camped": True, "camp_to_logout_s": 30.0}] * 2}
+        for i, (raw, facts, passed) in enumerate(((True, both, True), (False, both, True),
+                                                  (True, {"sessions": both["sessions"][:1]}, False))):
+            with self.subTest(raw=raw, passed=passed), contextlib.ExitStack() as stack:
+                hold = mock.Mock(stdout=io.StringIO(json.dumps(ready) + "\n"), returncode=0)
+                hold.communicate.return_value = ("", "")
+                session = mock.Mock(returncode=0)
+                session.communicate.return_value = ("", "")
+                processes = iter([hold, session])
+
+                def popen(*args, **kwargs):
+                    if hasattr(kwargs["stderr"], "close"):
+                        kwargs["stderr"].close()
+                    return next(processes)
+
+                launch = stack.enter_context(mock.patch.object(stock.subprocess, "Popen", side_effect=popen))
+                stack.enter_context(mock.patch.object(stock.subprocess, "run"))
+                reset = stack.enter_context(mock.patch.object(stock, "reset_game"))
+                stack.enter_context(mock.patch.object(stock, "wait_for"))
+                stack.enter_context(mock.patch.object(host, "stamp", return_value=str(i)))
+                stack.enter_context(mock.patch.object(stock, "summary", return_value={"result": "pass"}))
+                parse = stack.enter_context(mock.patch.object(SC, "l0_facts", return_value=facts))
+                (hold_dir / "result.json").write_text(json.dumps({"status": "PASS"}))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                args = host.parser().parse_args(["--state-root", self.tmp, "stock-run", "--native", "/n", "--l0"]
+                                                + (["--raw-datagrams"] if raw else []))
+                self.assertEqual(stock.stock_run(args), host.EXIT_PASS if passed else host.EXIT_FAIL)
+                parse.assert_called_once_with(transcript, {})
+                self.assertFalse(reset.call_args.kwargs["loot"])
+                hold_argv, client_argv = [call.args[0] for call in launch.call_args_list]
+                self.assertEqual("--raw-datagrams" in hold_argv, raw)
+                self.assertNotIn("--zoning", hold_argv)
+                self.assertIn("L0=1", client_argv)
+                result = json.loads((self.root / "runs" / f"{i}-native-l0/stock-result.json").read_text())
+                self.assertEqual((result["references"], result["l0"], result.get("raw_datagrams")),
+                                 ([], True, True if raw else None))
+                self.assertNotIn("differences", result)
+                self.assertIn("- not compared", (self.root / "runs" / f"{i}-native-l0/report.md").read_text())
+
+
 class TwoZoningRun(unittest.TestCase):
     CHARACTERS = ["Clientab", "Clientcd"]
 

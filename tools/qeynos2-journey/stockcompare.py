@@ -361,6 +361,26 @@ def camp_facts(app: list[dict], zone: list[dict], nm) -> dict:
     }
 
 
+def l0_facts(transcript: Path, names: dict[str, str]) -> dict:
+    """The l0 mode (central-00d6.2.1): each Qeynos2 session's camp and position updates."""
+    rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
+    nm = lambda r: names.get(r["opcode"], r["opcode"])
+    app = [r for r in rows if r.get("layer") == "app"]
+    out = stream_facts(rows, app, nm, STOCK_STREAMS)
+    out["sessions"] = [{"stream": stream, "client": port,
+                        "camped": any(r["dir"] == "c2s" and nm(r) == "OP_Camp" for r in zone),
+                        "client_updates": sum(r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate" for r in zone),
+                        **camp_facts(app, zone, nm)}
+                       for (stream, port), zone in zone_sessions(rows, ("zone",))]
+    return out
+
+
+def l0_complete(facts: dict) -> bool:
+    """Both entries reached the zone and camped out of it."""
+    sessions = facts.get("sessions") or []
+    return len(sessions) == 2 and all(s["camped"] and s.get("camp_to_logout_s") is not None for s in sessions)
+
+
 def sequence(zone: list[dict], nm, target, out: dict, logout_t) -> list[str]:
     """The required events from the final target to the logout, in time order, with the client's payloads:
     the target (and native's health reply), every OP_AutoAttack, the death set, OP_Camp and OP_Logout (and

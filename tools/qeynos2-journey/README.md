@@ -372,6 +372,32 @@ compared with the references' same round: one round by default, two with `--relo
 
 A native run should list no differences.
 
+#### L0: idle, camp and enter again (central-00d6.2.1)
+
+`stock-run --l0` is the real client's record for the client core's first level (central-00d6.2). One client
+logs in and enters Qeynos2. It then gives no input for about 60 s from the zone-in line, camps, and enters again
+from character select. It idles the same way, camps again and quits to server select. `--l0` takes no other mode.
+It passes when the client reaches every step, the hold passes, and the transcript has two Qeynos2 sessions
+that camped and logged out (`stockcompare.l0_complete`). The facts (`stockcompare.l0_facts`) give each session's
+position update count and its camp-to-logout and return times. An l0 run reads no references and is not compared: the client core is compared with them
+(central-00d6.2.6).
+
+`--raw-datagrams` (any stock-run mode, or `run`) has the hold also keep every captured datagram in
+`output/evidence/raw-datagrams.jsonl`, and gives resent reliable rows their `copies` count
+([Transcripts](#transcripts)). Without it the transcript is as before.
+
+```sh
+scripts/qeynos2-journey stock-run --native BUNDLE --l0 --raw-datagrams
+```
+
+Promote passing native runs to `stock-client/references-l0/RUN_ID/` as for the other modes, and copy
+`raw-datagrams.jsonl` with them. The raw dump keeps login bodies and the first world packet. Brian approved that
+on 2026-12-06: the hold's password is random per run, and its account exists only in the hold's database, which is
+deleted with the hold. Keep the dump in run folders and never commit it. The references are three native runs
+recorded with `--raw-datagrams` on Stack 3f5c839 (native 34865907d): `20261207T020708Z-6e0cec`, `021242Z-b91542`
+and `021818Z-03b3c5`. Since then only a retry that those runs did not need has changed (the second Enter World
+click). What they show at the session layer is in the PR for central-00d6.2.1 (Stack #118).
+
 #### Zoning (central-5xob)
 
 `stock-run --zoning` checks one player crossing a zone line and back (Brian approved zoning, 2026-12-03):
@@ -975,6 +1001,10 @@ layers they came through (`zlib`/`uncompressed`, `combined`,
 (`stream`, `dir`, `reliable`, `seq`, `opcode`, `len`, `body` in hex), a
 session row (ACK, keepalive and so on), or a mark where the hold or a restart started.
 Login bodies and the first client world packet are redacted to their length.
+
+With `--raw-datagrams`, the hold also writes `output/evidence/raw-datagrams.jsonl`: one `{"t", "src", "dst",
+"payload"}` line per captured datagram, unredacted (`transcript.raw_lines`). Reliable app rows whose sequence
+was sent more than once then carry `copies`, the number of copies seen.
 
 ## Native comparison
 

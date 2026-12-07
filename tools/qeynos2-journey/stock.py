@@ -12,7 +12,8 @@ own instance under ``STATE_ROOT/stock-client/client2/`` (``instance``), which st
 One client with ``--zoning --relog`` or ``--zoning --restart`` hunts a field rat and re-enters the Hills.
 With two clients and ``--zoning`` (central-iezo), Clientab crosses into Qeynos Hills during Clientcd's fight in Qeynos2. Each
 client plays one fight; Clientcd camps in Qeynos2, and Clientab returns to Qeynos2 after its level-up and camps there
-(central-4ahh). Both refuse to start outside a loopback-only namespace, run
+(central-4ahh). ``stock-run --l0`` (central-00d6.2.1) idles in Qeynos2 without input, camps, enters again, idles and
+camps; ``--raw-datagrams`` keeps the hold's raw datagrams. Both refuse to start outside a loopback-only namespace, run
 eqgame.exe directly without LaunchPad.exe, and use software rendering in user space with their prepared binaries.
 """
 from __future__ import annotations
@@ -369,6 +370,9 @@ def stock_run(args) -> int:
     if (kick or retarget) and (two or zoning or args.relog or (kick and retarget)):
         raise H.UsageError("--kick and --target-change are one-client modes: not together, nor with --clients 2, "
                            "--zoning or --relog")
+    l0 = getattr(args, "l0", False)
+    if l0 and (two or zoning or args.relog or restart or shared or kick or retarget):
+        raise H.UsageError("--l0 is a one-client mode of its own (only --raw-datagrams goes with it)")
     hunt = zoning and not two and (args.relog or restart)
     hunt_cap = args.fight_cap if hunt else None
     if two and args.relog and not zoning:
@@ -389,8 +393,11 @@ def stock_run(args) -> int:
         suffix = "-kick" if kick else "-target-change"
     if restart:
         suffix += "-restart"
+    if l0:
+        suffix = "-l0"
     reference_dir = root / f"references{suffix}"
-    found = sorted(p for p in reference_dir.glob("*") if (p / "transcript.jsonl").is_file())
+    # l0 references are for the client core (central-00d6.2.6): an l0 stock-run reads and compares none.
+    found = [] if l0 else sorted(p for p in reference_dir.glob("*") if (p / "transcript.jsonl").is_file())
     roster = read_roster(found[0]) if found else None
     for directory in found[1:]:
         other = read_roster(directory)
@@ -416,7 +423,7 @@ def stock_run(args) -> int:
         parsed = [(p, SC.facts(p / "transcript.jsonl", names, args.fight_cap, roster)) for p in found]
         eligible = [(p, f) for p, f in parsed if len(f.get("rounds", [])) >= rounds]
     references = [p for p, _ in eligible]
-    if not args.native and not eligible:
+    if not args.native and not eligible and not l0:
         required = ("reaches the shared kill and mid-entry respawn" if shared else "plays the two-client zoning paths" if two_zoning else "plays the zoning path" if zoning
                     else "has two clients" if two else f"plays {rounds} round(s)")
         raise H.UsageError(f"no native reference in {reference_dir} {required}: a Rust run is compared "
@@ -426,7 +433,7 @@ def stock_run(args) -> int:
     evidence = {n: out / ("client" if n == 1 else f"client{n}") for n in clients}
     for n in clients:
         evidence[n].mkdir(parents=True, mode=0o700)
-        reset_game(instance(root, n), loot=shared or two_zoning or not (two or zoning))
+        reset_game(instance(root, n), loot=shared or two_zoning or not (two or zoning or l0))
     if two:
         (out / "barrier").mkdir(mode=0o700)
     server = (["--native", args.native] if args.native else
@@ -438,6 +445,8 @@ def stock_run(args) -> int:
         hold_argv.append("--second-account")
     if zoning:
         hold_argv.append("--zoning")
+    if getattr(args, "raw_datagrams", False):
+        hold_argv.append("--raw-datagrams")
     if args.native:
         hold_argv += ["--maps", args.maps]
     prepared = json.loads((root / "prepared.json").read_text())
@@ -455,6 +464,10 @@ def stock_run(args) -> int:
         result["zoning"] = True
     if shared:
         result["shared_fight"] = True
+    if l0:
+        result["l0"] = True
+    if getattr(args, "raw_datagrams", False):
+        result["raw_datagrams"] = True
     hold = subprocess.Popen(hold_argv, stdout=subprocess.PIPE, stderr=open(out / "hold.stderr", "wb"), text=True)
     run_dir, docker = None, None
     container = {n: f"eqemu-stock-client-{out.name}" + ("" if n == 1 else f"-{n}") for n in clients}
@@ -499,6 +512,8 @@ def stock_run(args) -> int:
                 argv += ["--env", "KICK=1" if kick else "TARGET_CHANGE=1"]
             if zoning and n == 1:
                 argv += ["--env", "ZONING=1"]
+            if l0:
+                argv += ["--env", "L0=1"]
             argv += ["--entrypoint", "/stock/session.sh", args.image]
             result["client_argv" if n == 1 else f"client{n}_argv"] = argv
             sessions[n] = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -540,7 +555,9 @@ def stock_run(args) -> int:
     hold_result = H.read_guest_json(run_dir / "result.json") if run_dir else None
     result["hold_status"] = (hold_result or {}).get("status")
     transcript = run_dir / "output/evidence/transcript.jsonl" if run_dir else None
-    if transcript and transcript.is_file() and roster is None:
+    if transcript and transcript.is_file() and l0:
+        result["facts"] = SC.l0_facts(transcript, names)
+    elif transcript and transcript.is_file() and roster is None:
         roster = read_roster(transcript.parent)  # first native run, before promotion
     if transcript and transcript.is_file() and two:
         rows = [json.loads(line) for line in transcript.read_text().splitlines()]
@@ -552,7 +569,7 @@ def stock_run(args) -> int:
         result["facts"] = facts
         compare = SC.compare_shared if shared else SC.compare_two_zoning if two_zoning else SC.compare_two
         result["differences"] = compare(facts, [f for _, f in eligible])
-    elif transcript and transcript.is_file():
+    elif transcript and transcript.is_file() and not l0:
         facts = SC.zoning_facts(transcript, names, roster, hunt_cap) if zoning else SC.facts(transcript, names, args.fight_cap, roster)
         result["facts"] = facts
         refs = [f for _, f in eligible]
@@ -576,6 +593,10 @@ def stock_run(args) -> int:
     elif hunt:
         if (client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
                 and hunt_complete(result.get("facts") or {})):
+            result["status"] = "PASS"
+    elif l0:
+        if (client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
+                and SC.l0_complete(result.get("facts") or {})):
             result["status"] = "PASS"
     elif zoning:
         facts = result.get("facts") or {}

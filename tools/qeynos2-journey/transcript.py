@@ -56,13 +56,25 @@ without one. ``framing`` lists the layers it came through, outermost first:
 ``uncompressed`` (the compression flag), ``combined`` (``00 03``),
 ``reliable`` or ``fragment`` (``00 09``-``00 10``), and ``app_combined``
 (``00 19``). An assembled fragment's ``crc`` is ``bad`` if any piece's is,
-and it records ``fragments``, the number of pieces.
+and it records ``fragments``, the number of pieces. With ``--raw-datagrams``,
+reliable app rows also record ``copies`` when their sequence appeared more than
+once (the maximum over fragment pieces): the resend count. Without it the rows
+are as before the switch existed.
 
 ``t`` is seconds since capture start. ``stream`` is ``login``, ``world`` or
 ``zone`` by server port, and ``dir`` is ``c2s`` or ``s2c``.
+
+With the hold's ``--raw-datagrams`` switch (central-00d6.2.1) the guest also
+writes ``raw-datagrams.jsonl`` (``raw_lines``): one ``{"t", "src", "dst",
+"payload"}`` object per captured datagram, in capture order, ``t`` in seconds
+since capture start to the microsecond and ``payload`` the whole UDP payload
+in hex. Nothing in it is redacted: login bodies and the first world packet
+stay (Brian, 2026-12-06: the password is random per run and the account
+exists only in the hold's database, deleted with the hold). It stays in the run folder and is never committed.
 """
 from __future__ import annotations
 
+import json
 import socket
 import struct
 import threading
@@ -86,8 +98,9 @@ SESSION_NAMES = {0x01: "session_request", 0x02: "session_response", 0x05: "sessi
 class Capture:
     """Keeps (t, src_port, dst_port, payload) for every UDP datagram touching ``ports``."""
 
-    def __init__(self, ports: dict[int, str], max_datagrams: int = MAX_DATAGRAMS):
+    def __init__(self, ports: dict[int, str], max_datagrams: int = MAX_DATAGRAMS, copies: bool = False):
         self.ports = dict(ports)
+        self.copies = copies
         self.max_datagrams = max_datagrams
         self.started = time.monotonic()
         self.datagrams: list[tuple[float, int, int, bytes]] = []
@@ -143,10 +156,16 @@ class Capture:
             self.error = f"capture dropped {self.dropped} frames"
         self._socket.close()
         with self._lock:
-            rows = decode(self.datagrams, self.ports)
+            rows = decode(self.datagrams, self.ports, self.copies)
             rows += [{"layer": "mark", "t": round(t, 4), "milestone": m} for t, m in self.marks]
         rows.sort(key=lambda r: r["t"])
         return rows
+
+
+def raw_lines(datagrams) -> str:
+    """The raw dump's text for datagrams [(t, src, dst, payload)] (see the module docstring)."""
+    return "".join(json.dumps({"t": round(t, 6), "src": src, "dst": dst, "payload": payload.hex()},
+                              separators=(",", ":")) + "\n" for t, src, dst, payload in datagrams)
 
 
 def _decompress(data: bytes, offset: int, framing: list) -> bytes:
@@ -202,12 +221,14 @@ class _Session:
         self.encode_key = 0  # seeds the CRC
         self.crc = 0
         self.passes = (0, 0)
+        self.duplicates = {}  # (direction, channel, seq) -> copies after the first
         # (direction, channel) -> seq -> (t, kind, data, framing, crc) of the first copy
         self.reliable: dict[tuple[str, int], dict[int, tuple]] = {}
 
 
-def decode(datagrams, ports: dict[int, str]) -> list[dict]:
-    """Pure: datagrams [(t, src, dst, payload)] to transcript rows (see the module docstring)."""
+def decode(datagrams, ports: dict[int, str], copies: bool = False) -> list[dict]:
+    """Pure: datagrams [(t, src, dst, payload)] to transcript rows (see the module docstring). ``copies`` adds the
+    resend count, which only a ``--raw-datagrams`` hold asks for."""
     sessions: dict[tuple, _Session] = {}  # the current session per (client port, server port)
     every: list[_Session] = []
     rows: list[dict] = []
@@ -236,8 +257,12 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
             seq = int.from_bytes(data[2:4], "big")
             channel = (op - 0x09) % 4
             kind = "packet" if op <= 0x0c else "fragment"
-            session.reliable.setdefault((stream_dir, channel), {}).setdefault(
-                seq, (t, kind, data[4:], framing + ["reliable" if kind == "packet" else "fragment"], base["crc"]))
+            packets = session.reliable.setdefault((stream_dir, channel), {})
+            if seq in packets:
+                key = (stream_dir, channel, seq)
+                session.duplicates[key] = session.duplicates.get(key, 0) + 1
+            else:
+                packets[seq] = (t, kind, data[4:], framing + ["reliable" if kind == "packet" else "fragment"], base["crc"])
         else:
             rows.append({**base, "layer": "session", "t": t,
                          "kind": SESSION_NAMES.get(op, f"0x{op:02x}"), "len": len(data), "framing": framing})
@@ -327,6 +352,10 @@ def decode(datagrams, ports: dict[int, str]) -> list[dict]:
                     seq, data, framing, crcs, pending = pending[0], bytes(pending[2]), pending[3], pending[4], None
                     crc = "bad" if "bad" in crcs else crcs[0]
                     extra = {"fragments": len(crcs)}
+                duplicates = max(session.duplicates.get((direction, channel, piece), 0)
+                                 for piece in range(seq, seq + extra.get("fragments", 1)))
+                if duplicates and copies:
+                    extra["copies"] = 1 + duplicates
                 if data[:2] == b"\x00\x19":
                     framing = framing + ["app_combined"]
                 for opcode, body, zero in _app(data):
