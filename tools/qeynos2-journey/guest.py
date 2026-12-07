@@ -93,6 +93,7 @@ class Journey:
         self.evidence_dir = self.out / "evidence"
         self.server_bin = args.server
         self.zoning = getattr(args, "zoning", False)
+        self.single_client_zoning = self.zoning and not HOLD_FILE_2.is_file()
         self.raw_datagrams = getattr(args, "raw_datagrams", False)  # also write evidence/raw-datagrams.jsonl
         self.hold_address = getattr(args, "hold_address", F.HOLD_ADDRESS)  # a --sealed hold: 127.0.0.1
         self.result = {
@@ -247,7 +248,8 @@ class Journey:
     # ---- helpers for journey steps --------------------------------------
     def start_server(self, name: str) -> tuple[Child, object]:
         env = {**os.environ, F.RUST_PUBLIC_HOST_ENV: self.hold_address}
-        server = Child(name, [self.server_bin, F.SERVER_MODE, str(self.credentials), str(self.state_dir)],
+        mode = F.ZONING_SERVER_MODE if self.single_client_zoning else F.SERVER_MODE
+        server = Child(name, [self.server_bin, mode, str(self.credentials), str(self.state_dir)],
                        self.logs / f"{name}.log", env=env)
         self.children.append(server)
 
@@ -301,7 +303,9 @@ class Journey:
         self.state_dir.mkdir(mode=0o700)
         start, heading, outcome = F.SEED_XYZ, F.SEED_HEADING, "seeded"
         if self.zoning:
-            start, heading, outcome = F.ZONING_START_XYZ, F.ZONING_START_HEADING, "ok"
+            start, heading = F.ZONING_START_XYZ, F.ZONING_START_HEADING
+        if self.zoning and not self.single_client_zoning:
+            outcome = "ok"
             x, y, z = start
             pose = self.state_dir / F.POSE_FILE
             pose.write_text(f"{F.POSE_FORMAT} {F.CHARACTER} {F.ZONE_ID} {x:g} {y:g} {z:g} {heading} 0\n")
@@ -316,7 +320,7 @@ class Journey:
         self.hold_watch = [server]
         ev["load"] = load.raw
         require(load.outcome == outcome,
-                "zoning pose file did not report load ok" if self.zoning else
+                "two-client zoning pose file did not report load ok" if outcome == "ok" else
                 "empty state directory did not report load seeded")
         require(load.character == F.CHARACTER and load.zone == F.ZONE_ID
                 and load.xyz == start and load.heading == heading,

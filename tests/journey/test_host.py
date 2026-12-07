@@ -511,6 +511,31 @@ class NativeVariants(unittest.TestCase):
                                   hold_address="127.0.0.1")
         self.assertEqual(native.NativeJourney(args).address, "127.0.0.1")
 
+    def test_rust_zoning_start(self):
+        import guest
+
+        for two, mode, outcome in ((False, F.ZONING_SERVER_MODE, "seeded"), (True, F.SERVER_MODE, "ok")):
+            with self.subTest(two=two), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                second = root / "hold2.json"
+                if two:
+                    second.write_text(json.dumps({"account": "second", "password": "p2"}))
+                login, world, zone = F.NATIVE_PORTS
+                endpoints = argparse.Namespace(raw="", zone_id=F.ZONE_ID, login=login, world=world, zone=zone)
+                load = argparse.Namespace(raw="", outcome=outcome, character=F.CHARACTER, zone=F.ZONE_ID,
+                                          xyz=F.ZONING_START_XYZ, heading=F.ZONING_START_HEADING)
+                with mock.patch.object(guest, "HOLD_FILE_2", second):
+                    journey = guest.Journey(argparse.Namespace(output=tmp, server="/s", zoning=True))
+                    journey.hold_login = lambda: ("first", "p1")
+                    journey.wait = mock.Mock(return_value=(endpoints, load))
+                    journey.start_transcript = mock.Mock()
+                    with mock.patch.object(guest, "Path", return_value=root / "private"), mock.patch.object(
+                        guest, "Child"
+                    ) as child:
+                        journey.m_server_start({})
+                self.assertEqual(child.call_args.args[1][1], mode)
+                self.assertEqual((root / "state" / F.POSE_FILE).is_file(), two)
+
     def test_a_two_client_rust_hold_gives_the_server_both_accounts(self):
         import guest  # noqa: E402
         with tempfile.TemporaryDirectory() as tmp:
