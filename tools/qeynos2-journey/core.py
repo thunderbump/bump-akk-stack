@@ -1,0 +1,276 @@
+"""The client core's L0 in the sealed hold (central-00d6.2.6): ``core-run`` and ``core-diff``.
+
+``core-run`` starts a sealed hold (``run --sealed --raw-datagrams``, native or Rust) and joins one container to its
+network namespace, as stock-run joins the stock client. The container runs the journey image, read-only, with no
+game files: the core binary at ``/core/client`` (read-only), the hold's ``/hold.json`` (read-only) and ``/out``.
+``core/session.sh`` refuses anything but a loopback-only namespace (exit 3), then runs
+``/core/client --hold /hold.json --login 127.0.0.1:5999 --events /out/events.jsonl``. The binary's contract
+(central-00d6.2.7) is in the README. The run passes when the binary exits 0, the hold passes, the transcript has two
+Qeynos2 sessions that camped (``stockcompare.l0_complete``) and core-diff passes.
+
+``core-diff`` compares one transcript's client-to-server rows with ``references-l0``, under compare's rules and
+differences file (``compare.differences``, ``compare.verdicts``), plus:
+
+* session-layer counts (phase ``session``, group ``STREAM/c2s/session``, opcode the session kind, or ``resent`` for
+  reliable rows sent more than once), each within the references' range;
+* send intervals (kind ``interval``): the median gap of each client opcode every reference sends at least
+  ``PERIODIC_MIN`` times in the gameplay phase, and of the statistics requests (``session_stats_request_first``,
+  the first gap of each session, and ``session_stats_request``, the later ones), within the references' range
+  widened by ``INTERVAL_SLACK_S``.
+"""
+from __future__ import annotations
+
+import collections
+import json
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import compare as C
+import host as H
+import stock
+import stockcompare as SC
+
+PHASES = C.PHASES + ("session",)
+KINDS = C.KINDS + ("interval",)
+PERIODIC_MIN = 10
+INTERVAL_SLACK_S = 0.05  # one frame at 20 fps: the real client's sends follow its frame rate
+SESSION_KINDS = ("session_request", "session_disconnect", "ack", "out_of_order_ack", "keepalive",
+                 "session_stats_request", "out_of_session")
+LOGIN = "127.0.0.1:5999"
+CLIENT_TIMEOUT = 600
+EXIT_NAMES = {0: "complete", 1: "failure", 2: "usage", 3: "network refused", 10: "login refused",
+              11: "missing server packet", 12: "lost session", 101: "panic", 124: "timeout"}
+SESSION_SCRIPT = H.HERE / "core/session.sh"
+
+
+def load(path: Path) -> list[dict]:
+    return [r for r in map(json.loads, Path(path).read_text().splitlines()) if r["layer"] != "mark"]
+
+
+def c2s_phases(rows: list[dict]) -> dict[str, list[dict]]:
+    """compare's phases (entry, gameplay, the second entry as relog), client-to-server rows only."""
+    return {k: [r for r in v if r["dir"] == "c2s"] for k, v in C.phases(rows, second_round=True).items()}
+
+
+def session_counts(rows: list[dict]) -> collections.Counter:
+    counts = collections.Counter((r["stream"], r["kind"]) for r in rows
+                                 if r["layer"] == "session" and r["dir"] == "c2s")
+    counts.update((r["stream"], "resent") for r in rows if r["dir"] == "c2s" and r.get("copies", 1) > 1)
+    return counts
+
+
+def gaps_median(times: list[float]) -> float | None:
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    return round(statistics.median(gaps), 4) if gaps else None
+
+
+def intervals(rows: list[dict], phases: dict[str, list[dict]], periodic: set[tuple] | None) -> dict[tuple, float]:
+    """(phase, group, opcode) -> median send gap. ``periodic`` limits the app opcodes; None keeps those sent at least
+    PERIODIC_MIN times (a reference's own)."""
+    out = {}
+    times = collections.defaultdict(list)
+    for r in phases["gameplay"]:
+        times[("gameplay", "/".join((r["stream"], "c2s", "reliable" if r["reliable"] else "unreliable")),
+               r["opcode"])].append(r["t"])
+    for key, ts in times.items():
+        if (key in periodic) if periodic is not None else len(ts) >= PERIODIC_MIN:
+            out[key] = gaps_median(ts)
+    stats = collections.defaultdict(list)
+    for r in rows:
+        if r["layer"] == "session" and r["dir"] == "c2s" and r["kind"] == "session_stats_request":
+            stats[(r["stream"], r["client"])].append(r["t"])
+    first, later = collections.defaultdict(list), collections.defaultdict(list)
+    for (stream, _), ts in stats.items():
+        gaps = [b - a for a, b in zip(ts, ts[1:])]
+        first[stream] += gaps[:1]
+        later[stream] += gaps[1:]
+    for name, found in (("session_stats_request_first", first), ("session_stats_request", later)):
+        for stream, gaps in found.items():
+            if gaps:
+                out[("session", f"{stream}/c2s/session", name)] = round(statistics.median(gaps), 4)
+    return out
+
+
+def counted(base: dict, op: str, value: int, samples: list[int]) -> dict | None:
+    """compare's count rule for one value against the references' samples."""
+    low, high = min(samples), max(samples)
+    if value == 0 and low > 0:
+        return {**base, "opcode": op, "kind": "missing", "native": [low, high], "rust": 0}
+    if high == 0 and value > 0:
+        return {**base, "opcode": op, "kind": "extra", "native": 0, "rust": value}
+    if not low <= value <= high:
+        return {**base, "opcode": op, "kind": "count", "native": [low, high], "rust": value}
+    return None
+
+
+def core_differences(run_rows: list[dict], references: list[list[dict]]) -> list[dict]:
+    """Every client-to-server difference between the run and the references (the run's values in ``rust``)."""
+    run, refs = c2s_phases(run_rows), [c2s_phases(rows) for rows in references]
+    out = C.differences(refs[0], run, refs[1:])
+    mine, theirs = session_counts(run_rows), [session_counts(rows) for rows in references]
+    for stream, kind in sorted(set(mine).union(*theirs)):
+        found = counted({"phase": "session", "group": f"{stream}/c2s/session"}, kind, mine[(stream, kind)],
+                        [t[(stream, kind)] for t in theirs])
+        if found:
+            out.append(found)
+    ref_intervals = [intervals(rows, phases, None) for rows, phases in zip(references, refs)]
+    shared = set.intersection(*(set(i) for i in ref_intervals))
+    run_intervals = intervals(run_rows, run, {k for k in shared if k[0] == "gameplay"})
+    for key in sorted(shared):
+        phase, group, op = key
+        low = min(i[key] for i in ref_intervals) - INTERVAL_SLACK_S
+        high = max(i[key] for i in ref_intervals) + INTERVAL_SLACK_S
+        value = run_intervals.get(key)
+        if value is None or not low <= value <= high:
+            out.append({"phase": phase, "group": group, "opcode": op, "kind": "interval",
+                        "native": [round(low, 4), round(high, 4)], "rust": value})
+    return out
+
+
+def reference_dirs(directory: Path, run_transcript: Path) -> list[Path]:
+    """Passing native l0 references, leaving out the run itself (a reference can be compared with the others)."""
+    out = []
+    for ref in sorted(p for p in Path(directory).iterdir() if p.is_dir()):
+        if (ref / "transcript.jsonl").resolve() == Path(run_transcript).resolve():
+            continue
+        manifest = json.loads((ref / "manifest.json").read_text())
+        if (manifest.get("server_kind"), manifest.get("status"), manifest.get("stock_mode")) != ("native", "PASS", "l0"):
+            raise ValueError(f"{ref}: need a passing native l0 reference")
+        out.append(ref)
+    if len(out) < 2:
+        raise ValueError("core-diff requires at least two native l0 references")
+    return out
+
+
+def diff(transcript: Path, reference_dir: Path, rows: list[dict]) -> dict:
+    refs = reference_dirs(reference_dir, transcript)
+    found, unused = C.verdicts(core_differences(load(transcript), [load(r / "transcript.jsonl") for r in refs]), rows)
+    return {"run": str(transcript), "references": [str(r) for r in refs], "differences": found,
+            "outcome_problems": [], "unused_rows": unused,
+            "passed": all(d["verdict"] not in ("UNLISTED", "AMBIGUOUS") for d in found)}
+
+
+def write_diff(report: dict, names: dict[str, str], output: Path) -> None:
+    H.write_json(output / "core-diff.json", report)
+    (output / "core-diff.md").write_text("# Client core against the real client's L0 references\n\n"
+                                         f"Run `{report['run']}`\n\n" + C.compare_table(report, names, "Core"))
+
+
+def read_rows(path) -> list[dict]:
+    return C.check_rows(json.loads(Path(path).read_text()), PHASES, KINDS)
+
+
+def command_core_diff(args) -> int:
+    try:
+        report = diff(Path(args.transcript), Path(args.references), read_rows(args.differences))
+    except (OSError, ValueError, KeyError) as error:
+        print(f"core-diff: {error}", file=sys.stderr)
+        return H.EXIT_USAGE
+    names = SC.opcode_names(args.opcodes) if args.opcodes else {}
+    Path(args.output).mkdir(parents=True, exist_ok=True)
+    write_diff(report, names, Path(args.output))
+    print(C.compare_table(report, names, "Core"), end="")
+    return H.EXIT_PASS if report["passed"] else H.EXIT_FAIL
+
+
+def client_command(args, ready: dict, name: str, evidence: Path) -> list[str]:
+    """The core's container: the hold's namespace, read-only, no game files (see the module docstring)."""
+    argv = ["docker", "--host", ready["docker_host"], "run", "--rm", "--name", name, "--label", ready["join_label"],
+            "--pull", "never", "--network", f"container:{ready['container']}", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges", *stock.CLIENT_LIMITS, "--cpus", "2", "--read-only",
+            "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777"]
+    for src, dst, readonly in ((Path(args.binary).resolve(), "/core/client", True), (SESSION_SCRIPT, "/session.sh", True),
+                               (Path(ready["hold"]), "/hold.json", True), (evidence, "/out", False)):
+        argv += ["--mount", f"type=bind,src={src},dst={dst}" + (",readonly" if readonly else "")]
+    return argv + ["--entrypoint", "/bin/sh", args.image, "/session.sh", LOGIN]
+
+
+def command_core_run(args) -> int:
+    if bool(args.native) == bool(args.server) or bool(args.server) != bool(args.server_revision):
+        raise H.UsageError("pass --native BUNDLE, or --server BIN --server-revision SHA")
+    try:  # a bad file fails before the hold starts
+        rows = read_rows(args.differences)
+    except (OSError, ValueError) as error:
+        raise H.UsageError(f"--differences: {error}") from error
+    root = stock.stock_root(args)
+    names = SC.opcode_names(root / "patch_RoF2.conf")
+    out = root / "core-runs" / f"{H.stamp()}-{'native' if args.native else 'rust'}"
+    evidence = out / "client"
+    evidence.mkdir(parents=True, mode=0o700)
+    name = "eqemu-core-" + out.name
+    server = (["--native", args.native, "--maps", args.maps] if args.native else
+              ["--server", args.server, "--server-revision", args.server_revision])
+    # run requires a stock client directory, which it only hashes for the manifest; nothing of it is mounted here.
+    hold_argv = [sys.executable, "-I", "-B", str(H.REPO / "scripts/qeynos2-journey"), "--state-root", args.state_root,
+                 "run", *server, "--sealed", "--raw-datagrams", "--stock-client", str(root / "game"),
+                 "--label", f"core-run-{out.name}"]
+    result = {"schema": "qeynos2-core-run/v1", "started_utc": H.utc(), "dir": str(out), "image": args.image,
+              "server": "native" if args.native else "rust", "server_revision": args.server_revision,
+              "binary": str(Path(args.binary).resolve()), "binary_sha256": H.sha256(Path(args.binary)),
+              "differences_file": str(Path(args.differences).resolve()), "status": "FAIL"}
+    hold = subprocess.Popen(hold_argv, stdout=subprocess.PIPE, stderr=open(out / "hold.stderr", "wb"), text=True)
+    run_dir = docker = None
+    try:
+        ready = json.loads(hold.stdout.readline() or "{}")
+        if "docker_host" not in ready:
+            raise H.EnvironmentFailure("the hold printed no sealed ready line; see hold.stderr")
+        run_dir = Path(ready["hold"]).parent.parent
+        result["hold_run"] = str(run_dir)
+        docker = ["docker", "--host", ready["docker_host"]]
+        stock.wait_for(lambda: stock.hold_running(run_dir), stock.HOLD_READY_TIMEOUT, "the hold milestone", hold)
+        argv = client_command(args, ready, name, evidence)
+        result["client_argv"] = argv
+        at = time.monotonic()
+        try:
+            code = subprocess.run(argv, timeout=CLIENT_TIMEOUT).returncode
+        except subprocess.TimeoutExpired:
+            code = 124
+        result.update(client_exit=code, client_exit_name=EXIT_NAMES.get(code, "unknown"),
+                      client_seconds=round(time.monotonic() - at, 3))
+    except H.EnvironmentFailure as error:
+        result["error"] = str(error)
+    finally:
+        if docker:
+            try:
+                subprocess.run([*docker, "rm", "-f", name], capture_output=True, timeout=60)
+            except subprocess.TimeoutExpired:
+                result["client_cleanup"] = "docker rm timed out"  # the hold's daemon stop removes it
+        if run_dir:
+            (run_dir / "output/hold-stop").touch()
+        try:
+            hold.communicate(timeout=stock.HOLD_EXIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            hold.terminate()
+            hold.communicate(timeout=120)
+        result["hold_exit"] = hold.returncode
+    hold_result = H.read_guest_json(run_dir / "result.json") if run_dir else None
+    result["hold_status"] = (hold_result or {}).get("status")
+    transcript = run_dir / "output/evidence/transcript.jsonl" if run_dir else None
+    events = evidence / "events.jsonl"
+    try:  # the contract's last line, as evidence: the binary's exit code decides
+        last = json.loads(events.read_text().splitlines()[-1])
+        result["exit_event"] = last if last.get("event") == "exit" else None
+    except (OSError, ValueError, IndexError, AttributeError):
+        result["exit_event"] = None
+    if transcript and transcript.is_file():
+        shutil.copyfile(transcript, out / "transcript.jsonl")
+        result["facts"] = SC.l0_facts(transcript, names)
+        try:
+            report = diff(transcript, root / "references-l0", rows)
+        except (OSError, ValueError, KeyError) as error:
+            result["diff_error"] = str(error)
+        else:
+            write_diff(report, names, out)
+            result["diff_passed"] = report["passed"]
+    if (result.get("client_exit") == 0 and result["hold_status"] == "PASS"
+            and SC.l0_complete(result.get("facts") or {}) and result.get("diff_passed")):
+        result["status"] = "PASS"
+    result["finished_utc"] = H.utc()
+    H.write_json(out / "core-result.json", result)
+    print(json.dumps({k: result.get(k) for k in ("status", "dir", "hold_run", "client_exit", "client_exit_name",
+                                                 "hold_status", "diff_passed")}, indent=1))
+    return H.EXIT_PASS if result["status"] == "PASS" else H.EXIT_FAIL

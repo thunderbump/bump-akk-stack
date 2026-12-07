@@ -31,3 +31,10 @@ rebuilds bf50825 with only build-timestamp differences and writes the hashes to
 `fixture.NATIVE_RELEASES` on the PR branch that moves the pin, and it runs in
 the journey from that branch. That PR's review covers the pin together with its
 proof runs.
+
+# Client core checks
+
+The client core's L0 (central-00d6.2) is checked against the real client's `references-l0`. Run
+`scripts/qeynos2-journey core-run --native BUNDLE` (or `--server BIN --server-revision SHA`)
+`--binary CORE --differences FILE`. The binary's contract and `core-diff` are in
+`tools/qeynos2-journey/README.md`. Its runs are queued through the Stack thread that owns the stock environment.
