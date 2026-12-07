@@ -19,8 +19,8 @@ camp, and what follows); all but gameplay are exact. On top of compare's rules i
 * session-layer counts (phase ``session``, group ``STREAM/c2s/session``, opcode the session kind, ``resent`` for
   reliable rows sent more than once, ``undecoded`` for client datagrams the transcript could not decode,
   ``crc_bad`` for client rows whose CRC failed, ``combined`` for combined datagrams (``00 03``) or
-  ``app_combined`` for application groups (``00 19``), the last two counted on the wire from the raw dump that
-  must sit beside each transcript (``framing_counts``)), each within the references' range;
+  ``app_combined`` for application groups (``00 19``), the last two read from the raw dump that must sit beside
+  each transcript (``framing_counts``)), each within the references' range;
 * send intervals (kind ``interval``): the median gap of each client opcode every reference sends at least
   ``PERIODIC_MIN`` times in the gameplay phase, and every gap between statistics requests
   (``session_stats_request_first``, the first gap of each session, and ``session_stats_request``, the later ones),
@@ -57,7 +57,8 @@ EXIT_NAMES = {0: "complete", 1: "failure", 2: "usage", 3: "network refused", 10:
               11: "missing server packet", 12: "lost session", 101: "panic", 124: "timeout"}
 SESSION_SCRIPT = H.HERE / "core/session.sh"
 RAW = "raw-datagrams.jsonl"
-RELIABLE = {bytes([op]) for op in range(0x09, 0x0d)}  # the reliable packet opcodes, 00 09 to 00 0c
+RELIABLE = tuple(bytes([op]) for op in range(0x09, 0x0d))  # reliable packets, 00 09 to 00 0c
+FRAGMENT = tuple(bytes([op]) for op in range(0x0d, 0x11))  # fragment pieces, 00 0d to 00 10
 
 
 def load(path: Path) -> list[dict]:
@@ -97,43 +98,64 @@ def session_counts(rows: list[dict]) -> collections.Counter:
 
 
 def framing_counts(raw: Path) -> collections.Counter:
-    """(stream, kind) -> the client's combined datagrams (``combined``, 00 03) and application groups
-    (``app_combined``, 00 19: alone, in a combined datagram or in a reliable packet) as they went on the wire, resends
-    included, from the hold's raw dump (``transcript.raw_lines``). CRCs are stripped and compression undone with the
-    session response's parameters, as ``transcript.decode`` does. An application group inside fragments is not
-    counted (the references send none)."""
+    """(stream, kind) -> the client's combined datagrams (``combined``, 00 03) as they went on the wire, resends
+    included, and its application groups (``app_combined``, 00 19), each reliable one once by its sequence as the
+    transcript sees it: alone, in a combined datagram, in a reliable packet or at the start of fragments. Read from the
+    hold's raw dump (``transcript.raw_lines``), decoded as ``transcript.decode`` does: a session request with a new
+    connect code starts a session, the session response sets the CRC and compression, and a datagram that does not
+    inflate is skipped (``decode`` makes it an undecoded row) unless it is the client's unencoded disconnect."""
     streams = dict(zip(F.NATIVE_PORTS, ("login", "world", "zone")))
     sessions, counts = {}, collections.Counter()
 
-    def walk(stream, data):
+    def walk(stream, session, data):
         if data[:2] == b"\x00\x03":
             at = 2
             while at < len(data):
-                walk(stream, data[at + 1:at + 1 + data[at]])
+                walk(stream, session, data[at + 1:at + 1 + data[at]])
                 at += 1 + data[at]
-        elif data[:2] == b"\x00\x19" or (data[:1] == b"\x00" and data[1:2] in RELIABLE and data[4:6] == b"\x00\x19"):
+        elif data[:2] == b"\x00\x19":
             counts[(stream, "app_combined")] += 1
+        elif data[:1] == b"\x00" and data[1:2] in RELIABLE + FRAGMENT and len(data) >= 4:
+            channel, seq = (data[1] - 0x09) % 4, int.from_bytes(data[2:4], "big")
+            seen, left = session["seen"].setdefault(channel, set()), session["left"]
+            if seq in seen:
+                return  # a resend: counted under resent
+            seen.add(seq)
+            if data[1:2] in RELIABLE:
+                body = data[4:]
+            elif left.get(channel, 0) > 0:  # a later piece of a fragmented packet
+                left[channel] -= len(data) - 4
+                return
+            else:  # the first piece: a u32 total length, then the packet's start
+                left[channel] = int.from_bytes(data[4:8], "big") - len(data[8:])
+                body = data[8:]
+            if body[:2] == b"\x00\x19":
+                counts[(stream, "app_combined")] += 1
 
     for line in Path(raw).read_text().splitlines():
         r = json.loads(line)
         payload, to_server = bytes.fromhex(r["payload"]), r["dst"] in streams
         key = (r["src"], r["dst"]) if to_server else (r["dst"], r["src"])
         if payload[:2] == b"\x00\x01":
-            sessions[key] = (0, (0, 0))
-        elif payload[:2] == b"\x00\x02" and len(payload) >= 15:
-            sessions[key] = (payload[10], (payload[11], payload[12]))
+            if key not in sessions or sessions[key]["code"] != payload[6:10]:  # a retry keeps its session
+                sessions[key] = {"code": payload[6:10], "crc": 0, "passes": (0, 0), "seen": {}, "left": {}}
+            continue
+        session = sessions.setdefault(key, {"code": b"", "crc": 0, "passes": (0, 0), "seen": {}, "left": {}})
+        if payload[:2] == b"\x00\x02" and len(payload) >= 15:
+            session.update(crc=payload[10], passes=(payload[11], payload[12]))
         elif to_server:
-            crc, passes = sessions.get(key, (0, (0, 0)))
+            crc = session["crc"]
             data = payload[:len(payload) - crc] if crc and payload[:2] != b"\x00\x1d" else payload
-            if 1 in passes:
+            if 1 in session["passes"]:
                 try:
                     data = T._decompress(data, 2 if data[:1] == b"\x00" else 1, [])
                 except zlib.error:
-                    pass  # the client's unencoded disconnect (transcript.decode)
+                    if not (data[:2] == b"\x00\x05" and data[2:6] == session["code"]):
+                        continue
             stream = streams[r["dst"]]
             if data[:2] == b"\x00\x03":
                 counts[(stream, "combined")] += 1
-            walk(stream, data)
+            walk(stream, session, data)
     return counts
 
 
@@ -353,6 +375,8 @@ def command_core_run(args) -> int:
         result["exit_event"] = None
     if transcript and transcript.is_file():
         shutil.copyfile(transcript, out / "transcript.jsonl")
+        if transcript.with_name(RAW).is_file():  # core-diff reads it beside the copy too
+            shutil.copyfile(transcript.with_name(RAW), out / RAW)
         result["facts"] = SC.l0_facts(transcript, names)
         try:
             report = diff(transcript, root / "references-l0", rows)

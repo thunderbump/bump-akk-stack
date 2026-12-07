@@ -461,9 +461,10 @@ All but `gameplay` are exact. On top of compare's rules it checks:
 - **Session counts:** phase `session`, group `STREAM/c2s/session`, opcode the session kind. Also counted:
   `resent`, reliable rows sent more than once (`copies`); `undecoded`, client datagrams the transcript could not
   decode; `crc_bad`, client rows whose CRC failed; `combined`, combined datagrams (`00 03`); and `app_combined`,
-  application groups (`00 19`). The last two are counted on the wire, resends included, from the
-  `raw-datagrams.jsonl` beside each transcript (core-run's hold and the references keep one; core-diff refuses a
-  transcript without it). Each must be within the references' range.
+  application groups (`00 19`). The last two are read from the `raw-datagrams.jsonl` beside each transcript:
+  core-run keeps one beside its copy, as the hold and the references do, and core-diff refuses a transcript without
+  it. Combined datagrams count as sent, resends included. A reliable group counts once by its sequence, including
+  one split across fragments; its resends are under `resent`. Each must be within the references' range.
 - **Send intervals:** kind `interval`. This is the median gap of each client opcode that every reference sends at
   least 10 times in `gameplay`, and every gap between statistics requests in a session
   (`session_stats_request_first`, then `session_stats_request`). Each must be within the references' range widened
