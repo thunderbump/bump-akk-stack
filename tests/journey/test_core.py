@@ -22,11 +22,12 @@ import stockcompare as SC  # noqa: E402
 UPDATE, ENTER = "0x7dfc", "0x1111"
 
 
-def l0_transcript(acks=3, update_gap=1.0, extra=(), resent=False, updates=12, second_zone=5, late_stats=0.0,
+def l0_transcript(acks=3, update_gap=1.0, extra=(), resent=False, updates=12, second_zone=5, late_stats=(0.0, 0.0),
                   undecoded=False, quit_body="02", bad_crc=False) -> list[dict]:
     """An l0 transcript's client rows: login, world, two zone entries that idle and camp, the world in between and
     the world login after the second camp (the quit).
-    ``second_zone`` is the second zone session's client port; ``late_stats`` delays its second statistics request."""
+    ``second_zone`` is the second zone session's client port; ``late_stats`` delays each zone session's second
+    statistics request."""
     rows, t = [], 0.0
 
     def session(stream, client, kind):
@@ -51,9 +52,9 @@ def l0_transcript(acks=3, update_gap=1.0, extra=(), resent=False, updates=12, se
             t += update_gap
             app("zone", zone, UPDATE, "%02x" % k, reliable=False)
             if k in (0, 1, 4):
-                t += late_stats if entry and k == 1 else 0
+                t += late_stats[entry] if k == 1 else 0
                 session("zone", zone, "session_stats_request")
-                t -= late_stats if entry and k == 1 else 0
+                t -= late_stats[entry] if k == 1 else 0
         if undecoded and entry:
             rows.append({"layer": "undecoded", "t": t, "stream": "zone", "dir": "c2s", "client": zone, "len": 3,
                          "reason": "incomplete fragment", "payload": "000d00"})
@@ -120,9 +121,21 @@ class CoreDiff(unittest.TestCase):
                          {("session", "zone/c2s/session", "undecoded", "extra")})
         for port in (3, 5):  # a second zone session on the first one's port is still its own session
             with self.subTest(port=port):
-                self.assertEqual(kinds(self.run_diff(l0_transcript(acks=4, second_zone=port, late_stats=1.0))),
+                self.assertEqual(kinds(self.run_diff(l0_transcript(acks=4, second_zone=port, late_stats=(0.0, 1.0)))),
                                  {("session", "zone/c2s/session", "session_stats_request_first", "interval"),
                                   ("session", "zone/c2s/session", "session_stats_request", "interval")})
+
+    def test_a_count_some_references_lack_and_gaps_that_cancel_out_are_still_checked(self):
+        kinds = lambda report: {(d["phase"], d["opcode"], d["kind"], str(d["rust"])) for d in report["differences"]}
+        # Statistics gaps of 1.2 s and 0.8 s average to the references' 1.0 s: each gap is checked.
+        self.assertEqual(kinds(self.run_diff(l0_transcript(acks=4, late_stats=(0.2, -0.2)))),
+                         {("session", "session_stats_request_first", "interval", "[0.8, 1.2]"),
+                          ("session", "session_stats_request", "interval", "[2.8, 3.2]")})
+        for name, extra in (("a", ()), ("b", ("0x2222",)), ("c", ("0x2222",))):
+            (self.refs / name / "transcript.jsonl").write_text(
+                "".join(json.dumps(r) + "\n" for r in l0_transcript(acks=3, extra=extra)))
+        self.assertEqual(kinds(self.run_diff(l0_transcript(acks=3, extra=["0x2222"] * 3))),
+                         {("gameplay", "0x2222", "count", "3")})
 
     def test_the_world_login_after_the_second_camp_is_compared_exactly(self):
         phases = core.c2s_phases(l0_transcript())

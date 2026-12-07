@@ -20,9 +20,9 @@ camp, and what follows); all but gameplay are exact. On top of compare's rules i
   reliable rows sent more than once, ``undecoded`` for client datagrams the transcript could not decode, or
   ``crc_bad`` for client rows whose CRC failed), each within the references' range;
 * send intervals (kind ``interval``): the median gap of each client opcode every reference sends at least
-  ``PERIODIC_MIN`` times in the gameplay phase, and of the statistics requests (``session_stats_request_first``,
-  the first gap of each session, and ``session_stats_request``, the later ones), within the references' range
-  widened by ``INTERVAL_SLACK_S``.
+  ``PERIODIC_MIN`` times in the gameplay phase, and every gap between statistics requests
+  (``session_stats_request_first``, the first gap of each session, and ``session_stats_request``, the later ones),
+  within the references' range widened by ``INTERVAL_SLACK_S``.
 """
 from __future__ import annotations
 
@@ -94,16 +94,17 @@ def gaps_median(times: list[float]) -> float | None:
     return round(statistics.median(gaps), 4) if gaps else None
 
 
-def intervals(rows: list[dict], phases: dict[str, list[dict]], periodic: set[tuple] | None) -> dict[tuple, float]:
-    """(phase, group, opcode) -> median send gap. ``periodic`` limits the app opcodes; None keeps those sent at least
-    PERIODIC_MIN times (a reference's own)."""
+def intervals(rows: list[dict], phases: dict[str, list[dict]], periodic: set[tuple] | None) -> dict[tuple, tuple]:
+    """(phase, group, opcode) -> (shortest, longest) send gap: the median gap twice for an app opcode, and every
+    gap's bounds for the statistics requests, so no session's gap can hide behind another's. ``periodic`` limits the
+    app opcodes; None keeps those sent at least PERIODIC_MIN times (a reference's own)."""
     out = {}
     times = collections.defaultdict(list)
     for r in phases["gameplay"]:
         times[("gameplay", C.group_name(r), r["opcode"])].append(r["t"])
     for key, ts in times.items():
         if (key in periodic) if periodic is not None else len(ts) >= PERIODIC_MIN:
-            out[key] = gaps_median(ts)
+            out[key] = (gaps_median(ts),) * 2
     stats, sessions = collections.defaultdict(list), collections.Counter()
     for r in rows:  # one list per session: a session request starts the next, even on a reused port
         if r["layer"] == "session" and r["dir"] == "c2s" and r["kind"] == "session_request":
@@ -118,7 +119,7 @@ def intervals(rows: list[dict], phases: dict[str, list[dict]], periodic: set[tup
     for name, found in (("session_stats_request_first", first), ("session_stats_request", later)):
         for stream, gaps in found.items():
             if gaps:
-                out[("session", f"{stream}/c2s/session", name)] = round(statistics.median(gaps), 4)
+                out[("session", f"{stream}/c2s/session", name)] = (round(min(gaps), 4), round(max(gaps), 4))
     return out
 
 
@@ -138,13 +139,13 @@ def core_differences(run_rows: list[dict], references: list[list[dict]]) -> list
     """Every client-to-server difference between the run and the references (the run's values in ``rust``)."""
     run, refs = c2s_phases(run_rows), [c2s_phases(rows) for rows in references]
     out = C.differences(refs[0], run, refs[1:], APP_PHASES, EXACT_PHASES)
-    for phase in APP_PHASES:  # counts compare leaves unchecked: present in the run and every reference, out of range
+    for phase in APP_PHASES:  # counts compare leaves unchecked: in the run and a reference, out of the range
         mine = collections.Counter((C.group_name(r), r["opcode"]) for r in run[phase])
         theirs = [collections.Counter((C.group_name(r), r["opcode"]) for r in ref[phase]) for ref in refs]
         for group, op in sorted(mine):
             samples = [t[(group, op)] for t in theirs]
             exact = phase in EXACT_PHASES and group.endswith("/reliable")
-            if not exact and min(samples) > 0:
+            if not exact and max(samples) > 0:  # compare reports the run's missing and all-zero extra ones
                 found = counted({"phase": phase, "group": group}, op, mine[(group, op)], samples)
                 if found:
                     out.append(found)
@@ -159,12 +160,13 @@ def core_differences(run_rows: list[dict], references: list[list[dict]]) -> list
     run_intervals = intervals(run_rows, run, {k for k in shared if k[0] == "gameplay"})
     for key in sorted(shared):
         phase, group, op = key
-        low = min(i[key] for i in ref_intervals) - INTERVAL_SLACK_S
-        high = max(i[key] for i in ref_intervals) + INTERVAL_SLACK_S
+        low = min(i[key][0] for i in ref_intervals) - INTERVAL_SLACK_S
+        high = max(i[key][1] for i in ref_intervals) + INTERVAL_SLACK_S
         value = run_intervals.get(key)
-        if value is None or not low <= value <= high:
+        if value is None or not low <= value[0] <= value[1] <= high:
+            shown = value and (value[0] if value[0] == value[1] else list(value))
             out.append({"phase": phase, "group": group, "opcode": op, "kind": "interval",
-                        "native": [round(low, 4), round(high, 4)], "rust": value})
+                        "native": [round(low, 4), round(high, 4)], "rust": shown})
     return out
 
 

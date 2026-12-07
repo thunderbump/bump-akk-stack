@@ -458,19 +458,20 @@ its differences-file format (`compare.differences`, `compare.verdicts`). Its pha
 
 All but `gameplay` are exact. On top of compare's rules it checks:
 - **App counts** that compare leaves unchecked (the `gameplay` phase and unreliable rows): each must be within the
-  references' range.
+  references' range when the run or any reference sends that opcode.
 - **Session counts:** phase `session`, group `STREAM/c2s/session`, opcode the session kind. Also counted:
   `resent`, reliable rows sent more than once (`copies`); `undecoded`, client datagrams the transcript could not
   decode; and `crc_bad`, client rows whose CRC failed. Each must be within the references' range.
 - **Send intervals:** kind `interval`. This is the median gap of each client opcode that every reference sends at
-  least 10 times in `gameplay`, and of the statistics requests in each session (`session_stats_request_first`,
-  then `session_stats_request`). Each must be within the references' range widened by 0.05 s.
+  least 10 times in `gameplay`, and every gap between statistics requests in a session
+  (`session_stats_request_first`, then `session_stats_request`). Each must be within the references' range widened
+  by 0.05 s.
 
 Any difference not listed in the core's differences file (in the Rust repository) fails the report.
 
 Comparing each reference with the other two lists only bytes and ack counts. What varies across all three:
-- the checksum packets from byte 8 on;
-- `OP_ApproveWorld` bytes 8-89, 193-194, 254-255 and 257-258, in each world login;
+- the checksum packets from byte 8 on, in each world login;
+- `OP_ApproveWorld` bytes 8-89, 254-255 and 257-258 in each world login, plus 193-195 in the later two;
 - `OP_ZoneEntry` bytes 0-3 and 16-19;
 - `OP_QueryUCSServerStatus` bytes 0-1;
 - login acks (9-10) and zone acks (14-15).
