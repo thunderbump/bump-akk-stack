@@ -17,8 +17,9 @@ camp, and what follows); all but gameplay are exact. On top of compare's rules i
 * app counts outside compare's exact groups (the gameplay phase, unreliable rows), each within the references'
   range (compare itself checks only that they are present);
 * session-layer counts (phase ``session``, group ``STREAM/c2s/session``, opcode the session kind, ``resent`` for
-  reliable rows sent more than once, ``undecoded`` for client datagrams the transcript could not decode, or
-  ``crc_bad`` for client rows whose CRC failed), each within the references' range;
+  reliable rows sent more than once, ``undecoded`` for client datagrams the transcript could not decode,
+  ``crc_bad`` for client rows whose CRC failed, ``combined`` for combined datagrams (``00 03``) or
+  ``app_combined`` for application groups (``00 19``)), each within the references' range;
 * send intervals (kind ``interval``): the median gap of each client opcode every reference sends at least
   ``PERIODIC_MIN`` times in the gameplay phase, and every gap between statistics requests
   (``session_stats_request_first``, the first gap of each session, and ``session_stats_request``, the later ones),
@@ -86,6 +87,21 @@ def session_counts(rows: list[dict]) -> collections.Counter:
     counts.update((r["stream"], "resent") for r in rows if r["dir"] == "c2s" and r.get("copies", 1) > 1)
     counts.update((r["stream"], "undecoded") for r in rows if r["layer"] == "undecoded" and r["dir"] == "c2s")
     counts.update((r["stream"], "crc_bad") for r in rows if r["dir"] == "c2s" and r.get("crc") == "bad")
+    # Combined datagrams (00 03) and app groups (00 19), once each, not per packet inside: a combined datagram's rows
+    # share its time, and an app group's rows its reliable sequence (or time, outside one), within one session.
+    units, sessions = collections.defaultdict(set), collections.Counter()
+    for r in rows:
+        if r["dir"] != "c2s":
+            continue
+        session = (r["stream"], r["client"])
+        if r.get("kind") == "session_request":
+            sessions[session] += 1
+        framing, where = r.get("framing", ()), (r["client"], sessions[session])
+        if "combined" in framing:
+            units[(r["stream"], "combined")].add((*where, r["t"]))
+        if "app_combined" in framing:
+            units[(r["stream"], "app_combined")].add((*where, r["seq"] if r.get("reliable") else r["t"]))
+    counts.update({key: len(found) for key, found in units.items()})
     return counts
 
 

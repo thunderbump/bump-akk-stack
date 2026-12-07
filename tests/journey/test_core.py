@@ -152,6 +152,36 @@ class CoreDiff(unittest.TestCase):
         self.assertEqual({(d["phase"], d["opcode"], d["kind"], str(d.get("bytes"))) for d in report["differences"]},
                          {("quit", ENTER, "bytes", "[[0, 0]]"), ("session", "crc_bad", "extra", "None")})
 
+    def test_combined_datagrams_and_app_groups_count_once_each_per_session(self):
+        def row(t, client, *framing, seq=None, layer="app", kind=None):
+            return {"layer": layer, "t": t, "stream": "zone", "dir": "c2s", "client": client, "kind": kind,
+                    "reliable": seq is not None, "seq": seq, "framing": list(framing)}
+        rows = [row(0.0, 7, layer="session", kind="session_request"),
+                row(1.0, 7, "combined", layer="session", kind="ack"), row(1.0, 7, "combined", "reliable", seq=0),
+                row(1.0, 7, "combined", "reliable", "app_combined", seq=1),
+                row(1.0, 7, "combined", "reliable", "app_combined", seq=1),
+                row(2.0, 7, "app_combined"), row(2.0, 7, "app_combined"),
+                row(3.0, 7, layer="session", kind="session_request"),  # the same port again: a new session
+                row(4.0, 7, "reliable", "app_combined", seq=1), row(4.0, 7, "reliable", "app_combined", seq=1)]
+        counts = core.session_counts(rows)
+        self.assertEqual((counts[("zone", "combined")], counts[("zone", "app_combined")]), (1, 3))
+
+        def framed(rows, combine):  # each zone ack shares a combined datagram with the update before it
+            out = [dict(r) for r in rows]
+            for before, r in zip(out, out[1:]):
+                if combine and r.get("kind") == "ack" and before.get("opcode") == UPDATE:
+                    r["t"] = before["t"]
+                    for x in (before, r):
+                        x["framing"] = ["combined"]
+            return out
+        for name in ("a", "b", "c"):
+            (self.refs / name / "transcript.jsonl").write_text(
+                "".join(json.dumps(r) + "\n" for r in framed(l0_transcript(acks=3), True)))
+        self.assertEqual(self.run_diff(framed(l0_transcript(acks=3), True))["differences"], [])
+        self.assertEqual([(d["opcode"], d["kind"], d["native"], d["rust"])
+                          for d in self.run_diff(framed(l0_transcript(acks=3), False))["differences"]],
+                         [("combined", "missing", [2, 2], 0)])
+
     def test_a_reference_is_compared_with_the_others_and_two_are_needed(self):
         report = core.diff(self.refs / "b/transcript.jsonl", self.refs, [])
         self.assertEqual(report["references"], [str(self.refs / "a"), str(self.refs / "c")])

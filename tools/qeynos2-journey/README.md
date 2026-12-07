@@ -460,7 +460,9 @@ All but `gameplay` are exact. On top of compare's rules it checks:
   references' range when the run or any reference sends that opcode.
 - **Session counts:** phase `session`, group `STREAM/c2s/session`, opcode the session kind. Also counted:
   `resent`, reliable rows sent more than once (`copies`); `undecoded`, client datagrams the transcript could not
-  decode; and `crc_bad`, client rows whose CRC failed. Each must be within the references' range.
+  decode; `crc_bad`, client rows whose CRC failed; `combined`, combined datagrams (`00 03`); and `app_combined`,
+  application groups (`00 19`). The last two count each datagram or group once, not each packet inside it. Each
+  must be within the references' range.
 - **Send intervals:** kind `interval`. This is the median gap of each client opcode that every reference sends at
   least 10 times in `gameplay`, and every gap between statistics requests in a session
   (`session_stats_request_first`, then `session_stats_request`). Each must be within the references' range widened
@@ -473,7 +475,8 @@ Comparing each reference with the other two lists only bytes and ack counts. Wha
 - `OP_ApproveWorld` bytes 8-89, 254-255 and 257-258 in each world login, plus 193-195 in the later two;
 - `OP_ZoneEntry` bytes 0-3 and 16-19;
 - `OP_QueryUCSServerStatus` bytes 0-1;
-- login acks (9-10) and zone acks (14-15).
+- login acks (9-10) and zone acks (14-15);
+- combined datagrams: world 4-5 and zone 15-49 (login 5); zone app groups 20-24 (world 4).
 
 App counts never vary between references. Intervals: `OP_ClientUpdate` and `OP_FloatListThing` 1.017-1.026 s;
 statistics requests 10.01-10.03 s, then 30.01-30.02 s.
