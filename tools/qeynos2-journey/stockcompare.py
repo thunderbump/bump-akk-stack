@@ -375,6 +375,12 @@ def l0_facts(transcript: Path, names: dict[str, str]) -> dict:
     return out
 
 
+def l1_complete(facts: dict) -> bool:
+    """The one Qeynos2 entry reached the zone and camped out of it."""
+    sessions = facts.get("sessions") or []
+    return len(sessions) == 1 and sessions[0]["camped"] and sessions[0].get("camp_to_logout_s") is not None
+
+
 def l0_complete(facts: dict) -> bool:
     """Both entries reached the zone and camped out of it."""
     sessions = facts.get("sessions") or []
