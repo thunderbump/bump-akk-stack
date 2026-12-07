@@ -409,22 +409,32 @@ click). What they show at the session layer is in the PR for central-00d6.2.1 (S
 #### L1: walk, run, follow and say (central-00d6.4.1)
 
 `stock-run --l1` is the real client's record for the client core's L1 (central-00d6.4). One client enters Qeynos2
-once as Clientab, plays the steps below, camps and quits to server select. `--l1` takes no other mode.
+once as Clientab, plays the steps below, camps and quits to server select. `--l1` takes no other mode. There is no
+moving NPC and no slope (below), so it has no follow of a moving target and no slope step.
 
 The path was chosen from native's qeynos2.map (bf50825's map loader, placed models included). The ground near the
 spawn (-925, 1194) is one flat plane at Z 0. The only large wall nearby is the face at x = -1100, about 175 units
-west. The line y ≈ 1242 is clear between x -600 and that wall. There is no slope or step within 700 units; the nearest
+toward -x. The line y ≈ 1245 is clear between x -600 and that wall. Heading is 2048 units a circle, 0 is +y, motion
+is (sin, cos) of it, and the Right key lowers it (toward -x). There is no slope or step within 700 units; the nearest
 walkable ramp is about 1,260 units south, so the run has none. Every fixture spawn has path grid 0, so there is no
 moving NPC to follow.
 
 1. Settle: about 12 s at rest after the zone-in line.
 2. Walk: run off (Ctrl+R), walk north (heading 0) 4 s, rest 5 s.
-3. Turn: hold Right `TURN_QUARTER_S` for about a quarter turn (to east), rest 3 s, walk 3 s, rest 5 s.
-4. Run: run on (Ctrl+R), run 8 s east, rest 5 s.
+3. Turn: hold Left `TURN_QUARTER_S` (0.76 s) for about a quarter turn (to +x), rest 3 s, walk 3 s, rest 5 s.
+4. Run: run on (Ctrl+R), run 8 s toward +x, rest 5 s.
 5. Taps: three 0.3 s forward taps, 3 s apart.
-6. Wall: hold Right `TURN_HALF_S` for about a half turn (to west), run west `WALL_RUN_S` (the travel plus about
-   2 s against the wall), rest 5 s.
-7. Follow: Escape, `/target a_large_rat003` (spawn 10865, at (-928, 1279)), `/follow`, wait 25 s.
+6. Wall: hold Right `TURN_HALF_S` (1.30 s) for about a half turn (to -x), run `WALL_RUN_S` (18 s: the travel plus
+   about 2 s against the wall), rest 5 s.
+
+The turn times come from an exploration run: a Right hold of 1.017 s turned 754 units and one of 2.016 s turned 1698,
+about 945 units a second less 207 for the start.
+7. Approach: `/loc` (client-side, nothing sent), Escape, `/target a_large_rat003` (spawn 10865, standing at
+   (-928, 1279)), `/face`, then hold forward with run on for `(d - 9.9) / 29.9` s, `d` the distance from `/loc`, so
+   it stops about 9 units short. The exploration run measured 29.9 units/s steady, 8.6 lost in the start-up and about
+   9.4 coasted after release (a hold of T covers 29.9 T + 0.9). The client refuses `/follow` on an NPC ("You must
+   first target a group member to auto-follow."). `summary.txt` records `approach_from`, `approach_distance` and
+   `approach_hold`.
 8. Say: Escape, `/say Hello from L1`, `/target a_large_rat003`, `/say Hello from L1`.
 9. `/camp`, then quit.
 

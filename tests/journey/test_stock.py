@@ -1517,6 +1517,7 @@ class L1(unittest.TestCase):
         stub = """
 date(){ echo 7; }; sleep(){ echo "sleep $1" >> "$E/calls"; }; xdotool(){ echo "xdotool $*" >> "$E/calls"; }
 T(){ :; }; shot(){ :; }; waitfor(){ return 0; }; fail(){ echo "fail $1"; exit 1; }; leave(){ echo left >> "$E/calls"; }
+S(){ echo "$1" >> "$E/summary.txt"; }; chat(){ echo "[x] Your Location is 1245.00, -1097.75, 3.75"; }
 """
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, L1="1", TURN_QUARTER_S="0.9", TURN_HALF_S="1.8")
@@ -1524,18 +1525,21 @@ T(){ :; }; shot(){ :; }; waitfor(){ return 0; }; fail(){ echo "fail $1"; exit 1;
             self.assertEqual(run.returncode, 0)
             inputs = (Path(tmp) / "inputs.txt").read_text().splitlines()
             calls = (Path(tmp) / "calls").read_text().splitlines()
+            summary = (Path(tmp) / "summary.txt").read_text()
         toggle = ["7 key_down Control_L", "7 key_down r", "7 key_up r", "7 key_up Control_L"]
         up = ["7 key_down Up", "7 key_up Up"]
         self.assertEqual(inputs, [
-            *toggle, *up, "7 key_down Right", "7 key_up Right", *up, *toggle, *up, *up, *up, *up,
-            "7 key_down Right", "7 key_up Right", *up, "7 key Escape", "7 command /target a_large_rat003",
-            "7 command /follow", "7 key Escape", "7 command /say Hello from L1", "7 command /target a_large_rat003",
-            "7 command /say Hello from L1", "7 command /camp"])
+            *toggle, *up, "7 key_down Left", "7 key_up Left", *up, *toggle, *up, *up, *up, *up,
+            "7 key_down Right", "7 key_up Right", *up, "7 command /loc", "7 key Escape",
+            "7 command /target a_large_rat003", "7 command /face", *up, "7 key Escape", "7 command /say Hello from L1",
+            "7 command /target a_large_rat003", "7 command /say Hello from L1", "7 command /camp"])
+        # The approach: from (-1097.75, 1245.0) the rat is 173.1 away, so the hold is (173.1 - 9.9) / 29.9 = 5.46 s.
+        self.assertIn("approach_from=1245.00,-1097.75,3.75 approach_distance=173.1 approach_hold=5.46", summary)
+        approach = calls.index("xdotool keydown Up", calls.index("xdotool type --delay 60 /face"))
+        self.assertEqual(calls[approach + 1], "sleep 5.46")
         # The turn holds use the calibrated times; each logged key goes out right after its line.
-        self.assertIn("xdotool keydown Right", calls)
-        right = calls.index("xdotool keydown Right")
-        self.assertEqual(calls[right + 1], "sleep 0.9")
-        self.assertEqual(calls[calls.index("xdotool keydown Right", right + 1) + 1], "sleep 1.8")
+        self.assertEqual(calls[calls.index("xdotool keydown Left") + 1], "sleep 0.9")
+        self.assertEqual(calls[calls.index("xdotool keydown Right") + 1], "sleep 1.8")
         self.assertEqual(calls[-1], "left")
 
 

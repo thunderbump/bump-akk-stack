@@ -1115,7 +1115,7 @@ def parser() -> argparse.ArgumentParser:
                            "client's record for the client core")
     srun.add_argument("--l1", action="store_true",
                       help="one client (central-00d6.4.1): one Qeynos2 entry that walks, turns, runs, taps, runs into "
-                           "the x -1100 wall, follows a_large_rat003 and says a line, then camps and quits; inputs.jsonl "
+                           "the x -1100 wall, approaches a_large_rat003 and says a line, then camps and quits; inputs.jsonl "
                            "has every input on the capture's clock. Not compared: references-l1 is the client core's")
     srun.add_argument("--raw-datagrams", action="store_true",
                       help="run the hold with --raw-datagrams: every captured datagram, unredacted, in its "
