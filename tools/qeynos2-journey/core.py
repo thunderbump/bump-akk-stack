@@ -294,13 +294,33 @@ def command_core_diff(args) -> int:
     return H.EXIT_PASS if report["passed"] else H.EXIT_FAIL
 
 
-def client_command(args, ready: dict, name: str, evidence: Path) -> list[str]:
+def core_binary(args) -> tuple[Path, dict]:
+    """The binary core-run mounts and where it came from: ``--build``'s ``core_binary`` (a build-server folder or its
+    build.json), refused unless the file still has the recorded hash, or ``--binary`` as given."""
+    if args.binary:
+        return Path(args.binary).resolve(), {}
+    record_path = Path(args.build).expanduser()
+    record_path = record_path if record_path.is_file() else record_path / "build.json"
+    try:
+        build = json.loads(record_path.read_text())
+    except (OSError, ValueError) as error:
+        raise H.UsageError(f"--build: {error}") from error
+    found = build.get("core_binary")
+    if not found:
+        raise H.UsageError(f"--build {record_path}: build-server built no {H.CORE_PACKAGE} at {build.get('commit')}")
+    path = Path(found["path"])
+    if not path.is_file() or H.sha256(path) != found["sha256"]:
+        raise H.UsageError(f"--build {record_path}: {path} is missing or no longer matches its recorded sha256")
+    return path, {"build": str(record_path), "commit": build["commit"]}
+
+
+def client_command(args, binary: Path, ready: dict, name: str, evidence: Path) -> list[str]:
     """The core's container: the hold's namespace, read-only, no game files (see the module docstring)."""
     argv = ["docker", "--host", ready["docker_host"], "run", "--rm", "--name", name, "--label", ready["join_label"],
             "--pull", "never", "--network", f"container:{ready['container']}", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", *stock.CLIENT_LIMITS, "--cpus", "2", "--read-only",
             "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777"]
-    for src, dst, readonly in ((Path(args.binary).resolve(), "/core/client", True), (SESSION_SCRIPT, "/session.sh", True),
+    for src, dst, readonly in ((binary, "/core/client", True), (SESSION_SCRIPT, "/session.sh", True),
                                (Path(ready["hold"]), "/hold.json", True), (evidence, "/out", False)):
         argv += ["--mount", f"type=bind,src={src},dst={dst}" + (",readonly" if readonly else "")]
     return argv + ["--entrypoint", "/bin/sh", args.image, "/session.sh", LOGIN]
@@ -313,6 +333,7 @@ def command_core_run(args) -> int:
         rows = read_rows(args.differences)
     except (OSError, ValueError) as error:
         raise H.UsageError(f"--differences: {error}") from error
+    binary, built = core_binary(args)
     root = stock.stock_root(args)
     names = SC.opcode_names(root / "patch_RoF2.conf")
     out = root / "core-runs" / f"{H.stamp()}-{'native' if args.native else 'rust'}"
@@ -327,7 +348,7 @@ def command_core_run(args) -> int:
                  "--label", f"core-run-{out.name}"]
     result = {"schema": "qeynos2-core-run/v1", "started_utc": H.utc(), "dir": str(out), "image": args.image,
               "server": "native" if args.native else "rust", "server_revision": args.server_revision,
-              "binary": str(Path(args.binary).resolve()), "binary_sha256": H.sha256(Path(args.binary)),
+              "binary": str(binary), "binary_sha256": H.sha256(binary), "binary_build": built or None,
               "differences_file": str(Path(args.differences).resolve()), "status": "FAIL"}
     hold = subprocess.Popen(hold_argv, stdout=subprocess.PIPE, stderr=open(out / "hold.stderr", "wb"), text=True)
     run_dir = docker = None
@@ -339,7 +360,7 @@ def command_core_run(args) -> int:
         result["hold_run"] = str(run_dir)
         docker = ["docker", "--host", ready["docker_host"]]
         stock.wait_for(lambda: stock.hold_running(run_dir), stock.HOLD_READY_TIMEOUT, "the hold milestone", hold)
-        argv = client_command(args, ready, name, evidence)
+        argv = client_command(args, binary, ready, name, evidence)
         result["client_argv"] = argv
         at = time.monotonic()
         try:

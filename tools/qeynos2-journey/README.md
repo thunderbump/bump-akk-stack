@@ -58,6 +58,12 @@ the patch is applied to the export before building. `build.json` records its
 path and hash and records the unit test exit as `test_exit` without withholding
 the binary.
 
+The workspace's default members include the client core's crate (`crates/rof2-client`), so once a commit has its
+bin target (central-00d6.2.7) the same `cargo build` also makes `target/release/rof2-client`. When it does,
+build-server copies it to `rof2-client` beside the server's binary and records it in `build.json` as `core_binary`
+(path, sha256, bytes); a commit without the bin target records none. The build commands are unchanged.
+`core-run --build` takes the core binary from there.
+
 ## Native baseline
 
 The pinned native server is the reference for the Rust port (central-yzof).
@@ -406,8 +412,9 @@ click). What they show at the session layer is in the PR for central-00d6.2.1 (S
 that comparison alone, for any transcript.
 
 ```sh
-scripts/qeynos2-journey core-run --native BUNDLE --binary CORE --differences CORE_DIFFERENCES.json
-scripts/qeynos2-journey core-run --server BIN --server-revision FULL_SHA --binary CORE --differences FILE
+scripts/qeynos2-journey core-run --native BUNDLE --build BUILD_DIR --differences CORE_DIFFERENCES.json
+scripts/qeynos2-journey core-run --server BUILD_DIR/bump-eqemu-rust --server-revision FULL_SHA --build BUILD_DIR \
+  --differences FILE
 scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-client/references-l0 \
   --differences FILE --opcodes STATE_ROOT/stock-client/patch_RoF2.conf --output DIR
 ```
@@ -426,7 +433,10 @@ It passes when the binary exits 0, the hold passes, the transcript has two Qeyno
 (`stockcompare.l0_complete`) and core-diff passes. The binary is stopped after 600 s (exit 124).
 
 **The binary's contract** (central-00d6.2.7, agreed 2026-12-07):
-- It is built as build-server builds the Rust server, or statically, because it runs in the journey image.
+- build-server builds it with the server, from the same commit, and records its hash (`core_binary`).
+  `core-run --build BUILD_DIR` (a build-server folder or its `build.json`) mounts that binary after checking its
+  sha256, and records the build and commit. `--binary FILE` mounts any other binary instead (one of the two is
+  required). It runs in the journey image, so a hand-built one must be built the same way or statically.
 - It is called as `/core/client --hold /hold.json --login 127.0.0.1:5999 --events /out/events.jsonl`.
 - `/hold.json` holds `account`, `password` and optionally `character` (default `Clientab`). The binary never prints
   the password.

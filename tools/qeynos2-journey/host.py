@@ -829,8 +829,13 @@ def command_prepare_image(args) -> int:
     return EXIT_PASS if record["image_present"] and record["daemon_cleanup"]["complete"] else EXIT_ENVIRONMENT
 
 
+CORE_PACKAGE = "rof2-client"  # the client core's hold binary (central-00d6.2.7): package and bin target
+
+
 def command_build_server(args) -> int:
-    """Build and test one exact server commit offline, then copy out the binary."""
+    """Build and test one exact server commit offline, then copy out the binary, and the client core's binary when
+    the build made one (``core_binary`` in build.json, for core-run --build). The workspace's default members include
+    the core's crate, so the server's own ``cargo build`` builds its bin target once the commit has one."""
     state_root = Path(args.state_root).expanduser().resolve()
     repo = Path(args.repo).expanduser().resolve()
     try:
@@ -881,6 +886,12 @@ def command_build_server(args) -> int:
                 shutil.copyfile(binary, final)
                 final.chmod(0o500)
                 record["binary"] = file_identity(final)
+                made = out / "target/release" / CORE_PACKAGE  # a new output folder: only this build wrote it
+                if made.is_file():
+                    final_core = build_dir / CORE_PACKAGE
+                    shutil.copyfile(made, final_core)
+                    final_core.chmod(0o500)
+                    record["core_binary"] = file_identity(final_core)
                 tests = (out / "tests.log").read_text(errors="replace")
                 record["test_results"] = [l for l in tests.splitlines() if l.startswith("test result:")]
                 if patch:
@@ -900,7 +911,8 @@ def command_build_server(args) -> int:
             record["finished_utc"] = utc()
             record["exit_code"] = code
             write_json(build_dir / "build.json", record)
-    print(json.dumps({"exit_code": code, "binary": record.get("binary"), "commit": commit,
+    print(json.dumps({"exit_code": code, "binary": record.get("binary"), "core_binary": record.get("core_binary"),
+                      "commit": commit,
                       "build": str(build_dir / "build.json")}, indent=2))
     return code
 
@@ -1051,7 +1063,9 @@ def parser() -> argparse.ArgumentParser:
     crun.add_argument("--server-revision", help="the Rust binary's 40-character commit")
     crun.add_argument("--maps", default=stock.DEFAULT_MAPS, help="directory with qeynos2.map and qeynos2.wtr "
                       "(plus qeytoqrg.map and qeytoqrg.wtr for Rust; default: %(default)s)")
-    crun.add_argument("--binary", required=True, help="the core's hold binary (central-00d6.2.7 contract, README)")
+    core_binary = crun.add_mutually_exclusive_group(required=True)
+    core_binary.add_argument("--build", help="a build-server folder: its core_binary, checked against build.json")
+    core_binary.add_argument("--binary", help="override: any core hold binary (central-00d6.2.7 contract, README)")
     crun.add_argument("--differences", required=True, help="the core's listed differences (Rust repository)")
     crun.add_argument("--image", default=DEFAULT_IMAGE, help="the journey image the binary runs in")
     crun.set_defaults(func=core.command_core_run)
