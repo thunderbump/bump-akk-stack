@@ -26,8 +26,8 @@ class Inputs(unittest.TestCase):
         (self.root / "server").write_bytes(b"server-bytes")
         self.maps = self.root / "maps"
         self.maps.mkdir()
-        (self.maps / "qeynos2.map").write_bytes(b"map")
-        (self.maps / "qeynos2.wtr").write_bytes(b"wtr")
+        for name in F.PINNED_MAPS | F.ZONING_MAPS:
+            (self.maps / name).write_text(name)
         self.run_dir = self.root / "run"
         self.run_dir.mkdir()
 
@@ -48,7 +48,9 @@ class Inputs(unittest.TestCase):
         identity = host.stage_inputs(self.args(allow_unpinned_maps=True), self.run_dir)
         self.assertEqual(identity["server"]["sha256"], hashlib.sha256(b"server-bytes").hexdigest())
         self.assertEqual(identity["server"]["revision"], "abc")
-        self.assertNotIn("maps", identity)
+        self.assertEqual(set(identity["maps"]["files"]), F.PINNED_MAPS.keys() | F.ZONING_MAPS.keys())
+        for name in identity["maps"]["files"]:
+            self.assertEqual((self.run_dir / "inputs/maps" / name).read_text(), name)
         self.assertNotIn("client", identity)
         for name in host.HARNESS_FILES:
             self.assertTrue((self.run_dir / "harness" / name).is_file())
@@ -173,7 +175,7 @@ class RunVerdict(unittest.TestCase):
         root = Path(self.tmp.name)
         (root / "server").write_bytes(b"server")
         (root / "maps").mkdir()
-        for name in F.PINNED_MAPS:
+        for name in F.PINNED_MAPS | F.ZONING_MAPS:
             (root / "maps" / name).write_bytes(b"x")
         self.argv = ["--state-root", str(root / "state"), "run", "--server", str(root / "server"),
                      "--maps", str(root / "maps"), "--allow-unpinned-maps",
@@ -216,6 +218,7 @@ class RunVerdict(unittest.TestCase):
         code, result = self.run_with(guest=guest_result(names=names))
         self.assertEqual((code, result["status"]), (0, "PASS"))
         self.assertTrue(FakeDaemon.last.network)
+        self.assertEqual(FakeContainer.last_argv[FakeContainer.last_argv.index("--maps") + 1], "/inputs/maps")
         self.assertEqual((FakeContainer.last_network, FakeContainer.saw_hold_file), ("host", True))
         run_dir = next((self.root / "runs").glob("*"))
         self.assertFalse((run_dir / "inputs/hold.json").exists())
@@ -243,8 +246,6 @@ class RunVerdict(unittest.TestCase):
         stock.mkdir()
         for name in host.STOCK_CLIENT_FILES:
             (stock / name).write_bytes(name.encode())
-        for name in F.ZONING_MAPS:
-            (self.root / "maps" / name).write_bytes(b"hills")
         self.argv += ["--sealed", "--stock-client", str(stock), "--server-revision", "a" * 40,
                       "--second-account", "--zoning"]
         code, result = self.run_with(guest=guest_result(names=F.GUEST))
@@ -525,7 +526,7 @@ class NativeVariants(unittest.TestCase):
                 load = argparse.Namespace(raw="", outcome=outcome, character=F.CHARACTER, zone=F.ZONE_ID,
                                           xyz=F.ZONING_START_XYZ, heading=F.ZONING_START_HEADING)
                 with mock.patch.object(guest, "HOLD_FILE_2", second):
-                    journey = guest.Journey(argparse.Namespace(output=tmp, server="/s", zoning=True))
+                    journey = guest.Journey(argparse.Namespace(output=tmp, server="/s", maps="/m", zoning=True))
                     journey.hold_login = lambda: ("first", "p1")
                     journey.wait = mock.Mock(return_value=(endpoints, load))
                     journey.start_transcript = mock.Mock()
@@ -534,6 +535,7 @@ class NativeVariants(unittest.TestCase):
                     ) as child:
                         journey.m_server_start({})
                 self.assertEqual(child.call_args.args[1][1], mode)
+                self.assertEqual(child.call_args.kwargs["env"]["BUMP_EQEMU_RUST_MAPS"], "/m")
                 self.assertEqual((root / "state" / F.POSE_FILE).is_file(), two)
 
     def test_a_two_client_rust_hold_gives_the_server_both_accounts(self):
@@ -559,7 +561,7 @@ class NativeVariants(unittest.TestCase):
                     mock.patch.object(guest.T, "Capture") as capture:
                 capture.return_value.stop.return_value = [{"layer": "session", "t": 0.5, "account": "stockcap"}]
                 capture.return_value.configure_mock(datagrams=datagrams, dropped=0, rcvbuf=1, error=None)
-                journey = guest.Journey(argparse.Namespace(output=tmp, server="/s", raw_datagrams=raw))
+                journey = guest.Journey(argparse.Namespace(output=tmp, server="/s", maps="/m", raw_datagrams=raw))
                 journey.evidence_dir.mkdir()
                 journey.secrets = ["stockcap"]
                 journey.start_transcript(mock.Mock(login=5999, world=9000, zone=7000))

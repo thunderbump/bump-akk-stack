@@ -379,26 +379,28 @@ def stage_inputs(args, run_dir: Path) -> dict:
             raise UsageError("--server changed while copying")
         record["revision"] = args.server_revision
         identity["server"] = record
-    else:
-        if not args.maps:
-            raise UsageError("--native requires --maps")
-        maps = Path(args.maps).expanduser().resolve()
-        if not maps.is_dir():
-            raise UsageError(f"--maps {args.maps} is not a directory")
-        (inputs / "maps").mkdir(mode=0o700)
-        files = {}
-        pinned_maps = F.PINNED_MAPS | F.ZONING_MAPS if getattr(args, "zoning", False) else F.PINNED_MAPS
-        for name, pinned in pinned_maps.items():
-            source = maps / name
-            if not source.is_file():
-                raise UsageError(f"--maps lacks {name}")
-            store_input(source, inputs / "maps" / name, store, mode=0o400)
-            digest = sha256(inputs / "maps" / name)
-            files[name] = {"sha256": digest, "bytes": source.stat().st_size, "pinned": digest == pinned}
-        identity["maps"] = {"dir": str(maps), "files": files}
-        unpinned = [n for n, f in files.items() if not f["pinned"]]
-        if unpinned and not args.allow_unpinned_maps:
-            raise UsageError(f"maps differ from the pinned fixture: {unpinned} (pass --allow-unpinned-maps to run anyway)")
+    if not args.maps:
+        raise UsageError("run requires --maps")
+    maps = Path(args.maps).expanduser().resolve()
+    if not maps.is_dir():
+        raise UsageError(f"--maps {args.maps} is not a directory")
+    (inputs / "maps").mkdir(mode=0o700)
+    files = {}
+    pinned_maps = F.PINNED_MAPS
+    if not native or getattr(args, "zoning", False):
+        pinned_maps = pinned_maps | F.ZONING_MAPS
+    for name, pinned in pinned_maps.items():
+        source = maps / name
+        if not source.is_file():
+            raise UsageError(f"--maps lacks {name}")
+        store_input(source, inputs / "maps" / name, store, mode=0o400)
+        digest = sha256(inputs / "maps" / name)
+        files[name] = {"sha256": digest, "bytes": source.stat().st_size, "pinned": digest == pinned}
+    identity["maps"] = {"dir": str(maps), "files": files}
+    unpinned = [n for n, f in files.items() if not f["pinned"]]
+    if unpinned and not args.allow_unpinned_maps:
+        raise UsageError(f"maps differ from the pinned fixture: {unpinned} (pass --allow-unpinned-maps to run anyway)")
+    if native:
         identity["native"] = stage_native(Path(native).expanduser().resolve(), inputs / "native")
     harness = run_dir / "harness"
     harness.mkdir(mode=0o700)
@@ -653,7 +655,7 @@ def command_run(args) -> int:
                         else:
                             argv = (["python3", "-B", "-s", "-E",
                                      "/journey/guest.py", "--output", "/output",
-                                     "--server", "/inputs/server"]
+                                     "--server", "/inputs/server", "--maps", "/inputs/maps"]
                                     + (["--hold-address", "127.0.0.1"] if args.sealed else []))
                         if args.zoning:
                             argv.append("--zoning")
@@ -1018,7 +1020,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--server", help="Rust server executable")
     run.add_argument("--native", help="a prepare-native bundle: run the pinned native server instead of Rust")
     run.add_argument("--maps", help="directory with qeynos2.map and qeynos2.wtr "
-                     "(plus qeytoqrg.map and qeytoqrg.wtr with --zoning)")
+                     "(plus qeytoqrg.map and qeytoqrg.wtr for Rust or --zoning)")
     run.add_argument("--server-revision", help="full source revision the server was built from")
     run.add_argument("--label", help="free-form label recorded in the result")
     run.add_argument("--output-root", help="parent directory for the run directory")
@@ -1047,8 +1049,8 @@ def parser() -> argparse.ArgumentParser:
     crun.add_argument("--native", help="a prepare-native bundle")
     crun.add_argument("--server", help="a Rust server binary (build-server)")
     crun.add_argument("--server-revision", help="the Rust binary's 40-character commit")
-    crun.add_argument("--maps", default=stock.DEFAULT_MAPS, help="native only: qeynos2.map and qeynos2.wtr "
-                      "(default: %(default)s)")
+    crun.add_argument("--maps", default=stock.DEFAULT_MAPS, help="directory with qeynos2.map and qeynos2.wtr "
+                      "(plus qeytoqrg.map and qeytoqrg.wtr for Rust; default: %(default)s)")
     crun.add_argument("--binary", required=True, help="the core's hold binary (central-00d6.2.7 contract, README)")
     crun.add_argument("--differences", required=True, help="the core's listed differences (Rust repository)")
     crun.add_argument("--image", default=DEFAULT_IMAGE, help="the journey image the binary runs in")
@@ -1074,7 +1076,7 @@ def parser() -> argparse.ArgumentParser:
     srun.add_argument("--server", help="a Rust server binary (build-server)")
     srun.add_argument("--server-revision", help="the Rust binary's 40-character commit")
     srun.add_argument("--maps", default=stock.DEFAULT_MAPS, help="directory with qeynos2.map and qeynos2.wtr "
-                      "(plus qeytoqrg.map and qeytoqrg.wtr with --zoning; default: %(default)s)")
+                      "(plus qeytoqrg.map and qeytoqrg.wtr for Rust or --zoning; default: %(default)s)")
     srun.add_argument("--image", default=stock.DEFAULT_IMAGE, help="the stock-client image")
     srun.add_argument("--shared-fight", action="store_true",
                       help="fight the same Qeynos2 respawn with two clients (requires --clients 2)")

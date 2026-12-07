@@ -92,6 +92,7 @@ class Journey:
         self.logs = self.out / "logs"
         self.evidence_dir = self.out / "evidence"
         self.server_bin = args.server
+        self.maps = args.maps
         self.zoning = getattr(args, "zoning", False)
         self.single_client_zoning = self.zoning and not HOLD_FILE_2.is_file()
         self.raw_datagrams = getattr(args, "raw_datagrams", False)  # also write evidence/raw-datagrams.jsonl
@@ -247,7 +248,7 @@ class Journey:
 
     # ---- helpers for journey steps --------------------------------------
     def start_server(self, name: str) -> tuple[Child, object]:
-        env = {**os.environ, F.RUST_PUBLIC_HOST_ENV: self.hold_address}
+        env = {**os.environ, F.RUST_PUBLIC_HOST_ENV: self.hold_address, "BUMP_EQEMU_RUST_MAPS": self.maps}
         mode = F.ZONING_SERVER_MODE if self.single_client_zoning else F.SERVER_MODE
         server = Child(name, [self.server_bin, mode, str(self.credentials), str(self.state_dir)],
                        self.logs / f"{name}.log", env=env)
@@ -347,6 +348,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True)
     parser.add_argument("--server", required=True)
+    parser.add_argument("--maps", required=True)
     parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
                         help="hold only: the address the server advertises (127.0.0.1 for a sealed hold)")
     parser.add_argument("--zoning", action="store_true")

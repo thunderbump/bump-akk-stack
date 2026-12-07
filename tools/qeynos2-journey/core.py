@@ -241,11 +241,11 @@ def command_core_run(args) -> int:
     evidence = out / "client"
     evidence.mkdir(parents=True, mode=0o700)
     name = "eqemu-core-" + out.name
-    server = (["--native", args.native, "--maps", args.maps] if args.native else
+    server = (["--native", args.native] if args.native else
               ["--server", args.server, "--server-revision", args.server_revision])
     # run requires a stock client directory, which it only hashes for the manifest; nothing of it is mounted here.
     hold_argv = [sys.executable, "-I", "-B", str(H.REPO / "scripts/qeynos2-journey"), "--state-root", args.state_root,
-                 "run", *server, "--sealed", "--raw-datagrams", "--stock-client", str(root / "game"),
+                 "run", *server, "--maps", args.maps, "--sealed", "--raw-datagrams", "--stock-client", str(root / "game"),
                  "--label", f"core-run-{out.name}"]
     result = {"schema": "qeynos2-core-run/v1", "started_utc": H.utc(), "dir": str(out), "image": args.image,
               "server": "native" if args.native else "rust", "server_revision": args.server_revision,

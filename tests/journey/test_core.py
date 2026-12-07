@@ -283,7 +283,7 @@ class CoreRun(unittest.TestCase):
         self.listed.write_text("[]")
         code, result, hold_argv, *_ = self.play(server=("--server", "/s", "--server-revision", "a" * 40))
         self.assertEqual((code, result["server"]), (host.EXIT_PASS, "rust"))
-        self.assertNotIn("--maps", hold_argv)
+        self.assertEqual(hold_argv[hold_argv.index("--maps") + 1], stock.DEFAULT_MAPS)
 
 
 class Wrapper(unittest.TestCase):

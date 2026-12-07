@@ -1563,6 +1563,7 @@ class TwoZoningRun(unittest.TestCase):
                 self.assertTrue(result["zoning"])
                 if passed:
                     hold_argv, first, second = [call.args[0] for call in launch.call_args_list]
+                    self.assertEqual(hold_argv[hold_argv.index("--maps") + 1], self.args.maps)
                     for flag in ("--sealed", "--second-account", "--zoning"):
                         self.assertIn(flag, hold_argv)
                     for argv, env in ((first, {"PEER=Clientcd", "AFTER_PEER=0", "DISPLAY_NUM=99", "ZONING=1"}),
