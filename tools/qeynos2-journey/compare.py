@@ -8,15 +8,17 @@ import struct
 from pathlib import Path
 
 import stockcompare as SC
+from fixture import CHARACTER, CREATED_CHARACTER
 
 PHASES = ("entry", "gameplay", "relog")
+STEP_MODES = ("create", "death", "merchant")
 # RoF2 opcodes needed to identify sessions even without an optional names file.
 ZONE_ENTRY = "0x5089"
 READY = "0x345d"
 CAMP = "0x28ec"
 
 
-def phases(rows, second_round=False, restart_at=None):
+def phases(rows, second_round=False, restart_at=None, death=False):
     """Split one stock client's rows at its ClientReady and return to world after camp."""
     out = {phase: [] for phase in PHASES}
     phase = "entry"
@@ -32,6 +34,10 @@ def phases(rows, second_round=False, restart_at=None):
                 phase = "relog"
                 second_round = False
         if r.get("kind") == "session_request":
+            # Death crosses to the Hills, back to bind, then to the Hills corpse before camping.
+            if death and phase == "gameplay" and not camped and r["stream"] == "world":
+                previous_sessions = active_sessions.copy()
+                phase = "entry"
             previous_sessions.discard(session)
         active_sessions.add(session)
         if r["layer"] == "app":
@@ -100,10 +106,13 @@ def spawn_base(name: bytes) -> str:
 def spawn_volatile(row: dict) -> set[int]:
     """The spawn ID (ignored, the epic's rule) of a spawn body, and the self spawn's position words (compared by
     range in ``gameplay``). NPC positions stay exact, apart from the native noise floor."""
-    n = len(spawn_name(row))
+    name = spawn_name(row)
+    n = len(name)
     out = set(range(n + 1, n + 5))
-    if row["len"] == SELF_SPAWN_LENGTH:
-        out |= set(range(347, 367))
+    # Arelan's shorter name shifts the fixed self-spawn fields two bytes earlier.
+    shift = n - len(CHARACTER) if name == CREATED_CHARACTER.encode() else 0
+    if row["len"] == SELF_SPAWN_LENGTH + shift:
+        out |= set(range(347 + shift, 367 + shift))
     return out
 
 
@@ -181,7 +190,7 @@ def differences(native, rust, others, phases=PHASES, exact_phases=EXACT_PHASES) 
                 continue
             shared = {op: min(ca[op], cb[op]) for op in set(ca) & set(cb)}
             order_a, order_b = occurrences(a, shared), occurrences(b, shared)
-            if order_a != order_b:
+            if order_a != order_b and all(occurrences(ref, shared) == order_a for ref in samples):
                 out.append({**base, "opcode": None, "kind": "order", "native": [op for op, _ in order_a],
                             "rust": [op for op, _ in order_b]})
 
@@ -233,29 +242,37 @@ def differences(native, rust, others, phases=PHASES, exact_phases=EXACT_PHASES) 
     return out
 
 
-def self_spawn(rows: list[dict]) -> list[float] | None:
+def self_spawns(rows: list[dict], character: str) -> dict[tuple[str, int], list[float]]:
+    length = SELF_SPAWN_LENGTH + len(character) - len(CHARACTER)
+    visits = collections.Counter()
+    positions = {}
     for row in rows:
-        if (row["opcode"] == "0x5089" and row["dir"] == "s2c" and row["len"] == SELF_SPAWN_LENGTH
-                and spawn_name(row) == b"Clientab"):
-            return spawn_position(row)
-    return None
+        if (row["opcode"] == ZONE_ENTRY and row["dir"] == "s2c" and row["len"] == length
+                and spawn_name(row) == character.encode()):
+            zone = row["stream"]
+            visits[zone] += 1
+            positions[zone, visits[zone]] = spawn_position(row)
+    return positions
 
 
-def gameplay(native, rust, others):
+def gameplay(native, rust, others, character=CHARACTER):
     problems = []
-    n, r, *samples = [self_spawn(rows["entry"]) for rows in (native, rust, *others)]
-    if n is None or r is None:
-        if n != r:
-            problems.append(f"entry Clientab self spawn: native {n}, rust {r}")
-        return problems
-    for axis, (x, y) in enumerate(zip(n, r)):
-        def distance(value):
-            delta = abs(x - value)
-            return min(delta, 4096 - delta) if axis == 3 else delta
-        tolerance = HEADING_TOLERANCE if axis == 3 else POSITION_TOLERANCE
-        spread = max((distance(v[axis]) for v in samples if v), default=0)
-        if distance(y) > tolerance + spread:
-            problems.append(f"entry Clientab self spawn axis {axis}: native {x}, rust {y}, tolerance {tolerance + spread}")
+    baseline, actual, *samples = [self_spawns(rows["entry"], character) for rows in (native, rust, *others)]
+    for key in sorted(baseline.keys() | actual.keys()):
+        zone, visit = key
+        label = f"entry {character} self spawn ({zone} visit {visit})"
+        n, r = baseline.get(key), actual.get(key)
+        if n is None or r is None:
+            problems.append(f"{label}: native {n}, rust {r}")
+            continue
+        for axis, (x, y) in enumerate(zip(n, r)):
+            def distance(value):
+                delta = abs(x - value)
+                return min(delta, 4096 - delta) if axis == 3 else delta
+            tolerance = HEADING_TOLERANCE if axis == 3 else POSITION_TOLERANCE
+            spread = max((distance(ref[key][axis]) for ref in samples if key in ref), default=0)
+            if distance(y) > tolerance + spread:
+                problems.append(f"{label} axis {axis}: native {x}, rust {y}, tolerance {tolerance + spread}")
     return problems
 
 
@@ -357,9 +374,9 @@ def verdicts(found: list[dict], rows: list[dict]) -> tuple[list[dict], list[int]
     return diffs, [i for i in range(len(rows)) if i not in used]
 
 
-def compare(native, rust, others, rows) -> dict:
+def compare(native, rust, others, rows, character=CHARACTER) -> dict:
     diffs, unused = verdicts(differences(native, rust, others), rows)
-    problems = gameplay(native, rust, others)
+    problems = gameplay(native, rust, others, character)
     return {"differences": diffs, "outcome_problems": problems, "unused_rows": unused,
             "passed": not problems and all(d["verdict"] not in ("UNLISTED", "AMBIGUOUS") for d in diffs)}
 
@@ -402,26 +419,31 @@ def unlisted_rows(report: dict) -> list[dict]:
     return out
 
 
-def stock_phases(path, second_round, restart, reference=False):
+def stock_phases(path, second_round, restart, reference=False, mode="default"):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     mark = next((r["t"] for r in rows if r.get("milestone") == "restart"), None)
     if (mark is not None) != restart:
         raise ValueError(f"{path}: restart mark disagrees with requested mode")
-    mine = SC.split(rows, {ZONE_ENTRY: "OP_ZoneEntry"}, ["Clientab"])["Clientab"]
+    character = CREATED_CHARACTER if mode == "create" else CHARACTER
+    mine = SC.split(rows, {ZONE_ENTRY: "OP_ZoneEntry"}, [character])[character]
     # A zoning path can enter more than once before camp. Count entries after the first camp.
     camp = next((r["t"] for r in mine if r.get("opcode") == CAMP and r["dir"] == "c2s"), None)
     ready = [r for r in mine if r.get("opcode") == READY and r["dir"] == "c2s" and r["stream"] in SC.ZONE_STREAMS]
     later = [r for r in ready if camp is not None and r["t"] > camp]
-    if not ready or (len(later) != int(second_round) and not (reference and not second_round)):
-        raise ValueError(f"{path}: Clientab played different rounds")
-    if not second_round and camp is not None:
+    clip = not second_round and mode != "create"
+    if not ready or (len(later) != int(second_round) and not (reference and clip)):
+        raise ValueError(f"{path}: {character} played different rounds")
+    if clip and camp is not None:
         end = next((i for i, r in enumerate(mine) if r["t"] > camp and r["stream"] == "world"
                     and r.get("kind") == "session_request"), len(mine))
         mine = mine[:end]
-    return phases(mine, second_round, mark)
+    return phases(mine, second_round, mark, death=mode == "death")
 
 
 def stock_mode(result):
+    for mode in STEP_MODES:
+        if result.get(mode):
+            return mode
     if result.get("zoning") and (result.get("restart") or result.get("relog")):
         return "zoning-restart" if result.get("restart") else "zoning-relog"
     if result.get("restart"):
@@ -433,6 +455,16 @@ def stock_mode(result):
     return "zoning" if result.get("zoning") else "default"
 
 
+def reference_mode_matches(mode, declared):
+    if mode in STEP_MODES:
+        return declared == mode
+    if declared is None:
+        return True  # Older reference manifests did not record their mode.
+    if declared and mode not in ("zoning", "zoning-relog", "zoning-restart"):
+        declared = declared.removesuffix("-relog")
+    return declared == mode
+
+
 def command_compare(args) -> int:
     try:
         rows = check_rows(json.loads(Path(args.differences).read_text()))
@@ -442,23 +474,21 @@ def command_compare(args) -> int:
         if run["clients"] != 1:
             raise ValueError("compare requires a single-client stock run")
         mode = stock_mode(run)
-        options = (bool(run["relog"] or run.get("restart")), bool(run.get("restart")))
-        rust = stock_phases(Path(run["hold_run"]) / "output/evidence/transcript.jsonl", *options)
+        options = (bool(run["relog"] or run.get("restart") or run.get("merchant")), bool(run.get("restart")))
+        rust = stock_phases(Path(run["hold_run"]) / "output/evidence/transcript.jsonl", *options, mode=mode)
         directory = Path(args.references)
         references = []
         for ref in sorted(p for p in directory.iterdir() if p.is_dir()):
             manifest = json.loads((ref / "manifest.json").read_text())
-            declared = manifest.get("stock_mode")
-            if declared and mode not in ("zoning", "zoning-relog", "zoning-restart"):
-                declared = declared.removesuffix("-relog")
             if (manifest["server_kind"] != "native" or manifest["status"] != "PASS"
-                    or declared is not None and declared != mode):
+                    or not reference_mode_matches(mode, manifest.get("stock_mode"))):
                 raise ValueError(f"{ref}: need a passing native reference for {mode}")
-            references.append(stock_phases(ref / "transcript.jsonl", *options, reference=True))
+            references.append(stock_phases(ref / "transcript.jsonl", *options, reference=True, mode=mode))
         if len(references) < 2:
             raise ValueError("compare requires at least two native references")
         names = SC.opcode_names(Path(args.opcodes)) if args.opcodes else {}
-        report = compare(references[0], rust, references[1:], rows)
+        character = CREATED_CHARACTER if mode == "create" else CHARACTER
+        report = compare(references[0], rust, references[1:], rows, character)
     except (OSError, ValueError, KeyError, TypeError, StopIteration, struct.error) as error:
         print(f"compare: {error}")
         return 2

@@ -1312,6 +1312,170 @@ fail(){{ echo "step=$1"; exit 1; }}
                 self.assertIn(expected, stock.report(result))
 
 
+class PlayerDeath(unittest.TestCase):
+    def test_hills_death_and_player_corpse_on_reentry(self):
+        wisp = bytearray.fromhex(spawn("a_willowisp001", 79))
+        _, _, _, at, _ = SC.loot.spawn_offsets(wisp)
+        struct.pack_into("<5I", wisp, at + 60, ((-225 * 8) & 0x7ffff) << 12, 0, (-957 * 8) & 0x7ffff, 0, 0)
+        name = "Clientab's corpse180"
+        corpse_body = bytearray.fromhex(spawn(name, 180))
+        corpse_body[len(name) + 10] = 2
+        hills = "qeytoqrg"
+        rows = [
+            app(0, "zone", "c2s", "OP_ZoneEntry", zone_entry("Clientab")),
+            app(1, hills, "s2c", "OP_ZoneEntry", wisp.hex()),
+            app(2, hills, "c2s", "OP_ClientUpdate", update(180)),
+            app(3, hills, "c2s", "OP_TargetMouse", "4f000000"),
+            app(4, hills, "c2s", "OP_AutoAttack", "01000000"),
+            app(5, hills, "s2c", "OP_Damage", struct.pack("<HHBIi17x", 180, 79, 4, 65535, 22).hex()),
+            app(6, hills, "s2c", "OP_Death", struct.pack("<8I", 180, 79, 180, 2, 0xffffffff, 4, 24, 0).hex()),
+            app(7, "zone", "c2s", "OP_ZoneEntry", zone_entry("Clientab"), client=2),
+            app(8, hills, "s2c", "OP_ZoneEntry", corpse_body.hex(), client=2),
+            app(9, hills, "c2s", "OP_ClientReady", client=2),
+        ]
+        death, corpse = rows[6], rows[8]
+        rows[5:5] = [
+            app(4.1, hills, "s2c", "OP_HPUpdate", struct.pack("<Hii", 180, 31, 31).hex()),
+            app(4.3, hills, "s2c", "OP_Damage", struct.pack("<HHBIi17x", 79, 180, 0, 65535, -5).hex()),
+            app(4.9, hills, "s2c", "OP_HPUpdate", struct.pack("<Hii", 180, 9, 31).hex()),
+        ]
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(tmp) / "transcript.jsonl"
+        path.write_text("\n".join(map(json.dumps, rows)))
+        facts = SC.death_facts(path, NAMES)
+        self.assertTrue(facts["targeted_wisp"] and facts["wisp_hit"] and facts["wisp_invulnerable"])
+        self.assertEqual(facts["hit_damage"], [22])
+        self.assertTrue(facts["hits_match_hp"] and facts["death"]["lethal"])
+        self.assertTrue(facts["death"]["player_corpse"] and facts["death"]["killer_wisp"])
+        self.assertEqual(facts["corpse_count"], 1)
+        self.assertTrue(all(facts["corpse"][k] for k in ("matches_id", "before_ready", "at_death_pose")))
+        self.assertFalse(SC.death_complete(facts))  # missing the transfer to bind and camp
+
+        pose = [-625, 1300, 3.125, 0]
+        complete = dict(facts, initial_bind=[2, *pose], zone_to_bind="0200", bind_request={"zone_id": 2},
+                        bind_reply={"zone_id": 2, "success": 1}, return_s=0.8, camp_to_logout_s=30,
+                        respawn=dict(zone=2, bind=[2, *pose], pose=pose, hp=31, endurance=21, ready_hp=31,
+                                     ready_endurance=21))
+        self.assertTrue(SC.death_complete(complete))
+        self.assertFalse(SC.death_complete(dict(complete, initial_bind=[2, 0, 0, 0, 0])))
+
+        death["body"] = struct.pack("<8I", 79, 180, 79, 2, 0xffffffff, 4, 24, 0).hex()
+        corpse["t"] = 10
+        path.write_text("\n".join(map(json.dumps, rows)))
+        other = SC.death_facts(path, NAMES)
+        self.assertFalse(other["death"]["player"] or other["death"]["killer_wisp"])
+        self.assertFalse(other["corpse"]["matches_id"] or other["corpse"]["before_ready"])
+
+    def test_compare_agreed_corpse_bytes_and_bind_fields(self):
+        first = {"corpse": {"body": "00aabb"}, "respawn": {"pose": [1, 2, 3, 0], "hp": 31}}
+        second = {"corpse": {"body": "01aabb"}, "respawn": first["respawn"]}
+        run = {"corpse": {"body": "02aabc"}, "respawn": dict(first["respawn"], hp=0)}
+        self.assertEqual([d["check"] for d in SC.compare_death(run, [first, second])],
+                         ["death.corpse.body[2]", "death.respawn.hp"])
+
+
+class MerchantTrade(unittest.TestCase):
+    def test_merchant_receives_the_request_on_a_partial_session(self):
+        rows = [app(1, "zone", "s2c", "OP_ZoneEntry", spawn("Tubal_Weaver000", 46)),
+                app(2, "zone", "c2s", "OP_ClientUpdate", update(180)),
+                dict(app(3, "zone", "c2s", "OP_TargetMouse"), opcode="OP_ShopRequest",
+                     body=struct.pack("<IIIfii", 46, 180, 1, 1, 1, -1).hex())]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transcript.jsonl"
+            path.write_text("\n".join(map(json.dumps, rows)))
+            facts = SC.merchant_facts(path, NAMES)
+        self.assertEqual(facts["exchange"], ["open_request"])
+        self.assertTrue(facts["open_request"]["tubal"])
+        self.assertEqual(facts["open_request"]["player"], "self")
+        self.assertFalse(SC.merchant_complete(facts))
+
+    def test_trade_and_carry_across_relog(self):
+        sword = dict(type=0, slot=28, sub=65535, id=5013, count=1, charges=1)
+        torch = dict(sword, id=13002)
+        other = dict(sword, slot=27, id=32601)
+        sale = dict(tubal=True, id=5013, slot=28, price=24, quantity=1)
+        buy = dict(tubal=True, id=13002, slot=8, price=12, quantity=1)
+        entry = dict(character="Clientab", camped=True, coins=[0, 0, 0, 0], inventory=[other, sword])
+        relog = dict(entry, coins=[0, 0, 1, 2], inventory=[other, torch])
+        trade = dict(path=["zone", "zone"], entries=[entry, relog], open_request=dict(tubal=True),
+                     open_reply=dict(tubal=True, command=1), wares=[dict(torch, type=9, slot=8, price=12)],
+                     sell_request=sale, sell_reply=sale, buy_request=buy, buy_reply=buy,
+                     sale_coins=[0, 0, 2, 4], received=torch, close=dict(tubal=True),
+                     exchange=["open_request", "open_reply", "sell_request", "sell_reply", "sale_coins",
+                               "buy_request", "received", "buy_reply", "close", "close_confirm", "camp"])
+        self.assertTrue(SC.merchant_complete(trade))
+        for bad in (dict(relog, coins=entry["coins"]), dict(relog, inventory=[other, sword]),
+                    dict(relog, inventory=[torch]), dict(relog, camped=False)):
+            with self.subTest(relog=bad):
+                changed = dict(trade, entries=[entry, bad])
+                self.assertFalse(SC.merchant_complete(changed))
+                self.assertTrue(SC.compare_merchant(changed, [trade]))
+        self.assertFalse(SC.merchant_complete(dict(trade, buy_reply=dict(buy, tubal=False))))
+
+
+class CharacterCreation(unittest.TestCase):
+    def test_screen_request_without_a_reply(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transcript.jsonl"
+            row = {"layer": "app", "stream": "world", "dir": "c2s", "opcode": "OP_CharacterCreateRequest", "body": ""}
+            path.write_text(json.dumps(row))
+            facts = SC.create_facts(path, {})
+        self.assertEqual(facts, {"screen_request": "", "exchange": ["c2s OP_CharacterCreateRequest"]})
+        self.assertFalse(SC.create_complete(facts))
+        ref = dict(facts, screen_reply={"bytes": 21933, "sha256": "abc"})
+        self.assertEqual(SC.compare_create(facts, [ref]),
+                         [dict(check="create.screen_reply", run=None, native=ref["screen_reply"])])
+
+    def test_create_list_reads_each_variable_length_name_and_zone(self):
+        body = struct.pack("<I", 2)
+        for name in ("Arelan", "Clientab"):
+            entry = bytearray(274)
+            struct.pack_into("<BIB5xH", entry, 0, 7, 1, 1, 2)
+            body += name.encode() + b"\0" + entry
+        self.assertEqual(SC.creation_list(body),
+                         [{"name": name, "class": 7, "race": 1, "level": 1, "zone": 2} for name in ("Arelan", "Clientab")])
+        self.assertIsNone(SC.creation_list(body[:-1]))
+
+    def test_camping_the_seeded_character_does_not_complete_creation(self):
+        identity = {"race": 1, "class": 7, "deity": 396}
+        facts = {"screen_request": "", "screen_reply": {"bytes": 21933}, "name_request": "Arelan", "approval": "01",
+                 "character": dict(identity, start_zone=2, tutorial=0), "initial_list": [{"name": "Clientab"}],
+                 "created_list": [{"name": "Arelan"}, {"name": "Clientab"}], "enter_world": "Arelan",
+                 "zone_entry": "Arelan", "profile": dict(identity, zone=2, level=1),
+                 "camp_to_logout_s": 30.08, "return_s": 0.75}
+        self.assertTrue(SC.create_complete(facts))
+        self.assertFalse(SC.create_complete(dict(facts, zone_entry="Clientab")))
+        self.assertFalse(SC.create_complete(dict(facts, created_list=facts["initial_list"])))
+        self.assertFalse(SC.create_complete(dict(facts, return_s=None)))
+
+    def test_variable_profile_field_does_not_hide_a_wrong_bind(self):
+        profile = {"bind": [2, 288, 344, 3.75, 128], "hp": 1000}
+        refs = [{"profile": profile}, {"profile": dict(profile, hp=31)}]
+        run = {"profile": dict(profile, bind=[0, 0, 0, 0, 0])}
+        self.assertEqual(SC.compare_create(run, refs),
+                         [dict(check="create.profile.bind", run=run["profile"]["bind"], native=profile["bind"])])
+
+
+class ExclusiveStockModes(unittest.TestCase):
+    def test_require_their_own_mode_and_a_complete_native_reference(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(tmp) / "stock-client"
+        root.mkdir()
+        (root / "prepared.json").write_text("{}")
+        (root / "patch_RoF2.conf").write_text("")
+        for mode in ("create", "death", "merchant"):
+            directory = root / f"references-{mode}/incomplete"
+            directory.mkdir(parents=True)
+            (directory / "transcript.jsonl").write_text("")
+            for extra in (["--clients", "2"], ["--shared-fight"], ["--zoning"], ["--relog"], ["--restart"],
+                          ["--kick"], ["--target-change"], ["--l0"], ["--l1"],
+                          *([f"--{m}"] for m in ("create", "death", "merchant") if m != mode), []):
+                args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--server", "/s", "--" + mode, *extra])
+                with self.subTest(mode=mode, extra=extra), self.assertRaises(host.UsageError) as error:
+                    stock.stock_run(args)
+                self.assertIn("requires" if extra else f"references-{mode}", str(error.exception))
+
+
 def l0_rows() -> list[dict]:
     """Two Qeynos2 sessions that each idle and camp."""
     rows = []
@@ -1349,7 +1513,7 @@ class L0(unittest.TestCase):
         """session.sh's L0 block, its tools stubbed: the only in-zone action is the camp, twice, then the quit; a dropped
         Enter World click is retried."""
         script = (Path(stock.STOCK_DIR) / "session.sh").read_text()
-        start = script.index('if [ "${L0:-0}" = 1 ]; then')
+        start = script.index('if [ "${L0:-0}" = 1 ] || [ "${MERCHANT:-0}" = 1 ]; then')
         block = script[start:script.index("\nfi\n", start) + 4]
         stub = """
 log(){ echo "$*" >> "$OUT"; }

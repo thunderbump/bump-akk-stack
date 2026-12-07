@@ -9,6 +9,7 @@ tests/qeynos2.rs at 3939f187af2c357b759ad10ae5fb2d6ff4801077 and the
 SERVER_MODE = "qeynos2-hunting-fast"
 ZONING_SERVER_MODE = "qeynos2-hunting-fast-zoning"
 CHARACTER = "Clientab"
+CREATED_CHARACTER = "Arelan"
 ZONE_ID = 2
 ZONE_NAME = "qeynos2"
 # One world name for both servers (Brian, 2026-11-30): the native fixture's, which bump-eqemu-rust uses from PR 30.
@@ -19,6 +20,8 @@ SEED_XYZ = (-925.0, 1194.0, 3.125)
 SEED_HEADING = 0
 ZONING_START_XYZ = (-625.0, 1300.0, 3.125)  # central-5xob, open ground south of the qeynos2.wtr north line
 ZONING_START_HEADING = 0  # central-5xob, native north (+y)
+MERCHANT_XYZ = (94.0, 205.0, 3.75)  # facing Tubal Weaver at (94, 216.88)
+MERCHANT_ITEM = 5013  # Rusty Short Sword, in possessions slot 28
 HILLS_ZONE_ID = 4  # pinned dump: zone.zoneidnumber
 HILLS_ZONE_NAME = "qeytoqrg"  # pinned dump: zone.short_name
 HILLS_PORT = 7002  # central-5xob, native static zone port after Qeynos2's 7001

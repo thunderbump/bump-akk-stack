@@ -15,9 +15,12 @@ The check for a Rust server change is the real stock client (central-3ohd):
 `scripts/qeynos2-journey stock-run --server BIN --server-revision SHA`
 (`--relog` for logging back in, `--restart` for persistence across a server restart).
 Add `--zoning` to either flag for the one-client Hills hunt and level-2 re-entry.
+Use `--create` alone to create Arelan at character select, enter North Qeynos and camp.
+Use `--death` alone to die to the Hills wisp, respawn at bind, then re-enter the Hills to check the player corpse and camp.
+Use `--merchant` alone to sell Clientab's seeded sword to Tubal Weaver, buy a Torch and check both inventory and money on relog.
 It runs the stock RoF2 client against a sealed hold and compares its transcript with native.
-For wire changes, use `scripts/qeynos2-journey compare RUST_STOCK_RUN --references DIR --differences FILE`.
-The native hold seeds its characters with SQL. See `tools/qeynos2-journey/README.md`.
+For single-client wire changes, use `scripts/qeynos2-journey compare RUST_STOCK_RUN --references DIR --differences FILE`.
+The native hold seeds Clientab and Clientcd with SQL. See `tools/qeynos2-journey/README.md`.
 Never modify `/home/bump/Projects/eqclient/Everquest-RoF2`; the client copy,
 prefix and run artifacts stay under `~/.local/state/eqemu-rust-journey/`.
 
@@ -39,3 +42,7 @@ The client core's L0 (central-00d6.2) is checked against the real client's `refe
 `--build BUILD_DIR --differences FILE`, where build-server built the server and the core's binary from one commit.
 The binary's contract and `core-diff` are in
 `tools/qeynos2-journey/README.md`. Its runs are queued through the Stack thread that owns the stock environment.
+
+For L1 movement and chat references (central-00d6.4.1), use
+`scripts/qeynos2-journey stock-run --native BUNDLE --l1 --raw-datagrams`.
+L1 runs alone with one client. Promote passing runs to `stock-client/references-l1/`.

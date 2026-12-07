@@ -19,6 +19,7 @@ except timer-driven types (``TIMER_TYPES``). ``zoning_facts``/``compare_zoning``
 path, zone transfers, entry profiles (including skill points, skills and experience after a level-up), and its routine.
 Clientab camps in a later session after the fight (central-4ahh).
 """
+import hashlib
 import json
 import math
 import re
@@ -31,7 +32,7 @@ from itertools import zip_longest
 
 import loot
 import observer as O
-from fixture import HILLS_ZONE_ID, HILLS_ZONE_NAME, ZONE_ID, ZONE_NAME
+from fixture import CHARACTER, CREATED_CHARACTER, HILLS_ZONE_ID, HILLS_ZONE_NAME, MERCHANT_ITEM, ZONE_ID, ZONE_NAME
 
 CAMP_TO_LOGOUT = (29.5, 30.5)  # native 29.99-30.09 s (the client's 30 s countdown)
 TARGET_REPLY_S = 1.0  # native answered in 16-38 ms
@@ -359,6 +360,419 @@ def camp_facts(app: list[dict], zone: list[dict], nm) -> dict:
                        and nm(r) != "OP_ClientUpdate"],
         "return_s": round(ready[0]["t"] - lo, 3) if ready else None,
     }
+
+
+def creation_list(body: bytes) -> list[dict] | None:
+    """RoF2 CharacterSelectEntry_Struct has a NUL-terminated name and 274 fixed bytes."""
+    if len(body) < 4:
+        return None
+    pos = 4
+    entries = []
+    for _ in range(int.from_bytes(body[:4], "little")):
+        end = body.find(b"\0", pos)
+        if end < 0 or end + 275 > len(body):
+            return None
+        character_class, race, level, zone = struct.unpack_from("<BIB5xH", body, end + 1)
+        entries.append({"name": body[pos:end].decode("latin-1"), "class": character_class, "race": race,
+                        "level": level, "zone": zone})
+        pos = end + 275
+    return entries if pos == len(body) else None
+
+
+def create_facts(transcript: Path, names: dict) -> dict:
+    """Follow the creation exchange through the first Qeynos2 entry. A partial exchange is evidence on Rust."""
+    rows = [json.loads(line) for line in transcript.read_text().splitlines()]
+    nm = lambda r: names.get(r["opcode"], r["opcode"])
+    app = [r for r in rows if r.get("layer") == "app"]
+    out = {"exchange": []}
+    for r in app:
+        op = nm(r)
+        if r["stream"] == "zone":
+            break  # a character list after camp cannot stand in for the reply to creation
+        if r["stream"] != "world" or op not in ("OP_CharacterCreateRequest", "OP_ApproveName",
+                                                "OP_CharacterCreate", "OP_SendCharInfo", "OP_EnterWorld"):
+            continue
+        body = bytes.fromhex(r.get("body") or "")
+        incoming = r["dir"] == "c2s"
+        if op == "OP_CharacterCreateRequest":
+            if incoming:
+                out["screen_request"] = body.hex()
+            else:
+                out["screen_reply"] = {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+        elif op == "OP_ApproveName":
+            if incoming:
+                out["name_request"] = body[:64].split(b"\0")[0].decode("latin-1")
+                out["name_options"] = body[64:].hex()
+            else:
+                out["approval"] = body.hex()
+        elif op == "OP_CharacterCreate" and incoming:
+            if len(body) == 96:
+                # RoF2 CharCreate_Struct. The client randomizes hair, face and beard.
+                gender, race, cls, deity, zone = struct.unpack_from("<5I", body)
+                out["character"] = {"gender": gender, "race": race, "class": cls, "deity": deity, "start_zone": zone,
+                                    "stats": list(struct.unpack_from("<7I", body, 60)),
+                                    "tutorial": struct.unpack_from("<I", body, 88)[0]}
+        elif op == "OP_SendCharInfo" and not incoming:
+            key = "created_list" if "character" in out else "initial_list"
+            out[key] = creation_list(body)
+        elif op == "OP_EnterWorld" and incoming:
+            out["enter_world"] = body[:64].split(b"\0")[0].decode("latin-1")
+            continue  # client EnterWorld can cross the server's SendCharInfo on the wire
+        else:
+            continue
+        out["exchange"].append(f"{r['dir']} {op}")
+    zone = [r for r in app if r["stream"] == "zone"]
+    for r in zone:
+        op = nm(r)
+        if op == "OP_ZoneEntry" and r["dir"] == "c2s":
+            out["zone_entry"] = bytes.fromhex(r["body"])[4:].split(b"\0")[0].decode("latin-1")
+        elif op == "OP_PlayerProfile" and r["dir"] == "s2c":
+            body = bytes.fromhex(r["body"])
+            name_field = body.find(struct.pack("<I", 64) + CREATED_CHARACTER.encode() + b"\0")
+            if name_field >= 980 and name_field + 184 <= len(body):
+                # rof2.cpp ENCODE(OP_PlayerProfile): the current zone and pose follow the 32 languages.
+                zone_id, instance, y, x, z, heading = struct.unpack_from("<HH4f", body, name_field + 164)
+                out["profile"] = {
+                    "name": CREATED_CHARACTER, "zone": zone_id, "instance": instance, "position": [x, y, z, heading],
+                    "race": struct.unpack_from("<I", body, 17)[0], "class": body[21], "level": body[22],
+                    "deity": struct.unpack_from("<I", body, 128)[0], "bind": list(struct.unpack_from("<I4f", body, 28)),
+                    "hp": struct.unpack_from("<I", body, 948)[0], "stats": list(struct.unpack_from("<7I", body, 952)),
+                }
+    out.update(camp_facts(app, zone, nm))
+    return out
+
+
+def create_complete(facts: dict) -> bool:
+    identity = {"race": 1, "class": 7, "deity": 396}
+    profile = facts.get("profile") or {}
+    character = facts.get("character") or {}
+    return (facts.get("screen_request") == "" and bool((facts.get("screen_reply") or {}).get("bytes"))
+            and facts.get("name_request") == CREATED_CHARACTER and facts.get("approval") == "01"
+            and all(character.get(k) == profile.get(k) == v for k, v in identity.items())
+            and character.get("start_zone") == ZONE_ID and character.get("tutorial") == 0
+            and [e["name"] for e in facts.get("initial_list") or []] == [CHARACTER]
+            and sorted(e["name"] for e in facts.get("created_list") or []) == sorted([CHARACTER, CREATED_CHARACTER])
+            and facts.get("enter_world") == facts.get("zone_entry") == CREATED_CHARACTER
+            and profile.get("zone") == ZONE_ID and profile.get("level") == 1
+            and facts.get("camp_to_logout_s") is not None and facts.get("return_s") is not None)
+
+
+def compare_create(run: dict, references: list[dict]) -> list[dict]:
+    differences = []
+    def check(key, value, expected):
+        if value != expected:
+            differences.append({"check": "create." + key, "run": value, "native": expected})
+
+    for key in sorted({k for ref in references for k in ref}):
+        value = run.get(key)
+        peers = [ref.get(key) for ref in references]
+        if key == "camp_to_logout_s":
+            if value is None or not CAMP_TO_LOGOUT[0] <= value <= CAMP_TO_LOGOUT[1]:
+                check(key, value, CAMP_TO_LOGOUT)
+        elif key == "return_s":
+            if value is None or not 0 <= value <= RETURN_S:
+                check(key, value, f"within {RETURN_S} s")
+        elif key in ("character", "profile") and value is not None:
+            for field in peers[0]:
+                check_agreed(check, f"{key}.{field}", value.get(field), [p.get(field) for p in peers])
+        else:
+            check_agreed(check, key, value, peers)
+    return differences
+
+
+def merchant_item(item):
+    return {key: item[key] for key in ("id", "type", "slot", "sub", "count", "charges")}
+
+
+def merchant_facts(transcript: Path, names: dict) -> dict:
+    """Resolve both sides of the trade against the inventory and merchant slots advertised to this client."""
+    rows = [json.loads(line) for line in transcript.read_text().splitlines()]
+    nm = lambda r: names.get(r["opcode"], r["opcode"])
+    sessions = zone_sessions(rows, ZONE_STREAMS)
+    out = {"path": [key[0] for key, _ in sessions], "entries": [], "exchange": [], "wares": []}
+    for i, (_, zone) in enumerate(sessions):
+        inv = next((r for r in zone if r["dir"] == "s2c" and nm(r) == "OP_CharInventory"), None)
+        try:
+            carried = [merchant_item(x) for x in loot.inventory(bytes.fromhex(inv["body"]))] if inv else None
+        except (IndexError, ValueError, struct.error):
+            carried = None
+        entry = next((bytes.fromhex(r["body"])[4:].split(b"\0")[0].decode("latin1") for r in zone
+                      if r["dir"] == "c2s" and nm(r) == "OP_ZoneEntry"), None)
+        camp = camp_facts([r for r in rows if r.get("layer") == "app"], zone, nm)
+        out["entries"].append(dict(character=entry, coins=entry_profile(zone, nm)["coin"], inventory=carried,
+                                   camped=camp.get("return_s") is not None))
+        if i:
+            continue
+        merchant = next((spawn_entity(r) for r in zone if r["dir"] == "s2c" and nm(r) in ("OP_ZoneEntry", "OP_NewSpawn")
+                         and re.fullmatch(rb"Tubal_Weaver\d{3}", bytes.fromhex(r["body"]).split(b"\0")[0])), None)
+        player = player_spawn_id(zone, nm)
+        for r in zone:
+            op, direction = nm(r), r["dir"]
+            if not (op.startswith("OP_Shop") or op in ("OP_ItemPacket", "OP_MoneyUpdate", "OP_Camp")):
+                continue
+            body = bytes.fromhex(r.get("body") or "")
+            incoming = direction == "c2s"
+            tag = None
+            if op == "OP_ShopRequest" and len(body) == 24:
+                npc, who, command, rate, tabs, unknown = struct.unpack("<IIIfii", body)
+                tag = "open_request" if incoming else "open_reply"
+                out[tag] = dict(tubal=npc == merchant, player="self" if who == player else who)
+                # Only the two IDs are set in the RoF2 client's request. The server supplies the terms.
+                if not incoming:
+                    out[tag].update(command=command, rate=rate, tabs=tabs, unknown=unknown)
+            elif op == "OP_ShopPlayerSell" and len(body) == 20:
+                npc, slot, sub, aug, _, quantity, price = struct.unpack("<I4hII", body)
+                item = next((x["id"] for x in carried or [] if x["type"] == 0 and x["slot"] == slot
+                             and x["sub"] == (sub & 0xffff)), None)
+                tag = "sell_request" if incoming else "sell_reply"
+                out[tag] = dict(tubal=npc == merchant, id=item, slot=slot, sub=sub, aug=aug, quantity=quantity)
+                if not incoming:  # the server calculates the price; the request has an unset value here
+                    out[tag]["price"] = price
+            elif op == "OP_ShopPlayerBuy" and len(body) == 32:
+                npc, who, slot, _, quantity, _, price, _ = struct.unpack("<8I", body)
+                item = next((x["id"] for x in out["wares"] if x.get("slot") == slot), None)
+                tag = "buy_request" if incoming else "buy_reply"
+                out[tag] = dict(tubal=npc == merchant, player="self" if who == player else who,
+                                id=item, slot=slot, quantity=quantity, price=price)
+            elif op == "OP_ItemPacket" and not incoming and "open_reply" in out:
+                kind = int.from_bytes(body[:4], "little")
+                if kind not in (100, 103):
+                    continue
+                try:
+                    item = merchant_item(loot.wire_item(body[4:]))
+                    if kind == 100:
+                        item["price"], item["stock"] = struct.unpack_from("<Ii", body, 36)
+                except (IndexError, ValueError, struct.error):
+                    item = {"invalid_bytes": len(body)}
+                if kind == 100 and "sell_request" not in out:
+                    out["wares"].append(item)
+                    continue
+                tag = "stock_update" if kind == 100 else "received"
+                out[tag] = item
+            elif op == "OP_MoneyUpdate" and not incoming and "sell_request" in out and len(body) == 16:
+                tag = "buy_coins" if "buy_request" in out else "sale_coins"
+                out[tag] = list(struct.unpack("<4I", body))
+            elif op == "OP_ShopEnd" and incoming and len(body) == 8:
+                npc, who = struct.unpack("<II", body)
+                tag = "close"
+                out[tag] = dict(tubal=npc == merchant, player="self" if who == player else who)
+            elif op == "OP_ShopEndConfirm" and not incoming and not body:
+                tag = "close_confirm"
+            elif op == "OP_Camp" and incoming:
+                tag = "camp"
+            if tag:
+                out["exchange"].append(tag)
+    return out
+
+
+def merchant_complete(facts: dict) -> bool:
+    if facts.get("path") != ["zone", "zone"]:
+        return False
+    first, relog = facts["entries"]
+    if not all(e["camped"] and e["character"] == CHARACTER and e["inventory"] for e in (first, relog)):
+        return False
+    required = ["open_request", "open_reply", "sell_request", "sell_reply", "sale_coins",
+                "buy_request", "received", "buy_reply", "close", "close_confirm", "camp"]
+    if [tag for tag in facts["exchange"] if tag in required] != required:
+        return False
+    if not all(facts[tag]["tubal"] for tag in required if tag.endswith(("_request", "_reply"))):
+        return False
+    sell, buy = facts["sell_reply"], facts["buy_reply"]
+    if not (facts["open_reply"]["command"] == 1 and sell["price"] >= buy["price"] > 0
+            and all(facts[tag]["id"] == MERCHANT_ITEM and facts[tag]["slot"] == 28 and facts[tag]["quantity"] == 1
+                    for tag in ("sell_request", "sell_reply"))
+            and all(facts[tag]["id"] == 13002 and facts[tag]["quantity"] == 1 for tag in ("buy_request", "buy_reply"))):
+        return False
+    offer = next((x for x in facts["wares"] if x.get("slot") == buy["slot"]), {})
+    if offer.get("id") != buy["id"] or offer.get("price") != buy["price"] or not facts["close"]["tubal"]:
+        return False
+    received = facts["received"]
+    before = [x for x in first["inventory"] if x["slot"] != 28]
+    sword = [x for x in first["inventory"] if x["slot"] == 28]
+
+    def copper(coins):
+        return sum(c * n for c, n in zip(coins, (1000, 100, 10, 1))) if coins else None
+
+    return (len(sword) == 1 and sword[0]["id"] == MERCHANT_ITEM and sword[0]["count"] == 1
+            and received.get("type") == 0 and received.get("id") == buy["id"] and received.get("count") == 1
+            and sorted(before + [received], key=lambda x: (x["slot"], x["sub"])) == relog["inventory"]
+            and first["coins"] == [0, 0, 0, 0] and copper(facts["sale_coins"]) == sell["price"]
+            and copper(relog["coins"]) == sell["price"] - buy["price"])
+
+
+def compare_merchant(run: dict, references: list[dict]) -> list[dict]:
+    if not references:
+        return []
+    differences = []
+
+    def check(key, value, expected):
+        if value != expected:
+            differences.append({"check": "merchant." + key, "run": value, "native": expected})
+
+    for key in sorted({k for ref in references for k in ref} - {"entries"}):
+        check_agreed(check, key, run.get(key), [ref.get(key) for ref in references])
+    for i, label in enumerate(("start", "relog")):
+        entry = run["entries"][i] if len(run["entries"]) > i else {}
+        for field in ("character", "coins", "inventory", "camped"):
+            check_agreed(check, f"{label}.{field}", entry.get(field), [ref["entries"][i][field] for ref in references])
+    return differences
+
+
+def death_facts(transcript: Path, names: dict) -> dict:
+    rows = [json.loads(line) for line in transcript.read_text().splitlines()]
+    nm = lambda r: names.get(r["opcode"], r["opcode"])
+    sessions = zone_sessions(rows, ZONE_STREAMS)
+    path = [key[0] for key, zone in sessions]
+    out = {"path": path, "hit_damage": [], "corpse_count": 0}
+    if path[:2] != ZONING_PATH[:2]:
+        return out
+
+    first = next((bytes.fromhex(r["body"]) for r in sessions[0][1]
+                  if r["dir"] == "s2c" and nm(r) == "OP_PlayerProfile"), b"")
+    if len(first) >= 48:
+        out["initial_bind"] = list(struct.unpack_from("<I4f", first, 28))
+    hills = sessions[1][1]
+    player = player_spawn_id(hills, nm)
+    wisp = corpse_id = death_pose = last_pose = None
+    previous_hp = hp = None
+    hits_match_hp = melee_hits = True
+    player_swings = []
+    for r in hills:
+        op = nm(r)
+        body = bytes.fromhex(r.get("body") or "")
+        if op == "OP_ZoneEntry" and r["dir"] == "s2c" and body.startswith(b"a_willowisp"):
+            name = body.split(b"\0", 1)[0].decode("latin1")
+            pose, _ = spawn_pose_fields(body, name)
+            if pose and pose[:2] == [-957, -225]:
+                wisp = spawn_entity(r)
+        elif op == "OP_ClientUpdate" and r["dir"] == "c2s" and len(body) == 46:
+            update = O.decode_client_update(body)
+            # Native packs each spawn coordinate as int(position * 8).
+            last_pose = [int(v * 8) / 8 for v in update["position"]] + [update["heading"]]
+        elif op == "OP_TargetMouse" and r["dir"] == "c2s" and wisp == int.from_bytes(body, "little"):
+            out["targeted_wisp"] = True
+        elif op == "OP_AutoAttack" and r["dir"] == "c2s" and body == b"\1\0\0\0":
+            out["attack_on"] = True
+        elif op == "OP_HPUpdate" and r["dir"] == "s2c" and len(body) == 10:
+            who, current = struct.unpack_from("<Hi", body)
+            if who == player:
+                previous_hp, hp = hp, current
+        elif op == "OP_Damage" and r["dir"] == "s2c" and len(body) == 30:
+            target, source, skill, spell, damage = struct.unpack_from("<HHBIi", body)
+            if (source, target) == (player, wisp):
+                player_swings.append(damage)
+            if (source, target) == (wisp, player) and damage > 0:
+                out["hit_damage"].append(damage)
+                # Native sends the HP reduction just before each nonfatal melee hit.
+                hits_match_hp = hits_match_hp and previous_hp is not None and previous_hp - hp == damage
+                previous_hp = None
+                melee_hits = melee_hits and skill in (4, 10, 30) and spell == 65535
+        elif op == "OP_Death" and r["dir"] == "s2c" and len(body) == 32:
+            # RoF2 passes through the Death_Struct from common/eq_packet_structs.h.
+            victim, killer, corpse_id, bind, spell, skill, damage, unknown = struct.unpack("<8I", body)
+            out["death"] = dict(player=victim == player, killer_wisp=killer == wisp, player_corpse=corpse_id == player,
+                                bind_zone=bind, spell=spell, skill=skill, damage=damage,
+                                lethal=hp is not None and damage >= hp, unknown=unknown)
+            death_pose = last_pose
+        elif op == "OP_ZonePlayerToBind" and r["dir"] == "s2c" and corpse_id is not None:
+            out["zone_to_bind"] = body.hex()
+        elif op == "OP_ZoneChange" and "zone_to_bind" in out:
+            change = zone_change(r)
+            if change:
+                out["bind_request" if r["dir"] == "c2s" else "bind_reply"] = change
+    out["wisp_invulnerable"] = -5 in player_swings and max(player_swings) <= 0
+    out["wisp_hit"] = bool(out["hit_damage"])
+    if out["wisp_hit"]:
+        out["hits_match_hp"] = hits_match_hp
+        out["melee_hits"] = melee_hits
+
+    if path[:3] != ZONING_PATH:
+        return out
+    back = sessions[2][1]
+    profile = next((bytes.fromhex(r["body"]) for r in back if r["dir"] == "s2c" and nm(r) == "OP_PlayerProfile"), b"")
+    at = profile.find(struct.pack("<I", 64) + CHARACTER.encode() + b"\0")
+    if at >= 980 and at + 184 <= len(profile):
+        zone, instance, y, x, z, heading = struct.unpack_from("<HH4f", profile, at + 164)
+        p = entry_profile(back, nm)
+        out["respawn"] = {"zone": zone, "instance": instance, "pose": [x, y, z, heading],
+                          "bind": list(struct.unpack_from("<I4f", profile, 28)), "hp": p["cur_hp"],
+                          "endurance": p["endurance"]}
+        out["respawn"].update({k: v for k, v in vitals(back, nm, reentry=True).items() if k.startswith("ready_")})
+
+    if path != ZONING_PATH + [HILLS_ZONE_NAME]:
+        return out
+    revisit = sessions[3][1]
+    ready = next((r["t"] for r in revisit if r["dir"] == "c2s" and nm(r) == "OP_ClientReady"), None)
+    for r in revisit:
+        if r["dir"] != "s2c" or nm(r) not in ("OP_ZoneEntry", "OP_NewSpawn"):
+            continue
+        body = bytes.fromhex(r["body"])
+        name = body.split(b"\0", 1)[0].decode("latin1")
+        if not name.startswith(CHARACTER + "'s corpse"):
+            continue
+        entity = spawn_entity(r)
+        pose, fields = spawn_pose_fields(body, name)
+        out["corpse_count"] += 1
+        out["corpse"] = {"name": name, "matches_id": entity == corpse_id and name == f"{CHARACTER}'s corpse{entity}",
+                         "type": body[len(name) + 10] if len(body) > len(name) + 10 else None,
+                         "opcode": nm(r), "before_ready": ready is not None and r["t"] <= ready,
+                         "at_death_pose": pose is not None and pose == death_pose, "body": fields.hex()}
+    out.update(camp_facts([r for r in rows if r.get("layer") == "app"], revisit, nm))
+    return out
+
+
+def death_complete(facts: dict) -> bool:
+    death, spawn, corpse = (facts.get(k) or {} for k in ("death", "respawn", "corpse"))
+    return (facts.get("path") == ZONING_PATH + [HILLS_ZONE_NAME]
+            and all(facts.get(k) for k in ("targeted_wisp", "attack_on", "wisp_hit", "zone_to_bind"))
+            and all(death.get(k) for k in ("player", "killer_wisp", "player_corpse")) and death.get("damage", 0) > 0
+            and death.get("bind_zone") == spawn.get("zone") == ZONE_ID
+            and (facts.get("bind_request") or {}).get("zone_id") == ZONE_ID
+            and (facts.get("bind_reply") or {}).get("zone_id") == ZONE_ID
+            and (facts.get("bind_reply") or {}).get("success") == 1
+            and facts.get("initial_bind") == spawn.get("bind") == [ZONE_ID, *spawn.get("pose", [])]
+            and all(spawn.get(k) is not None for k in ("hp", "endurance", "ready_hp", "ready_endurance"))
+            and facts.get("corpse_count") == 1 and corpse.get("type") == 2 and corpse.get("opcode") == "OP_ZoneEntry"
+            and all(corpse.get(k) for k in ("matches_id", "before_ready", "at_death_pose", "body"))
+            and facts.get("camp_to_logout_s") is not None and facts.get("return_s") is not None)
+
+
+def compare_death(run: dict, references: list[dict]) -> list[dict]:
+    differences = []
+    def check(key, value, expected):
+        if value != expected:
+            differences.append({"check": "death." + key, "run": value, "native": expected})
+
+    for key in sorted({k for ref in references for k in ref}):
+        value = run.get(key)
+        peers = [ref.get(key) for ref in references]
+        if key == "hit_damage":
+            continue  # Rolls and the number of swings vary. wisp_hit checks for damage to this player.
+        if key == "camp_to_logout_s":
+            check(key, value is not None and CAMP_TO_LOGOUT[0] <= value <= CAMP_TO_LOGOUT[1], True)
+        elif key == "return_s":
+            check(key, value is not None and 0 <= value <= RETURN_S, True)
+        elif isinstance(peers[0], dict):
+            if value is None:
+                check(key, None, "present")
+                continue
+            for field in peers[0]:
+                actual = value.get(field)
+                native = [p.get(field) for p in peers]
+                label = f"{key}.{field}"
+                if key == "corpse" and field == "body":
+                    diff = agreed_byte_difference(bytes.fromhex(actual or ""), [bytes.fromhex(b) for b in native])
+                    if diff:
+                        check(label + f"[{diff['offset']}]", diff["byte"], diff["expected"])
+                elif key == "death" and field == "damage":
+                    check(label, actual is not None and actual > 0, True)
+                elif key == "death" and field == "skill":
+                    check(label, actual in (4, 10, 30), True)  # warrior wisp: melee, bash or kick
+                else:
+                    check_agreed(check, label, actual, native)
+        else:
+            check_agreed(check, key, value, peers)
+    return differences
 
 
 def l0_facts(transcript: Path, names: dict[str, str]) -> dict:
@@ -902,6 +1316,23 @@ def consider_facts(zone, nm, labels):
     return exchange
 
 
+def spawn_pose_fields(body, name):
+    """Separate the packed death pose from the spawn bytes shared across runs."""
+    fields = bytearray(body[len(name) + 5:])
+    pose = None
+    try:
+        _, _, _, equipment, full = loot.spawn_offsets(body)
+        at = equipment + (216 if full else 60)
+        words = struct.unpack_from("<5I", body, at)
+        pose = O._position(words) + [(words[2] >> 19) & 4095]
+        # The caller checks this run's death pose. Preserve every other bit.
+        struct.pack_into("<5I", fields, at - len(name) - 5, words[0] & ~(0x7ffff << 12),
+                         words[1], words[2] & 0x80000000, words[3] & ~(0x7ffff << 10), words[4])
+    except (ValueError, IndexError, struct.error):
+        pass
+    return pose, fields
+
+
 def hunt_corpses(zone, nm, fight_zone, evidence):
     """Native sends an OP_ZoneEntry at the dead rat's final pose and no ClientReady update for its corpse."""
     ready = next((r["t"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientReady"), None)
@@ -916,18 +1347,7 @@ def hunt_corpses(zone, nm, fight_zone, evidence):
             continue
         entity = spawn_entity(r)
         # Compare the spawn bytes after its name and ID. Corpse carry checks the ID and name suffix.
-        fields = bytearray(body[len(name) + 5:])
-        pose = None
-        try:
-            _, _, _, equipment, full = loot.spawn_offsets(body)
-            at = equipment + (216 if full else 60)
-            words = struct.unpack_from("<5I", body, at)
-            pose = O._position(words) + [(words[2] >> 19) & 4095]
-            # Compare position and heading with this run's rat. Preserve every other bit.
-            struct.pack_into("<5I", fields, at - len(name) - 5, words[0] & ~(0x7ffff << 12),
-                             words[1], words[2] & 0x80000000, words[3] & ~(0x7ffff << 10), words[4])
-        except (ValueError, IndexError, struct.error):
-            pass
+        pose, fields = spawn_pose_fields(body, name)
         death = next((c["death_t"] for c in evidence["corpses"] if c["id"] == entity), None)
         last_pose = None
         for row in fight_zone:

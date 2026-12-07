@@ -93,6 +93,7 @@ class Journey:
         self.evidence_dir = self.out / "evidence"
         self.server_bin = args.server
         self.maps = args.maps
+        self.merchant = getattr(args, "merchant", False)
         self.zoning = getattr(args, "zoning", False)
         self.single_client_zoning = self.zoning and not HOLD_FILE_2.is_file()
         self.raw_datagrams = getattr(args, "raw_datagrams", False)  # also write evidence/raw-datagrams.jsonl
@@ -305,11 +306,19 @@ class Journey:
         start, heading, outcome = F.SEED_XYZ, F.SEED_HEADING, "seeded"
         if self.zoning:
             start, heading = F.ZONING_START_XYZ, F.ZONING_START_HEADING
-        if self.zoning and not self.single_client_zoning:
+        if self.merchant:
+            start, heading = F.MERCHANT_XYZ, 0
+        if self.merchant or (self.zoning and not self.single_client_zoning):
             outcome = "ok"
             x, y, z = start
             pose = self.state_dir / F.POSE_FILE
-            pose.write_text(f"{F.POSE_FORMAT} {F.CHARACTER} {F.ZONE_ID} {x:g} {y:g} {z:g} {heading} 0\n")
+            position = f"{F.CHARACTER} {F.ZONE_ID} {x:g} {y:g} {z:g} {heading}"
+            if self.merchant:
+                # v4 restores level, XP, food, minutes, last save, coins, HP, endurance, rest and extra inventory.
+                pose.write_text(f"qeynos2-pose-v4 {position} 1 0 6000 0 {int(time.time())} "
+                                f"0 0 0 0 31 0 0 28,{F.MERCHANT_ITEM},1,23\n")
+            else:
+                pose.write_text(f"{F.POSE_FORMAT} {position} 0\n")
             pose.chmod(0o600)
         server, trace = self.start_server("server1")
         self.server = server
@@ -321,7 +330,7 @@ class Journey:
         self.hold_watch = [server]
         ev["load"] = load.raw
         require(load.outcome == outcome,
-                "two-client zoning pose file did not report load ok" if outcome == "ok" else
+                "seed pose file did not report load ok" if outcome == "ok" else
                 "empty state directory did not report load seeded")
         require(load.character == F.CHARACTER and load.zone == F.ZONE_ID
                 and load.xyz == start and load.heading == heading,
@@ -351,6 +360,7 @@ def main(argv=None) -> int:
     parser.add_argument("--maps", required=True)
     parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
                         help="hold only: the address the server advertises (127.0.0.1 for a sealed hold)")
+    parser.add_argument("--merchant", action="store_true")
     parser.add_argument("--zoning", action="store_true")
     parser.add_argument("--raw-datagrams", action="store_true", help="also write evidence/raw-datagrams.jsonl")
     args = parser.parse_args(argv)

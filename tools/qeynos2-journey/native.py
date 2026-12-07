@@ -91,7 +91,7 @@ def content_sql(zoning: bool = False) -> str:
     return ";\n".join(sql) + ";\n"
 
 
-def character_sql(login_id, account, password, name, pose, bind):
+def character_sql(login_id, account, password, name, pose, bind, merchant=False):
     """Reproduce the saved monks from native probe 20261206T162457Z."""
     ident = login_id + 1  # both account.id and character_data.id in the imported fixture
     x, y, z, heading = pose
@@ -121,6 +121,8 @@ INSERT INTO character_pet_info (char_id, pet, taunting) VALUES ({ident}, 0, 0), 
               40: 200, 50: 100, 51: 10, 55: 10, 67: 5}
     inventory = [(13, 9999, 1, 4278190080), (14, 9979, 1, 4278190080), (23, 9990, 20, 4278190080),
                  (24, 9991, 20, 4278190080), (25, 18712, 1, 0), (26, 21779, 20, 4278190080), (27, 32601, 1, 0)]
+    if merchant:
+        inventory.append((28, F.MERCHANT_ITEM, 1, 0))
     first_guid = 184 if login_id == 1 else 191
     rows = {
         "character_bind (id, slot, zone_id, x, y, z, heading)":
@@ -393,11 +395,13 @@ class NativeJourney(guest.Journey):
         seed = (*F.SEED_XYZ, F.SEED_HEADING)
         start = (*F.ZONING_START_XYZ, F.ZONING_START_HEADING) if self.zoning else seed
         bind = seed if self.second_account else start
+        if self.merchant:  # only the current position moves to the shop
+            start = (*F.MERCHANT_XYZ, 0)
         positions = ev["seed_positions"] = {}
         for login_id, (account, password, name) in enumerate(accounts, 1):
             self.secrets.extend((account, password))
             pose = start if login_id == 1 else seed
-            self.sql(character_sql(login_id, account, password, name, pose, bind))
+            self.sql(character_sql(login_id, account, password, name, pose, bind, merchant=self.merchant))
             row = self.sql(f"SELECT zone_id,x,y,z,heading FROM character_data WHERE name='{name}';", capture=True)
             positions[name] = row
             require(tuple(map(float, row.split())) == (F.ZONE_ID, *pose), f"{name} seed position {row!r}")
@@ -440,6 +444,7 @@ def main(argv=None) -> int:
     parser.add_argument("--rule", action="append", default=[], help="NAME=VALUE: override one rule_values row")
     parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
                         help="hold only: the address native advertises (127.0.0.1 for a sealed hold)")
+    parser.add_argument("--merchant", action="store_true")
     parser.add_argument("--zoning", action="store_true")
     parser.add_argument("--raw-datagrams", action="store_true", help="also write evidence/raw-datagrams.jsonl")
     args = parser.parse_args(argv)

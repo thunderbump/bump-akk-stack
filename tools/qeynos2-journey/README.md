@@ -20,6 +20,9 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SERVER_SHA
 
 Optional checks, only for changes that touch them (Brian, 2026-12-03):
 
+- `--merchant` exercises selling, buying and persistence across relog. See [Merchant trade](#merchant-trade-central-vgod).
+- `--death` exercises player death, return to bind and the corpse on Hills re-entry. See [Player death](#player-death-central-vgod).
+- `--create` exercises character creation, first zone-in and camp. See [Character creation](#character-creation-central-vgod).
 - `--relog`: logging back in (camp, character select, the saved state on re-entry).
 - `--clients 2`: two players on two accounts in the zone at once (central-enys, for central-obxs); see
   [Two clients](#two-clients-central-enys).
@@ -332,8 +335,8 @@ compared with the references' same round: one round by default, two with `--relo
   reports with nothing to compare; a Rust run refuses to start until a reference plays the rounds asked for
   (two for `--relog`), and only such references are compared and listed. Copy a passing run's `output/evidence/transcript.jsonl`, `output/evidence/spawn-roster.json`,
   `output/evidence/loot-roster.json` and `manifest.json` into `stock-client/references/RUN_ID/` (every
-  `references*` folder alike). All references in a folder must carry the same rosters; stock-run refuses a missing
-  or differing one. The references are three two-round
+  `references*` folder alike). Modes that check the NPC population or loot require matching rosters across the folder.
+  Character creation and player death use only the transcript. The references are three two-round
   native runs in the populated zones ([Populated zones](#populated-zones-central-w70t)), so they serve one-round
   runs too. Before central-w70t they were the 2026-12-02 runs `222211Z-403bc5`, `223303Z-2c942d` and
   `225007Z-c90a62` (now in `references-retired/pre-w70t/`).
@@ -683,6 +686,66 @@ Spawn 4326 (a field or giant field rat, by roll) is 87 units from the arrival, 4
     and the reverse, without the timer types;
   - reported, not checked: where the client sends its `OP_ZoneChange` from and the coordinates in it (the client's
     own zone-line data: it asks for y -340 in the Hills; native uses its zone point's -220).
+
+#### Character creation (central-vgod)
+
+`stock-run --create` starts with Clientab on the account. The stock client opens Create Character, selects a
+male human monk, chooses Agnostic and North Qeynos, turns off Tutorial and types `Arelan`. Enter World submits
+the name and creation requests, then enters the new character automatically. The session closes the first-login
+Copy Layout window, camps and quits to server select. Use this mode with one client. Its native references go in
+`stock-client/references-create/`.
+
+PEQ already has the matching `start_zones` row. Its `player_choice=1`, `player_race=1`, `player_class=7`,
+`player_deity=396` and `zone_id=start_zone=2` put Arelan at (288, 344, 3.75), heading 128, in North Qeynos.
+RoF2 also offers Crescent Reach, but selecting it yields “Missing Expansion.” The tutorial would enter the Mines
+of Gloomingdeep, outside the hold.
+
+Native answers the empty `OP_CharacterCreateRequest` with 21,933 bytes containing 109 stat allocations and
+641 race/class combinations. It answers `OP_ApproveName` with `01` and the 96-byte `OP_CharacterCreate` with
+`OP_SendCharInfo` listing Arelan and Clientab. The stock report compares the exchange order, creation table
+digest, name approval, selected options and stats, character lists, first profile and camp. It omits randomized
+appearance and character timestamps. Rust `79882f36` sends Clientab’s initial list and receives the empty
+creation-screen request. The reply is missing (central-mrqk), so the session times out at `create_screen` and the hold closes.
+
+#### Player death (central-vgod)
+
+`stock-run --death` uses one client and the same zoning seed and bind as the Hills hunt. Clientab starts in
+North Qeynos at (-625, 1300, 3.125), facing north. It strafes to x -957 before crossing the line. The Hills
+arrival keeps x, beside the level-10 willowisp at (-957, -225), spawn 4393. Clientab backs into melee range
+facing the wisp, targets it with F8 and attacks. The wisp is immune to the monk's weapon.
+
+The pinned PEQ ruleset sets `Character:LeaveNakedCorpses=true` and `Character:RespawnFromHover=false`.
+Native leaves a corpse in the Hills and sends Clientab straight to its first bind. The hover check is in
+[`Client::Death`, lines 2131–2154](https://github.com/thunderbump/bump-EQEmu/blob/34865907d684df571c568948730f2ddadf520fe3/zone/attack.cpp#L2131-L2154).
+From bind, Clientab runs north again. This crossing at x -625 lets the stock client receive its own corpse
+in the Hills zone-in list. It camps there and quits to server select.
+
+The report checks the wisp's immunity and hits, the player, killer and corpse IDs in `OP_Death`,
+`OP_ZonePlayerToBind`, and the zone-change exchange. Native restores the monk at its bind with 31 HP and
+21 endurance. On the second Hills entry, native sends `Clientab's corpse180` in `OP_ZoneEntry` before
+`OP_ClientReady`. The comparison checks its name and ID, its position and heading against this run's last
+player update before death, and the remaining spawn bytes where native references agree. Use
+`stock-client/references-death/` for those references.
+
+Rust `79882f36` reaches the same wisp. The monk damages it, and its return hits bring the monk to zero HP.
+Rust continues combat there. The session times out at `player_death`.
+
+#### Merchant trade (central-vgod)
+
+`stock-run --merchant` starts Clientab facing Tubal Weaver (Qeynos2 spawn 10811) with a Rusty Short Sword
+(item 5013) in slot 28. Clientab keeps its default binds and starts with no money. Native inserts the item
+with the character seed. Rust loads the same item and starting pose from its v4 `clientab.pose` in
+`qeynos2-hunting-fast` mode. The client opens the shop, sells the sword, buys a Torch (item 13002), closes
+the window and camps. It enters again in the same process, camps and quits.
+
+Native answers `OP_ShopRequest` and sends nine `OP_ItemPacket` wares. Clientab offers slot 28 through
+`OP_ShopPlayerSell`. The stock UI quotes 28 copper. Native puts the sword in merchant slot 10, replies
+with a sale price of 27 and sends `OP_MoneyUpdate` for 2 silver and 7 copper. Clientab buys one Torch
+from merchant slot 8. Native sends the item for possessions slot 28, then an `OP_ShopPlayerBuy`
+reply charging 10 copper. It confirms the close with `OP_ShopEndConfirm`. On relog `OP_PlayerProfile`
+carries 1 silver and 7 copper, and `OP_CharInventory` carries the Torch and the seven original items.
+The comparison checks the exchange order, wares and prices, coin balances, and items by slot and quantity.
+Use `stock-client/references-merchant/` for this mode.
 
 #### Hills hunt (central-azh0)
 
@@ -1232,17 +1295,27 @@ scripts/qeynos2-journey compare RUST_STOCK_RUN --references DIR \
   [--opcodes BUNDLE/opcodes/patch_RoF2.conf] [--output report.json] [--emit unlisted.json]
 ```
 
-Use a passing single-client Rust stock-run folder and at least two passing native references of its mode. Each reference
-contains a hold manifest and transcript.
-References may play more rounds than the run. For a one-round comparison, the Rust transcript and every native transcript
-end just before the first world session request after the first camp. The first reference in directory-name order is the baseline.
-Every additional reference contributes to the noise floor.
+Use a passing single-client Rust stock run and at least two passing native references. Each reference
+contains a hold manifest and transcript. For `--create`, `--death` and `--merchant`, use
+`references-create/`, `references-death/` and `references-merchant/`, respectively. Each manifest
+must declare the matching `stock_mode`.
+For a one-round comparison other than `--create`, the Rust transcript and every native transcript
+end just before the first world session request after the first camp. Those references may play additional rounds.
+The first reference in directory-name order is the baseline. Every additional reference contributes to the noise floor.
 
 The comparison selects stock sessions by port and character using the stock-run session splitter.
 Entry starts at login and includes the first zone session through the client's `OP_ClientReady`.
 For a second round, relog begins when the client returns to world after camp, or at the fresh login after
 the restart mark. It ends with the second round's client `OP_ClientReady`. Other application packets
 belong to gameplay. A one-round run has no relog phase.
+
+* In `--create`, entry includes the character creation exchange and Arelan's zone-in. Gameplay
+  includes the camp, the return to character select and the quit to server select.
+* In `--death`, each world handoff before camp starts another entry through the new zone's
+  `OP_ClientReady`. This includes the first Hills entry, the return to bind and the second Hills
+  entry with the corpse. The wisp fight, death and final camp belong to gameplay.
+* In `--merchant`, the trade and camps belong to gameplay. Returning to world after the first camp
+  starts relog, which includes the profile and inventory from the second zone-in.
 
 * Reliable rows in `entry` and `relog` are exact. An opcode native sends and
   Rust does not is `missing`, the reverse is `extra`. `count`, `length` and
@@ -1253,15 +1326,16 @@ belong to gameplay. A one-round run has no relog phase.
   packet. A spawn
   name only one server sends is `missing` or `extra`, with the name in the
   difference's `spawn` field. Order covers every copy both servers
-  send (the first k of an opcode both send k times), and an order difference
-  cannot be listed. Each Rust copy uses the first reference that sent that copy of the opcode or named spawn.
+  send (the first k of an opcode both send k times). The check applies where all native references
+  agree on the sequence of those copies within the group. An order difference cannot be listed. Each Rust copy uses the first reference that sent that copy of the opcode or named spawn.
   If native copies vary at a byte offset, the comparison ignores that offset across copies of the same
   opcode, or across spawns with the same base name for spawn packets.
 * Reliable counts in entry and relog must fall between the smallest and largest native counts.
 * Unreliable rows, and all of `gameplay`, are compared for `missing` and
   `extra` only.
 * At entry the player's self spawn must be within one unit per axis and 64 heading ticks of
-  the baseline, widened by the observed native spread. The scripted walk and combat approach depend on frame
+  the baseline, widened by the observed native spread for that zone and visit. In `--death`, this check
+  covers all four entries. The scripted walk and combat approach depend on frame
   rate, distance to the rat and the number of approach taps. Their final position and update count have no fixed
   native target. The stock run checks its own second-round position against its first camp.
 
@@ -1287,8 +1361,6 @@ count or length. A `deliberate` row needs `way_back`. Anything unlisted
 fails (exit 1), as does a failed spawn range check. A malformed file exits 2.
 Unused rows are reported but do not fail. `--emit` writes the unlisted
 differences as rows to fill in.
-
-Both servers' transcripts begin with an existing character.
 
 ## Environment
 
