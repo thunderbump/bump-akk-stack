@@ -162,9 +162,8 @@ class Differences(unittest.TestCase):
         self.assertEqual([(d["kind"], d["native"], d["rust"]) for d in found], [("length", [29], 31)])
 
 
-class Round1(unittest.TestCase):
-    """What summaries alone let through (PR #126 round 1): each change of a walk that matches the references in
-    largest speed, gap bounds and last Z still fails."""
+class Changed:
+    """A walk changed update by update, against two unchanged references."""
 
     def walk(self, change) -> list[dict]:
         rows, inputs = l1_run()
@@ -177,6 +176,11 @@ class Round1(unittest.TestCase):
 
     def kinds(self, change) -> set:
         return {(d["group"], d["kind"]) for d in self.walk(change)}
+
+
+class Round1(Changed, unittest.TestCase):
+    """What summaries alone let through (PR #126 round 1): each change of a walk that matches the references in
+    largest speed, gap bounds and last Z still fails."""
 
     def test_the_wrong_way_with_the_same_heading_fails_on_bearing(self):
         self.assertIn(("Up 1", "bearing"), self.kinds(lambda r, u: u.update(x=-u["x"], dx=-u["dx"])))
@@ -211,6 +215,22 @@ class Round1(unittest.TestCase):
         refs = [figures(), figures(say=SAY_BODY[:25] + b"\x09" + SAY_BODY[26:])]  # byte 25 of the word 24-27
         found, varying = M.movement_differences(figures(say=SAY_BODY[:24] + bytes(4) + SAY_BODY[28:]), refs)
         self.assertEqual((found, [v["bytes"] for v in varying]), ([], [[[24, 27]]]))
+
+
+class Round2(Changed, unittest.TestCase):
+    """PR #126 round 2: a walk turned as a whole, a late update just under full speed, and a later anim."""
+
+    def test_a_walk_facing_another_way_fails_on_heading(self):
+        self.assertIn(("/say Hi 1", "heading"), self.kinds(lambda r, u: u.update(heading=(u["heading"] + 512) % 2048)))
+
+    def test_cadence_counts_updates_within_one_percent_of_full_speed(self):
+        rows, inputs = l1_run(steady=0.64)
+        rows[[r["t"] for r in rows].index(41.9)]["body"] = body(0.0, 17.0, heading=0, anim=12, dy=0.635)
+        walk = M.figures(rows, inputs)["steps"]["Up 1"]
+        self.assertEqual((walk["steady"], walk["steady_gap_min"], walk["steady_gap_max"]), (0.64, 0.9, 0.9))
+
+    def test_an_anim_after_the_key_up_fails(self):
+        self.assertIn(("Up 1", "after_anims"), self.kinds(lambda r, u: u.update(anim=27) if r["t"] == 43.6 else None))
 
 
 class Own(unittest.TestCase):

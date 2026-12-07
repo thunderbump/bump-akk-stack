@@ -585,12 +585,14 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
   - `first_lag` and `moving_lag`, from the step's input to the first update and the first moving one;
   - while the key is held, over the moving updates: `anims`, their animations; `steady`, the largest speed (hypot
     of the X and Y deltas); `held_min`, the smallest after the first (the ramp's start); `steady_gap_min` and
-    `steady_gap_max`, between consecutive updates at that largest speed; `held_last`, the speed of the last update
-    while held (the wall contact in the wall walk);
+    `steady_gap_max`, between consecutive updates within 1 % of that largest speed; `held_last`, the speed of the
+    last update while held (the wall contact in the wall walk);
   - `stop_1_lag`, `stop_1_anim`, `stop_1_delta`, the first update after the key up;
   - `stop_gap`, `stop_2_anim`, `stop_2_delta`, the update after that;
+  - `after_anims`, the animations of every update after the key up (of every update, in a step without a key);
   - `distance`, from the last update before the step to its last, and, when that is at least 1 unit, `bearing`:
     the direction of that move less the heading at its end (2048 a circle, 0 straight ahead);
+  - `heading`, the heading of its last update (the references face 0 until the first turn);
   - `turned`, the heading change over the step, each update's the short way round (2048 a circle);
   - `dheadings`, the delta headings seen;
   - `z_rest`, the Z values of its updates at rest;

@@ -39,12 +39,14 @@ import compare as C
 UPDATE, RUN_MODE, SAY = "0x7dfc", "0x009f", "0x2b2d"
 MOVE_KEYS = ("Up", "Left", "Right")
 FRAME_S = 0.05  # one frame at 20 fps: the real client's sends follow its frame rate
+NEAR_STEADY = 0.99  # an update this close to the step's top speed counts toward its steady cadence
 GAPS = ("gap_min", "gap_max", "steady_gap_min", "steady_gap_max", "rest_gap_min", "rest_gap_max")
 SLACK = {"first_lag": FRAME_S, "moving_lag": FRAME_S, "stop_1_lag": FRAME_S, "stop_gap": FRAME_S,
          "run_mode_lag": FRAME_S, "say_lag": FRAME_S, "distance": 0.5, **{g: FRAME_S for g in GAPS}}
 FIGURES = ("updates", "gap_min", "gap_max", "steady_gap_min", "steady_gap_max", "rest_gap_min", "rest_gap_max",
            "first_lag", "moving_lag", "anims", "steady", "held_min", "held_last", "stop_1_lag", "stop_1_anim",
-           "stop_1_delta", "stop_gap", "stop_2_anim", "stop_2_delta", "distance", "bearing", "turned", "dheadings",
+           "stop_1_delta", "stop_gap", "stop_2_anim", "stop_2_delta", "after_anims", "distance", "bearing", "heading",
+           "turned", "dheadings",
            "z_rest", "run_modes", "run_mode_lag", "say_lag")
 SETS = ("z_rest",)  # each value must be one some reference has in that step
 PHASES = ("movement",)
@@ -149,6 +151,7 @@ def figures(rows: list[dict], inputs: list[dict]) -> dict[str, dict]:
                 if f["distance"] >= 1:  # the way it went, against the way it faced at the end (0 is straight ahead)
                     way = math.atan2(dx, dy) / (2 * math.pi) * 2048
                     f["bearing"] = round(((way - path[-1][1]["heading"] + 1024) % 2048) - 1024)
+            f["heading"] = inside[-1][1]["heading"]
             turning = [u["dheading"] for _, u in inside if u["dheading"]]
             if turning:
                 f["dheadings"] = word(turning)
@@ -164,7 +167,7 @@ def figures(rows: list[dict], inputs: list[dict]) -> dict[str, dict]:
                 f["held_last"] = speed(held[-1][1])
             if len(pressed) > 1:  # past the first moving update, the start of the ramp
                 f["held_min"] = min(speed(u) for u in pressed[1:])
-                bounds(f, "steady_gap", gaps(held, lambda u, top=f["steady"]: speed(u) == top))  # at full speed
+                bounds(f, "steady_gap", gaps(held, lambda u, top=f["steady"]: speed(u) >= NEAR_STEADY * top))
             after = [(t, u) for t, u in inside if t > step["up"]]
             if after:
                 f.update(stop_1_lag=round(after[0][0] - step["up"], 4), stop_1_anim=str(after[0][1]["anim"]),
@@ -172,6 +175,9 @@ def figures(rows: list[dict], inputs: list[dict]) -> dict[str, dict]:
             if len(after) > 1:
                 f.update(stop_gap=round(after[1][0] - after[0][0], 4), stop_2_anim=str(after[1][1]["anim"]),
                          stop_2_delta=speed(after[1][1]))
+        later = [u for t, u in inside if t > step["up"]] if step.get("up") is not None else [u for _, u in inside]
+        if later:  # the stop packets and the heartbeats after them, or a step without movement
+            f["after_anims"] = word(u["anim"] for u in later)
         modes = [r for r in client if r["opcode"] == RUN_MODE and start < r["t"] <= end]
         if modes:  # in order, each one: a second send shows
             f.update(run_modes=",".join(r["body"] for r in modes), run_mode_lag=round(modes[0]["t"] - start, 4))
