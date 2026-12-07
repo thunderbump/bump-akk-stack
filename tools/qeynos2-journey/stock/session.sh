@@ -176,8 +176,9 @@ S "hmd_failures=$(dbg | grep -c 'Failed to init HMD')"
 if [ "${L0:-0}" = 1 ]; then
   T idle_1; sleep 50; camp 1
   click 112 147; sleep 1.5
-  for try in 1 2 3; do T enter_world_2_click_$try; click 126 630; waitfor dbg "Zone Connect" 2 15 && break; done
-  [ "$(dbg | grep -c "Zone Connect")" -ge 2 ] || fail enter_world_2
+  # The first entry logged several "Zone Connect" lines: count connection starts only.
+  for try in 1 2 3; do T enter_world_2_click_$try; click 126 630; waitfor dbg "Zone Connect -- 0" 2 15 && break; done
+  [ "$(dbg | grep -c "Zone Connect -- 0")" -ge 2 ] || fail enter_world_2
   waitfor chat "You have entered" 2 150 || fail zonein_2
   T zonein_2_logged; sleep 10; xdotool mousemove 700 250; shot 11-inzone-2
   T idle_2; sleep 50; camp 2

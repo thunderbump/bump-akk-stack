@@ -1313,7 +1313,7 @@ fail(){{ echo "step=$1"; exit 1; }}
 
 
 def l0_rows() -> list[dict]:
-    """Two Qeynos2 sessions that each idle and camp, the second with a zone resend counted."""
+    """Two Qeynos2 sessions that each idle and camp."""
     rows = []
     for client, start in ((11, 0.0), (12, 100.0)):
         rows += [{"layer": "session", "t": start, "stream": "zone", "dir": "c2s", "kind": "session_request",
@@ -1323,7 +1323,6 @@ def l0_rows() -> list[dict]:
                  app(start + 60, "zone", "c2s", "OP_Camp", "00000000", client=client),
                  app(start + 90, "zone", "c2s", "OP_Logout", client=client),
                  app(start + 90.7, "world", "c2s", "OP_WorldClientReady", client=client + 10)]
-    rows[-4]["copies"] = 2
     return rows
 
 
@@ -1336,19 +1335,19 @@ class L0(unittest.TestCase):
             (self.root / name).write_text(content)
         self.tmp = tmp
 
-    def test_facts_name_each_camp_and_the_resends(self):
+    def test_facts_name_each_camp(self):
         path = Path(self.tmp) / "transcript.jsonl"
         path.write_text("".join(json.dumps(r) + "\n" for r in l0_rows()))
         facts = SC.l0_facts(path, NAMES)
         self.assertEqual([(s["client"], s["camped"], s["client_updates"], s["camp_to_logout_s"], s["return_s"])
                           for s in facts["sessions"]], [(11, True, 2, 30.0, 0.7), (12, True, 2, 30.0, 0.7)])
-        self.assertEqual(facts["resent_packets"], {"zone c2s": 1})
         self.assertTrue(SC.l0_complete(facts))
         self.assertFalse(SC.l0_complete(dict(facts, sessions=facts["sessions"][:1])))
         self.assertFalse(SC.l0_complete(dict(facts, sessions=[facts["sessions"][0], dict(facts["sessions"][1], camped=False)])))
 
     def test_the_session_idles_without_input_between_entries_and_camps(self):
-        """session.sh's L0 block, its tools stubbed: the only in-zone action is the camp, twice, then the quit."""
+        """session.sh's L0 block, its tools stubbed: the only in-zone action is the camp, twice, then the quit; a dropped
+        Enter World click is retried."""
         script = (Path(stock.STOCK_DIR) / "session.sh").read_text()
         start = script.index('if [ "${L0:-0}" = 1 ]; then')
         block = script[start:script.index("\nfi\n", start) + 4]
@@ -1356,7 +1355,11 @@ class L0(unittest.TestCase):
 log(){ echo "$*" >> "$OUT"; }
 T(){ log "T $1"; }; sleep(){ log "sleep $1"; }; camp(){ log "camp $1"; }; leave(){ log leave; }
 click(){ log "click $1 $2"; }; cmd(){ log "cmd $1"; }; shot(){ :; }; xdotool(){ log "xdotool $*"; }
-fail(){ log "fail $1"; exit 1; }; waitfor(){ return 0; }; dbg(){ printf 'Zone Connect\\nZone Connect\\n'; }
+fail(){ log "fail $1"; exit 1; }; waitfor(){ [ "$($1 | grep -c "$2")" -ge "$3" ]; }
+chat(){ printf 'You have entered\\nYou have entered\\n'; }
+# The first entry's log, and the first Enter World click dropped: one more entry per later click. The first entry's
+# other "Zone Connect" lines must not pass for the second connection.
+dbg(){ for i in $(seq "$(grep -c "click 126 630" "$OUT")"); do printf 'Zone Connect -- 0 -- x\\nZone Connect -- 2 -- y\\n'; done; }
 """
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "calls"
@@ -1364,7 +1367,7 @@ fail(){ log "fail $1"; exit 1; }; waitfor(){ return 0; }; dbg(){ printf 'Zone Co
             self.assertEqual(run.returncode, 0)
             self.assertEqual(out.read_text().splitlines(), [
                 "T idle_1", "sleep 50", "camp 1", "click 112 147", "sleep 1.5", "T enter_world_2_click_1",
-                "click 126 630", "T zonein_2_logged", "sleep 10", "xdotool mousemove 700 250", "T idle_2", "sleep 50",
+                "click 126 630", "T enter_world_2_click_2", "click 126 630", "T zonein_2_logged", "sleep 10", "xdotool mousemove 700 250", "T idle_2", "sleep 50",
                 "camp 2", "leave"])
 
     def test_l0_is_a_mode_of_its_own(self):

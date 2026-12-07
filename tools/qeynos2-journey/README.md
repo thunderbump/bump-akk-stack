@@ -380,8 +380,7 @@ logs in and enters Qeynos2. It then gives no input for about 60 s from the zone-
 from character select. It idles the same way, camps again and quits to server select. `--l0` takes no other mode.
 It passes when the client reaches every step, the hold passes, and the transcript has two Qeynos2 sessions
 that camped and logged out (`stockcompare.l0_complete`). The facts (`stockcompare.l0_facts`) give each session's
-position update count, camp-to-logout and return times, and the reliable packets resent per stream and
-direction. An l0 run reads no references and is not compared: the client core is compared with them
+position update count and its camp-to-logout and return times. An l0 run reads no references and is not compared: the client core is compared with them
 (central-00d6.2.6).
 
 `--raw-datagrams` (any stock-run mode, or `run`) has the hold also keep every captured datagram in

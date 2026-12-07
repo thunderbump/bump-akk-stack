@@ -362,8 +362,7 @@ def camp_facts(app: list[dict], zone: list[dict], nm) -> dict:
 
 
 def l0_facts(transcript: Path, names: dict[str, str]) -> dict:
-    """The l0 mode (central-00d6.2.1): each Qeynos2 session's camp and position updates, and how many reliable
-    packets each stream and direction resent (``copies``, in a ``--raw-datagrams`` transcript)."""
+    """The l0 mode (central-00d6.2.1): each Qeynos2 session's camp and position updates."""
     rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
     nm = lambda r: names.get(r["opcode"], r["opcode"])
     app = [r for r in rows if r.get("layer") == "app"]
@@ -373,7 +372,6 @@ def l0_facts(transcript: Path, names: dict[str, str]) -> dict:
                         "client_updates": sum(r["dir"] == "c2s" and nm(r) == "OP_ClientUpdate" for r in zone),
                         **camp_facts(app, zone, nm)}
                        for (stream, port), zone in zone_sessions(rows, ("zone",))]
-    out["resent_packets"] = dict(sorted(Counter(f"{r['stream']} {r['dir']}" for r in app if r.get("copies")).items()))
     return out
 
 
