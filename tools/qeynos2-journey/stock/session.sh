@@ -24,7 +24,7 @@
 # KICK=1 (stock-run --kick) kicks the rat twice before /attack on; TARGET_CHANGE=1 (stock-run --target-change)
 # switches to the other rat at the first hit, clears the target, then targets the rat again (central-k2i1).
 # L0=1 (stock-run --l0) idles in Qeynos2 without input, camps, enters again, idles, camps and quits (central-00d6.2.1).
-# L1=1 (stock-run --l1) walks, turns, runs, taps, runs into a wall, approaches a rat and says a line, logging each input
+# L1=1 (stock-run --l1) approaches a rat, says a line, walks, turns, runs, taps and walks into a wall, logging each input
 # to /out/inputs.txt (central-00d6.4.1).
 # Writes /out/network-before.txt, network-after.txt, timeline.txt, summary.txt (key=value; the last line is
 # result=pass, result=fail step=NAME, or, when eqgame.exe had already exited at the failed step NAME,
@@ -187,15 +187,14 @@ if [ "${L0:-0}" = 1 ]; then
   leave
 fi
 
-# L1=1 (stock-run --l1, central-00d6.4.1): the real client's walk, follow and say for the client core's L1. Each input
-# goes to /out/inputs.txt as "WALL_CLOCK KIND KEY_OR_TEXT", the time read just before xdotool sends it; stock-run
-# puts it on the capture's clock. Path (native's qeynos2.map: flat at Z 0, the x -1100 wall 175 units toward -x, the
-# line y ~1245 clear to it): north (heading 0, +y), a quarter turn left (to +x), walk and run that way, taps, a half
-# turn right (to -x), run into the wall, an approach to a_large_rat003 (/face, then a run timed from /loc), two says.
-# Heading is 2048 a circle and Right lowers it;
-# the exploration run measured about 945 units/s less 207 for the start, so a quarter (512) is 0.76 s and a half
-# (1024) 1.30 s. TURN_QUARTER_S, TURN_HALF_S and WALL_RUN_S (the run to the wall plus about 2 s against it) set them.
-TURN_QUARTER_S=${TURN_QUARTER_S:-0.76}; TURN_HALF_S=${TURN_HALF_S:-1.30}; WALL_RUN_S=${WALL_RUN_S:-18}
+# L1=1 (stock-run --l1, central-00d6.4.1): the real client's approach, say, walk, turn, run, taps and wall for the client
+# core's L1. Each input goes to /out/inputs.txt as "WALL_CLOCK KIND KEY_OR_TEXT", the time read just before xdotool
+# sends it; stock-run puts it on the capture's clock. The client has no /face and turns at a frame-dependent rate, so
+# the path needs no aim: a_large_rat003 (-928, 1279) stands 85 units straight ahead of the spawn's heading 0, and
+# native's qeynos2.map is flat at Z 0 with the line y ~1270 clear from x -560 to the wall at x -1100 (whose end at
+# y 1399 must not be passed). Heading is 2048 a circle and Right lowers it; three runs turned 538-551 with Left 0.76 s
+# and 919-988 with Right 1.30 s, hence the holds below. A run hold T covers 29.9 T + 0.9 units (29.9 units/s steady,
+# 8.6 lost in the start, about 9.4 coasted), a walk hold 12.7 T + 0.8.
 LINE="Hello from L1"
 I(){ echo "$(date +%s.%N) $1 $2" >> $E/inputs.txt; }
 down(){ I key_down "$1"; xdotool keydown "$1"; }
@@ -206,25 +205,24 @@ press(){ I key "$1"; xdotool key --delay 80 "$1"; }
 run_toggle(){ down Control_L; down r; sleep 0.3; up r; up Control_L; }
 # A typed command: the time is the Return that sends it.
 say_cmd(){ xdotool key --delay 80 Return; sleep 0.4; xdotool type --delay 60 "$1"; sleep 0.3; I command "$1"; xdotool key --delay 80 Return; }
+# where: /loc (client-side, nothing sent) as "y x"; nonzero when the client does not answer within 5 s.
+where(){
+  n=$(chat | grep -c "Your Location is"); say_cmd "/loc"; waitfor chat "Your Location is" $((n + 1)) 5 || return 1
+  chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is //' | awk -F, '{print $1 + 0, $2 + 0}'
+}
 if [ "${L1:-0}" = 1 ]; then
   T settle; sleep 2
-  T walk; run_toggle; sleep 1.5; hold Up 4; sleep 5
-  T turn; hold Left "$TURN_QUARTER_S"; sleep 3; hold Up 3; sleep 5
+  T approach; press Escape; sleep 1; say_cmd "/target a_large_rat003"; sleep 1.5; hold Up 2.51; sleep 5
+  T say; press Escape; sleep 1.5; say_cmd "/say $LINE"; sleep 3; say_cmd "/target a_large_rat003"; sleep 1.5
+  say_cmd "/say $LINE"; sleep 3; press Escape; sleep 1
+  T walk; run_toggle; sleep 1.5; hold Left 0.73; sleep 3; hold Up 4; sleep 5
   T run; run_toggle; sleep 1.5; hold Up 8; sleep 5
   T taps; for i in 1 2 3; do hold Up 0.3; sleep 3; done
-  T wall; hold Right "$TURN_HALF_S"; sleep 3; hold Up "$WALL_RUN_S"; sleep 5
-  # Approach (the client refuses /follow on an NPC): from /loc (client-side, nothing sent), run straight at the rat
-  # (-928, 1279) for a hold that stops about 9 units short. The exploration run measured 29.9 units/s steady, 8.6 lost
-  # in the start and about 9.4 coasted after release, so a hold of T covers 29.9 T + 0.9.
-  T approach; say_cmd "/loc"; sleep 1.5
-  at=$(chat | grep "Your Location is" | tail -1 | sed 's/.*Your Location is //' | tr -d ' ')
-  hold_s=$(echo "$at" | awk -F, '{d = sqrt(($2 + 928) ^ 2 + ($1 - 1279) ^ 2); t = (d - 9.9) / 29.9;
-    printf "%.2f %.1f", (t < 0.3 ? 0.3 : t), d}')
-  S "approach_from=$at approach_distance=${hold_s#* } approach_hold=${hold_s% *}"
-  press Escape; sleep 1; say_cmd "/target a_large_rat003"; sleep 1.5; say_cmd "/face"; sleep 1.5
-  hold Up "${hold_s% *}"; sleep 5
-  T say; press Escape; sleep 1.5; say_cmd "/say $LINE"; sleep 3; say_cmd "/target a_large_rat003"; sleep 1.5
-  say_cmd "/say $LINE"; sleep 3
+  # Run toward the wall to about 25 units short of it, then walk into it: about 2 s of travel and 2 s against it.
+  T wall; hold Right 1.36; sleep 3; at=$(where) || fail loc_wall
+  run_s=$(echo "$at" | awk '{t = ($2 + 1100 - 25 - 0.9) / 29.9; printf "%.2f", (t < 0.3 ? 0.3 : t)}')
+  S "wall_from=$at wall_run=$run_s"
+  hold Up "$run_s"; sleep 3; run_toggle; sleep 1.5; hold Up 4; sleep 5
   T camp_1; say_cmd "/camp"
   waitfor dbg "completed camping" 1 60 || fail camp_1
   waitfor dbg "Starting char select" 2 60 || fail charselect_after_camp_1

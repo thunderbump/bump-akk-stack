@@ -387,6 +387,8 @@ def stock_run(args) -> int:
     l0, l1 = getattr(args, "l0", False), getattr(args, "l1", False)
     if (l0 or l1) and (two or zoning or args.relog or restart or shared or kick or retarget or (l0 and l1)):
         raise H.UsageError("--l0 and --l1 are one-client modes of their own (only --raw-datagrams goes with them)")
+    if l1 and not args.native:
+        raise H.UsageError("--l1 records the real client against native only (--native BUNDLE)")
     hunt = zoning and not two and (args.relog or restart)
     hunt_cap = args.fight_cap if hunt else None
     if two and args.relog and not zoning:

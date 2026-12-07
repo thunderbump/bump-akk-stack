@@ -1458,6 +1458,10 @@ class L1(unittest.TestCase):
             args = host.parser().parse_args(["--state-root", self.tmp, "stock-run", "--native", "/n", "--l1", *extra])
             with self.subTest(extra=extra), self.assertRaisesRegex(host.UsageError, "--l1"):
                 stock.stock_run(args)
+        args = host.parser().parse_args(["--state-root", self.tmp, "stock-run", "--server", "/s", "--server-revision",
+                                         "a" * 40, "--l1"])
+        with self.assertRaisesRegex(host.UsageError, "native only"):
+            stock.stock_run(args)
 
     def test_a_native_l1_run_writes_its_inputs_and_passes_on_one_camp(self):
         hold_dir = self.root / "hold"
@@ -1509,38 +1513,50 @@ class L1(unittest.TestCase):
                 if i in (1, 2):
                     self.assertIn("inputs_error", result)
 
-    def test_the_session_logs_each_input_just_before_sending_it(self):
-        """session.sh's L1 block with its tools stubbed: the inputs and their order, and the turn hold times."""
+    def run_block(self, answers_loc=True):
+        """session.sh's L1 block with its tools stubbed: (exit code, inputs, calls, summary)."""
         script = (Path(stock.STOCK_DIR) / "session.sh").read_text()
         start = script.index("# L1=1 (stock-run --l1, central-00d6.4.1)")
-        block = script[start:script.index("\nfi\n", start) + 4]
+        block = script[start:script.index("\nfi\n", script.index('if [ "${L1:-0}" = 1 ]; then', start)) + 4]
         stub = """
 date(){ echo 7; }; sleep(){ echo "sleep $1" >> "$E/calls"; }; xdotool(){ echo "xdotool $*" >> "$E/calls"; }
-T(){ :; }; shot(){ :; }; waitfor(){ return 0; }; fail(){ echo "fail $1"; exit 1; }; leave(){ echo left >> "$E/calls"; }
-S(){ echo "$1" >> "$E/summary.txt"; }; chat(){ echo "[x] Your Location is 1245.00, -1097.75, 3.75"; }
+T(){ :; }; shot(){ :; }; fail(){ echo "fail $1" >> "$E/calls"; exit 1; }; leave(){ echo left >> "$E/calls"; }
+S(){ echo "$1" >> "$E/summary.txt"; }; waitfor(){ [ "$($1 | grep -cE "$2")" -ge "$3" ]; }
+dbg(){ printf 'completed camping\\nStarting char select\\nStarting char select\\n'; }
+# The client answers each /loc typed so far (none when ANSWERS=0).
+chat(){ [ "$ANSWERS" = 1 ] && grep "command /loc" "$E/inputs.txt" 2>/dev/null | sed 's/.*/[x] Your Location is 1270.00, -620.50, 3.75/'; }
 """
         with tempfile.TemporaryDirectory() as tmp:
-            env = dict(os.environ, L1="1", TURN_QUARTER_S="0.9", TURN_HALF_S="1.8")
+            env = dict(os.environ, L1="1", ANSWERS="1" if answers_loc else "0")
             run = subprocess.run(["sh", "-c", f"E={tmp}\n" + stub + block], env=env)
-            self.assertEqual(run.returncode, 0)
-            inputs = (Path(tmp) / "inputs.txt").read_text().splitlines()
-            calls = (Path(tmp) / "calls").read_text().splitlines()
-            summary = (Path(tmp) / "summary.txt").read_text()
+            read = lambda name: (Path(tmp) / name).read_text() if (Path(tmp) / name).is_file() else ""
+            return run.returncode, read("inputs.txt").splitlines(), read("calls").splitlines(), read("summary.txt")
+
+    def test_the_session_logs_each_input_just_before_sending_it(self):
+        """The inputs in order, each hold, and the wall run timed from /loc."""
+        code, inputs, calls, summary = self.run_block()
+        self.assertEqual(code, 0)
         toggle = ["7 key_down Control_L", "7 key_down r", "7 key_up r", "7 key_up Control_L"]
         up = ["7 key_down Up", "7 key_up Up"]
         self.assertEqual(inputs, [
-            *toggle, *up, "7 key_down Left", "7 key_up Left", *up, *toggle, *up, *up, *up, *up,
-            "7 key_down Right", "7 key_up Right", *up, "7 command /loc", "7 key Escape",
-            "7 command /target a_large_rat003", "7 command /face", *up, "7 key Escape", "7 command /say Hello from L1",
-            "7 command /target a_large_rat003", "7 command /say Hello from L1", "7 command /camp"])
-        # The approach: from (-1097.75, 1245.0) the rat is 173.1 away, so the hold is (173.1 - 9.9) / 29.9 = 5.46 s.
-        self.assertIn("approach_from=1245.00,-1097.75,3.75 approach_distance=173.1 approach_hold=5.46", summary)
-        approach = calls.index("xdotool keydown Up", calls.index("xdotool type --delay 60 /face"))
-        self.assertEqual(calls[approach + 1], "sleep 5.46")
-        # The turn holds use the calibrated times; each logged key goes out right after its line.
-        self.assertEqual(calls[calls.index("xdotool keydown Left") + 1], "sleep 0.9")
-        self.assertEqual(calls[calls.index("xdotool keydown Right") + 1], "sleep 1.8")
+            "7 key Escape", "7 command /target a_large_rat003", *up,
+            "7 key Escape", "7 command /say Hello from L1", "7 command /target a_large_rat003",
+            "7 command /say Hello from L1", "7 key Escape",
+            *toggle, "7 key_down Left", "7 key_up Left", *up, *toggle, *up, *up, *up, *up,
+            "7 key_down Right", "7 key_up Right", "7 command /loc", *up, *toggle, *up, "7 command /camp"])
+        holds = [calls[i + 1] for i, c in enumerate(calls) if c.startswith("xdotool keydown") and "Control_L" not in c
+                 and c != "xdotool keydown r"]
+        # approach 2.51 s; Left 0.73; walk 4; run 8; three taps; Right 1.36; the run to 25 short of the wall from
+        # x -620.5: (-620.5 + 1100 - 25 - 0.9) / 29.9 = 15.17 s; then the 4 s walk into it.
+        self.assertEqual(holds, ["sleep 2.51", "sleep 0.73", "sleep 4", "sleep 8", "sleep 0.3", "sleep 0.3",
+                                 "sleep 0.3", "sleep 1.36", "sleep 15.17", "sleep 4"])
+        self.assertIn("wall_from=1270 -620.5 wall_run=15.17", summary)
         self.assertEqual(calls[-1], "left")
+
+    def test_a_client_that_does_not_answer_loc_fails_the_wall_step(self):
+        code, inputs, calls, _ = self.run_block(answers_loc=False)
+        self.assertEqual((code, calls[-1]), (1, "fail loc_wall"))
+        self.assertEqual(inputs[-1], "7 command /loc")
 
 
 class TwoZoningRun(unittest.TestCase):
