@@ -602,6 +602,8 @@ def command_run(args) -> int:
             result["sealed"] = bool(args.sealed)
             if args.zoning:
                 result["zoning"] = True
+            if args.raw_datagrams:
+                result["raw_datagrams"] = True
             client_dir = Path(args.stock_client).expanduser().resolve()
             result["stock_client"] = {"dir": str(client_dir),
                                       "files": {name: file_identity(client_dir / name)
@@ -652,6 +654,8 @@ def command_run(args) -> int:
                                     + (["--hold-address", "127.0.0.1"] if args.sealed else []))
                         if args.zoning:
                             argv.append("--zoning")
+                        if args.raw_datagrams:
+                            argv.append("--raw-datagrams")
                         ready = {"hold": str(run_dir / "inputs/hold.json"),
                                  "ready_when": str(out / "progress.json") + " shows hold running",
                                  "stop": f"touch {out / 'hold-stop'}"}
@@ -1027,6 +1031,9 @@ def parser() -> argparse.ArgumentParser:
                           f"cap is {HOLD_MEMORY_MAX[True]}")
     run.add_argument("--zoning", action="store_true",
                      help="sealed hold only: start Clientab near the Qeynos Hills zone line")
+    run.add_argument("--raw-datagrams", action="store_true",
+                     help="also keep every captured datagram, unredacted, in output/evidence/raw-datagrams.jsonl "
+                          "(central-00d6.2.1); it stays in the run folder")
     run.add_argument("--native-rule", action="append", default=[], metavar="CATEGORY:NAME=VALUE",
                      help="native only, test use: override one rule_values row (diagnostics such as "
                           "Network:CompressZoneStream=false); recorded in result.json and the manifest")
@@ -1065,6 +1072,13 @@ def parser() -> argparse.ArgumentParser:
                            "Clientab fights in the Hills while Clientcd fights and camps in Qeynos2, then returns to Qeynos2 "
                            "at its earned level and camps there. "
                            "With one client and --relog or --restart, hunt and camp in the Hills, then re-enter.")
+    srun.add_argument("--l0", action="store_true",
+                      help="one client, no input in the zone (central-00d6.2.1): Enter World, idle, camp, Enter World "
+                           "again from character select, idle, camp, quit. Not compared: references-l0 is the real "
+                           "client's record for the client core")
+    srun.add_argument("--raw-datagrams", action="store_true",
+                      help="run the hold with --raw-datagrams: every captured datagram, unredacted, in its "
+                           "output/evidence/raw-datagrams.jsonl")
     srun.add_argument("--kick", action="store_true",
                       help="one client: close in on the rat, Kick it twice (the client's own reuse apart), then kill it (central-k2i1)")
     srun.add_argument("--target-change", action="store_true",
