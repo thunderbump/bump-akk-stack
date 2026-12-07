@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,7 @@ import core  # noqa: E402
 import host  # noqa: E402
 import stock  # noqa: E402
 import stockcompare as SC  # noqa: E402
+import transcript  # noqa: E402
 
 UPDATE, ENTER = "0x7dfc", "0x1111"
 
@@ -73,6 +75,7 @@ def l0_transcript(acks=3, update_gap=1.0, extra=(), resent=False, updates=12, se
 def write_reference(directory: Path, rows: list[dict], **manifest) -> Path:
     directory.mkdir(parents=True)
     (directory / "transcript.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (directory / core.RAW).write_text("")
     (directory / "manifest.json").write_text(json.dumps({"server_kind": "native", "status": "PASS",
                                                          "stock_mode": "l0", **manifest}))
     return directory / "transcript.jsonl"
@@ -85,9 +88,10 @@ class CoreDiff(unittest.TestCase):
         for name, acks in (("a", 3), ("b", 4), ("c", 3)):
             write_reference(self.refs / name, l0_transcript(acks=acks))
 
-    def run_diff(self, rows, listed=()):
+    def run_diff(self, rows, listed=(), raw=()):
         path = self.tmp / "run.jsonl"
         path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        (self.tmp / core.RAW).write_text(transcript.raw_lines(raw))
         return core.diff(path, self.refs, core.C.check_rows(list(listed), core.PHASES, core.KINDS))
 
     def test_a_run_like_the_references_passes(self):
@@ -152,35 +156,33 @@ class CoreDiff(unittest.TestCase):
         self.assertEqual({(d["phase"], d["opcode"], d["kind"], str(d.get("bytes"))) for d in report["differences"]},
                          {("quit", ENTER, "bytes", "[[0, 0]]"), ("session", "crc_bad", "extra", "None")})
 
-    def test_combined_datagrams_and_app_groups_count_once_each_per_session(self):
-        def row(t, client, *framing, seq=None, layer="app", kind=None):
-            return {"layer": layer, "t": t, "stream": "zone", "dir": "c2s", "client": client, "kind": kind,
-                    "reliable": seq is not None, "seq": seq, "framing": list(framing)}
-        rows = [row(0.0, 7, layer="session", kind="session_request"),
-                row(1.0, 7, "combined", layer="session", kind="ack"), row(1.0, 7, "combined", "reliable", seq=0),
-                row(1.0, 7, "combined", "reliable", "app_combined", seq=1),
-                row(1.0, 7, "combined", "reliable", "app_combined", seq=1),
-                row(2.0, 7, "app_combined"), row(2.0, 7, "app_combined"),
-                row(3.0, 7, layer="session", kind="session_request"),  # the same port again: a new session
-                row(4.0, 7, "reliable", "app_combined", seq=1), row(4.0, 7, "reliable", "app_combined", seq=1)]
-        counts = core.session_counts(rows)
-        self.assertEqual((counts[("zone", "combined")], counts[("zone", "app_combined")]), (1, 3))
-
-        def framed(rows, combine):  # each zone ack shares a combined datagram with the update before it
-            out = [dict(r) for r in rows]
-            for before, r in zip(out, out[1:]):
-                if combine and r.get("kind") == "ack" and before.get("opcode") == UPDATE:
-                    r["t"] = before["t"]
-                    for x in (before, r):
-                        x["framing"] = ["combined"]
-            return out
+    def test_combined_datagrams_and_app_groups_are_counted_on_the_wire(self):
+        group = b"\x00\x19\x02\x01\x02\x02\x03\x04"  # an application group of two packets
+        reliable = b"\x00\x09\x00\x01" + group
+        combined = lambda *parts: b"\x00\x03" + b"".join(bytes([len(p)]) + p for p in parts)
+        ack = b"\x00\x15\x00\x01"
+        datagrams = [(0.0, 40000, 7001, b"\x00\x01" + bytes(22)),
+                     (0.000001, 40000, 7001, combined(ack, reliable)),  # 1 combined, 1 group
+                     (0.000002, 40000, 7001, combined(ack, ack)),  # the same time when rounded: still counted
+                     (0.1, 40000, 7001, reliable), (0.2, 40000, 7001, combined(reliable)),  # a resend, combined
+                     (0.3, 40000, 7001, group), (0.4, 7001, 40000, combined(ack, reliable)),  # a server one: not
+                     (0.5, 40001, 9000, combined(group, group))]
+        raw = self.tmp / "raw.jsonl"
+        raw.write_text(transcript.raw_lines(datagrams))
+        self.assertEqual(dict(core.framing_counts(raw)), {("zone", "combined"): 3, ("zone", "app_combined"): 4,
+                                                          ("world", "combined"): 1, ("world", "app_combined"): 2})
         for name in ("a", "b", "c"):
-            (self.refs / name / "transcript.jsonl").write_text(
-                "".join(json.dumps(r) + "\n" for r in framed(l0_transcript(acks=3), True)))
-        self.assertEqual(self.run_diff(framed(l0_transcript(acks=3), True))["differences"], [])
-        self.assertEqual([(d["opcode"], d["kind"], d["native"], d["rust"])
-                          for d in self.run_diff(framed(l0_transcript(acks=3), False))["differences"]],
-                         [("combined", "missing", [2, 2], 0)])
+            (self.refs / name / core.RAW).write_text(transcript.raw_lines(datagrams))
+        self.assertEqual(self.run_diff(l0_transcript(acks=3), raw=datagrams)["differences"], [])
+        found = self.run_diff(l0_transcript(acks=3), raw=datagrams[:2])["differences"]
+        self.assertEqual([(d["group"], d["opcode"], d["kind"], d["native"], d["rust"]) for d in found],
+                         [("world/c2s/session", "app_combined", "missing", [2, 2], 0),
+                          ("world/c2s/session", "combined", "missing", [1, 1], 0),
+                          ("zone/c2s/session", "app_combined", "count", [4, 4], 1),
+                          ("zone/c2s/session", "combined", "count", [3, 3], 1)])
+        (self.refs / "a" / core.RAW).unlink()
+        with self.assertRaisesRegex(ValueError, "raw-datagrams.jsonl"):
+            self.run_diff(l0_transcript(acks=3))
 
     def test_a_reference_is_compared_with_the_others_and_two_are_needed(self):
         report = core.diff(self.refs / "b/transcript.jsonl", self.refs, [])
@@ -190,9 +192,7 @@ class CoreDiff(unittest.TestCase):
                                                                "stock_mode": "default"}))
         with self.assertRaisesRegex(ValueError, "native l0 reference"):
             core.diff(self.refs / "b/transcript.jsonl", self.refs, [])
-        (self.refs / "c/manifest.json").unlink()
-        (self.refs / "c/transcript.jsonl").unlink()
-        (self.refs / "c").rmdir()
+        shutil.rmtree(self.refs / "c")
         with self.assertRaisesRegex(ValueError, "at least two"):
             core.diff(self.refs / "b/transcript.jsonl", self.refs, [])
 
@@ -238,6 +238,7 @@ class CoreRun(unittest.TestCase):
     def play(self, *, client_exit=0, hold_status="PASS", rows=None, server=("--native", "/n"), stamp="1"):
         transcript = self.hold_dir / "output/evidence/transcript.jsonl"
         transcript.write_text("".join(json.dumps(r) + "\n" for r in (rows or l0_transcript())))
+        transcript.with_name(core.RAW).write_text("")
         (self.hold_dir / "result.json").write_text(json.dumps({"status": hold_status}))
         ready = {"hold": str(self.hold_dir / "inputs/hold.json"), "docker_host": "mock", "join_label": "mock",
                  "container": "hold"}

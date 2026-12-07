@@ -461,8 +461,9 @@ All but `gameplay` are exact. On top of compare's rules it checks:
 - **Session counts:** phase `session`, group `STREAM/c2s/session`, opcode the session kind. Also counted:
   `resent`, reliable rows sent more than once (`copies`); `undecoded`, client datagrams the transcript could not
   decode; `crc_bad`, client rows whose CRC failed; `combined`, combined datagrams (`00 03`); and `app_combined`,
-  application groups (`00 19`). The last two count each datagram or group once, not each packet inside it. Each
-  must be within the references' range.
+  application groups (`00 19`). The last two are counted on the wire, resends included, from the
+  `raw-datagrams.jsonl` beside each transcript (core-run's hold and the references keep one; core-diff refuses a
+  transcript without it). Each must be within the references' range.
 - **Send intervals:** kind `interval`. This is the median gap of each client opcode that every reference sends at
   least 10 times in `gameplay`, and every gap between statistics requests in a session
   (`session_stats_request_first`, then `session_stats_request`). Each must be within the references' range widened
@@ -470,7 +471,8 @@ All but `gameplay` are exact. On top of compare's rules it checks:
 
 Any difference not listed in the core's differences file (in the Rust repository) fails the report.
 
-Comparing each reference with the other two lists only bytes and ack counts. What varies across all three:
+Comparing each reference with the other two lists only bytes, ack counts and combined counts. What varies across
+all three:
 - the checksum packets from byte 8 on, in each world login;
 - `OP_ApproveWorld` bytes 8-89, 254-255 and 257-258 in each world login, plus 193-195 in the later two;
 - `OP_ZoneEntry` bytes 0-3 and 16-19;
