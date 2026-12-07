@@ -51,6 +51,11 @@ def groups(rows: list[dict]) -> dict[tuple, list[dict]]:
     return out
 
 
+def group_name(row: dict) -> str:
+    """A row's group as differences name it: stream/dir/reliable or unreliable."""
+    return "/".join((row["stream"], row["dir"], "reliable" if row["reliable"] else "unreliable"))
+
+
 def byte_ranges(offsets: set[int]) -> list[list[int]]:
     """Sorted offsets as inclusive [start, end] ranges."""
     out = []
@@ -144,10 +149,11 @@ def body_copies(rows, op):
     return copies
 
 
-def differences(native, rust, others) -> list[dict]:
-    """Every native-versus-Rust difference left once the native noise floor is removed."""
+def differences(native, rust, others, phases=PHASES, exact_phases=EXACT_PHASES) -> list[dict]:
+    """Every native-versus-Rust difference left once the native noise floor is removed. core-diff passes its own
+    phases (core.py)."""
     out = []
-    for phase in PHASES:
+    for phase in phases:
         gn, gr = groups(native[phase]), groups(rust[phase])
         other_groups = [groups(ref[phase]) for ref in others]
         for group_key in sorted(set(gn) | set(gr)):
@@ -155,7 +161,7 @@ def differences(native, rust, others) -> list[dict]:
             a, b = gn.get(group_key, []), gr.get(group_key, [])
             samples = [g.get(group_key, []) for g in other_groups]
             ca, cb, *counts = [collections.Counter(r["opcode"] for r in rows) for rows in (a, b, *samples)]
-            exact = phase in EXACT_PHASES and group_key[2] == "reliable"
+            exact = phase in exact_phases and group_key[2] == "reliable"
             base = {"phase": phase, "group": group}
             for op in sorted(set(ca) | set(cb)):
                 observed = [c[op] for c in [ca, *counts]]
@@ -253,18 +259,19 @@ def gameplay(native, rust, others):
     return problems
 
 
-def check_rows(rows) -> list[dict]:
-    """The differences file, validated against the agreed format; raises ValueError on a bad row."""
+def check_rows(rows, phases=PHASES, kinds=KINDS) -> list[dict]:
+    """The differences file, validated against the agreed format; raises ValueError on a bad row. core-diff passes
+    its own phases and kinds (core.py)."""
     if not isinstance(rows, list):
         raise ValueError("the differences file must hold one JSON array")
     for i, row in enumerate(rows):
         where = f"row {i}"
         if not isinstance(row, dict):
             raise ValueError(f"{where} is not an object")
-        if not (isinstance(row.get("phases"), list) and set(row["phases"]) <= set(PHASES) and row["phases"]):
-            raise ValueError(f"{where}: phases must list {PHASES}")
-        if row.get("kind") not in KINDS or row.get("rule") not in RULES:
-            raise ValueError(f"{where}: kind must be one of {KINDS} and rule one of {RULES}")
+        if not (isinstance(row.get("phases"), list) and set(row["phases"]) <= set(phases) and row["phases"]):
+            raise ValueError(f"{where}: phases must list {phases}")
+        if row.get("kind") not in kinds or row.get("rule") not in RULES:
+            raise ValueError(f"{where}: kind must be one of {kinds} and rule one of {RULES}")
         if not isinstance(row.get("group"), str) or not isinstance(row.get("opcode"), str):
             raise ValueError(f"{where}: group and opcode are strings")
         if "spawn" in row and not isinstance(row["spawn"], str):
@@ -330,9 +337,11 @@ def split_bytes(difference: dict, rows: list[dict]) -> list[dict]:
     return out
 
 
-def compare(native, rust, others, rows) -> dict:
+def verdicts(found: list[dict], rows: list[dict]) -> tuple[list[dict], list[int]]:
+    """Each difference matched to the file's rows (a bytes difference byte by byte): the differences with ``row``
+    and ``verdict`` set, and the rows nothing used."""
     diffs = []
-    for d in differences(native, rust, others):
+    for d in found:
         diffs += split_bytes(d, rows) if d["kind"] == "bytes" else [d]
     used = {d["row"] for d in diffs if d.get("row") is not None}
     for d in diffs:
@@ -345,14 +354,19 @@ def compare(native, rust, others, rows) -> dict:
             d["verdict"] = rows[index]["rule"]
         else:
             d["verdict"] = "UNLISTED"
+    return diffs, [i for i in range(len(rows)) if i not in used]
+
+
+def compare(native, rust, others, rows) -> dict:
+    diffs, unused = verdicts(differences(native, rust, others), rows)
     problems = gameplay(native, rust, others)
-    return {"differences": diffs, "outcome_problems": problems,
-            "unused_rows": [i for i in range(len(rows)) if i not in used],
+    return {"differences": diffs, "outcome_problems": problems, "unused_rows": unused,
             "passed": not problems and all(d["verdict"] not in ("UNLISTED", "AMBIGUOUS") for d in diffs)}
 
 
-def compare_table(report: dict, names: dict[str, str]) -> str:
-    lines = ["| Phase | Group | Opcode | Kind | Native | Rust | Verdict |", "| --- | --- | --- | --- | --- | --- | --- |"]
+def compare_table(report: dict, names: dict[str, str], run_label: str = "Rust") -> str:
+    lines = [f"| Phase | Group | Opcode | Kind | Native | {run_label} | Verdict |",
+             "| --- | --- | --- | --- | --- | --- | --- |"]
     for d in report["differences"]:
         native = d.get("native", "")
         rust = d.get("rust", d.get("bytes", ""))

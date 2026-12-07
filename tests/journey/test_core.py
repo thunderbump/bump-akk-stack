@@ -1,0 +1,332 @@
+"""core-diff and core-run (central-00d6.2.6): the client core's L0 against the real client's references."""
+import argparse
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "qeynos2-journey"))
+
+import compare as C  # noqa: E402
+import core  # noqa: E402
+import host  # noqa: E402
+import stock  # noqa: E402
+import stockcompare as SC  # noqa: E402
+
+UPDATE, ENTER = "0x7dfc", "0x1111"
+
+
+def l0_transcript(acks=3, update_gap=1.0, extra=(), resent=False, updates=12, second_zone=5, late_stats=(0.0, 0.0),
+                  undecoded=False, quit_body="02", bad_crc=False) -> list[dict]:
+    """An l0 transcript's client rows: login, world, two zone entries that idle and camp, the world in between and
+    the world login after the second camp (the quit).
+    ``second_zone`` is the second zone session's client port; ``late_stats`` delays each zone session's second
+    statistics request."""
+    rows, t = [], 0.0
+
+    def session(stream, client, kind):
+        rows.append({"layer": "session", "t": t, "stream": stream, "dir": "c2s", "kind": kind, "client": client})
+
+    def app(stream, client, opcode, body="00", reliable=True, **more):
+        rows.append({"layer": "app", "t": t, "stream": stream, "dir": "c2s", "client": client, "reliable": reliable,
+                     "seq": 0 if reliable else None, "opcode": opcode, "len": len(body) // 2, "body": body, **more})
+
+    for stream, client in (("login", 1), ("world", 2)):
+        session(stream, client, "session_request")
+        app(stream, client, "0x0001", "aa")
+        t += 1
+    for entry, (world, zone) in enumerate(((2, 3), (4, second_zone))):
+        if entry:
+            session("world", world, "session_request")
+            app("world", world, ENTER, "01")
+            t += 1
+        session("zone", zone, "session_request")
+        app("zone", zone, C.READY, "00", **({"copies": 2} if resent and entry else {}))
+        for k in range(updates if entry else 12):
+            t += update_gap
+            app("zone", zone, UPDATE, "%02x" % k, reliable=False)
+            if k in (0, 1, 4):
+                t += late_stats[entry] if k == 1 else 0
+                session("zone", zone, "session_stats_request")
+                t -= late_stats[entry] if k == 1 else 0
+        if undecoded and entry:
+            rows.append({"layer": "undecoded", "t": t, "stream": "zone", "dir": "c2s", "client": zone, "len": 3,
+                         "reason": "incomplete fragment", "payload": "000d00"})
+        for _ in range(acks):
+            session("zone", zone, "ack")
+        t += 1
+        app("zone", zone, C.CAMP, "00")
+        t += 30
+    for opcode in extra:
+        app("zone", second_zone, opcode, "00")
+    session("world", 6, "session_request")
+    app("world", 6, ENTER, quit_body, **({"crc": "bad"} if bad_crc else {}))
+    return rows
+
+
+def write_reference(directory: Path, rows: list[dict], **manifest) -> Path:
+    directory.mkdir(parents=True)
+    (directory / "transcript.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (directory / "manifest.json").write_text(json.dumps({"server_kind": "native", "status": "PASS",
+                                                         "stock_mode": "l0", **manifest}))
+    return directory / "transcript.jsonl"
+
+
+class CoreDiff(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.refs = self.tmp / "references-l0"
+        for name, acks in (("a", 3), ("b", 4), ("c", 3)):
+            write_reference(self.refs / name, l0_transcript(acks=acks))
+
+    def run_diff(self, rows, listed=()):
+        path = self.tmp / "run.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return core.diff(path, self.refs, core.C.check_rows(list(listed), core.PHASES, core.KINDS))
+
+    def test_a_run_like_the_references_passes(self):
+        report = self.run_diff(l0_transcript(acks=4))
+        self.assertEqual((report["differences"], report["passed"]), ([], True))
+
+    def test_session_counts_intervals_resends_and_app_rows_outside_the_references_fail_unless_listed(self):
+        report = self.run_diff(l0_transcript(acks=5, update_gap=1.2, extra=["0x2222"], resent=True))
+        found = {(d["phase"], d["group"], d["opcode"], d["kind"]): (d.get("native"), d.get("rust"), d["verdict"])
+                 for d in report["differences"]}
+        self.assertEqual(found, {
+            ("session", "zone/c2s/session", "ack", "count"): ([6, 8], 10, "UNLISTED"),  # both entries
+            ("session", "zone/c2s/session", "resent", "extra"): (0, 1, "UNLISTED"),
+            ("gameplay", "zone/c2s/unreliable", UPDATE, "interval"): ([0.95, 1.05], 1.2, "UNLISTED"),
+            ("session", "zone/c2s/session", "session_stats_request_first", "interval"): ([0.95, 1.05], 1.2, "UNLISTED"),
+            ("session", "zone/c2s/session", "session_stats_request", "interval"): ([2.95, 3.05], 3.6, "UNLISTED"),
+            ("gameplay", "zone/c2s/reliable", "0x2222", "extra"): (0, 1, "UNLISTED"),
+        })
+        self.assertFalse(report["passed"])
+        listed = [{"phases": [p], "group": g, "opcode": o, "kind": k, "reason": "core", "way_back": "x",
+                   **({"rule": "range", "range": [0, 10]} if k in ("count", "interval") else {"rule": "deliberate"})}
+                  for p, g, o, k in found]
+        report = self.run_diff(l0_transcript(acks=5, update_gap=1.2, extra=["0x2222"], resent=True), listed)
+        self.assertTrue(report["passed"], report["differences"])
+
+    def test_gameplay_counts_undecoded_datagrams_and_a_reused_ports_statistics_are_checked(self):
+        kinds = lambda report: {(d["phase"], d["group"], d["opcode"], d["kind"]) for d in report["differences"]}
+        self.assertEqual(kinds(self.run_diff(l0_transcript(acks=4, updates=11))),
+                         {("gameplay", "zone/c2s/unreliable", UPDATE, "count")})
+        self.assertEqual(kinds(self.run_diff(l0_transcript(acks=4, undecoded=True))),
+                         {("session", "zone/c2s/session", "undecoded", "extra")})
+        for port in (3, 5):  # a second zone session on the first one's port is still its own session
+            with self.subTest(port=port):
+                self.assertEqual(kinds(self.run_diff(l0_transcript(acks=4, second_zone=port, late_stats=(0.0, 1.0)))),
+                                 {("session", "zone/c2s/session", "session_stats_request_first", "interval"),
+                                  ("session", "zone/c2s/session", "session_stats_request", "interval")})
+
+    def test_a_count_some_references_lack_and_gaps_that_cancel_out_are_still_checked(self):
+        kinds = lambda report: {(d["phase"], d["opcode"], d["kind"], str(d["rust"])) for d in report["differences"]}
+        # Statistics gaps of 1.2 s and 0.8 s average to the references' 1.0 s: each gap is checked.
+        self.assertEqual(kinds(self.run_diff(l0_transcript(acks=4, late_stats=(0.2, -0.2)))),
+                         {("session", "session_stats_request_first", "interval", "[0.8, 1.2]"),
+                          ("session", "session_stats_request", "interval", "[2.8, 3.2]")})
+        for name, extra in (("a", ()), ("b", ("0x2222",)), ("c", ("0x2222",))):
+            (self.refs / name / "transcript.jsonl").write_text(
+                "".join(json.dumps(r) + "\n" for r in l0_transcript(acks=3, extra=extra)))
+        self.assertEqual(kinds(self.run_diff(l0_transcript(acks=3, extra=["0x2222"] * 3))),
+                         {("gameplay", "0x2222", "count", "3")})
+
+    def test_a_periodic_opcode_sent_once_is_a_missing_interval_not_a_crash(self):
+        rows = [r for r in l0_transcript(acks=4) if r.get("opcode") != UPDATE]
+        rows.insert(next(i for i, r in enumerate(rows) if r.get("opcode") == C.READY) + 1,
+                    {**next(r for r in l0_transcript() if r.get("opcode") == UPDATE), "t": 2.5})
+        found = {(d["opcode"], d["kind"], str(d["rust"])) for d in self.run_diff(rows)["differences"]}
+        self.assertEqual(found, {(UPDATE, "count", "1"), (UPDATE, "interval", "None")})
+
+    def test_the_world_login_after_the_second_camp_is_compared_exactly(self):
+        phases = core.c2s_phases(l0_transcript())
+        self.assertEqual([(r["stream"], r["opcode"]) for r in phases["quit"]], [("world", ENTER)])
+        self.assertEqual([r["client"] for r in phases["relog"]], [4, 5])
+        report = self.run_diff(l0_transcript(acks=4, quit_body="03", bad_crc=True))
+        self.assertEqual({(d["phase"], d["opcode"], d["kind"], str(d.get("bytes"))) for d in report["differences"]},
+                         {("quit", ENTER, "bytes", "[[0, 0]]"), ("session", "crc_bad", "extra", "None")})
+
+    def test_a_reference_is_compared_with_the_others_and_two_are_needed(self):
+        report = core.diff(self.refs / "b/transcript.jsonl", self.refs, [])
+        self.assertEqual(report["references"], [str(self.refs / "a"), str(self.refs / "c")])
+        self.assertEqual([(d["opcode"], d["kind"]) for d in report["differences"]], [("ack", "count")])
+        (self.refs / "c/manifest.json").write_text(json.dumps({"server_kind": "native", "status": "PASS",
+                                                               "stock_mode": "default"}))
+        with self.assertRaisesRegex(ValueError, "native l0 reference"):
+            core.diff(self.refs / "b/transcript.jsonl", self.refs, [])
+        (self.refs / "c/manifest.json").unlink()
+        (self.refs / "c/transcript.jsonl").unlink()
+        (self.refs / "c").rmdir()
+        with self.assertRaisesRegex(ValueError, "at least two"):
+            core.diff(self.refs / "b/transcript.jsonl", self.refs, [])
+
+    def test_the_differences_file_takes_the_session_phase_and_interval_kind_only_for_the_core(self):
+        row = {"phases": ["session"], "group": "zone/c2s/session", "opcode": "ack", "kind": "interval",
+               "rule": "range", "range": [0, 1], "reason": "r"}
+        self.assertEqual(C.check_rows([row], core.PHASES, core.KINDS), [row])
+        with self.assertRaisesRegex(ValueError, "phases"):
+            C.check_rows([row])
+        with self.assertRaisesRegex(ValueError, "kind"):
+            C.check_rows([dict(row, phases=["gameplay"])])
+
+    def test_the_command_writes_the_report_and_exits_on_the_verdict(self):
+        listed = self.tmp / "listed.json"
+        listed.write_text("[]")
+        out = self.tmp / "out"
+        argv = ["core-diff", str(self.refs / "a/transcript.jsonl"), "--references", str(self.refs),
+                "--differences", str(listed), "--output", str(out)]
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(host.main(argv), host.EXIT_PASS)
+        self.assertIn("PASS: 0 unlisted", stdout.getvalue())
+        self.assertIn("| Native | Core |", (out / "core-diff.md").read_text())
+        self.assertTrue(json.loads((out / "core-diff.json").read_text())["passed"])
+        listed.write_text('[{"phases": ["nowhere"]}]')
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(host.main(argv), host.EXIT_USAGE)
+
+
+class CoreRun(unittest.TestCase):
+    def setUp(self):
+        self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.state / "stock-client"
+        for name in ("a", "b"):
+            write_reference(self.root / "references-l0" / name, l0_transcript())
+        (self.root / "patch_RoF2.conf").write_text("")
+        self.binary = self.state / "core-client"
+        self.binary.write_bytes(b"binary")
+        self.listed = self.state / "listed.json"
+        self.listed.write_text("[]")
+        self.hold_dir = self.state / "hold"
+        (self.hold_dir / "output/evidence").mkdir(parents=True)
+
+    def play(self, *, client_exit=0, hold_status="PASS", rows=None, server=("--native", "/n"), stamp="1"):
+        transcript = self.hold_dir / "output/evidence/transcript.jsonl"
+        transcript.write_text("".join(json.dumps(r) + "\n" for r in (rows or l0_transcript())))
+        (self.hold_dir / "result.json").write_text(json.dumps({"status": hold_status}))
+        ready = {"hold": str(self.hold_dir / "inputs/hold.json"), "docker_host": "mock", "join_label": "mock",
+                 "container": "hold"}
+        hold = mock.Mock(stdout=io.StringIO(json.dumps(ready) + "\n"), returncode=0)
+        hold.communicate.return_value = ("", "")
+
+        def popen(*args, **kwargs):
+            kwargs["stderr"].close()
+            return hold
+
+        def run(argv, **kwargs):
+            if "rm" not in argv:
+                out = Path(next(a for a in argv if a.endswith("dst=/out")).split(",")[1][4:])
+                (out / "events.jsonl").write_text('{"t": 1, "event": "zone_entered"}\n'
+                                                  f'{{"t": 2, "event": "exit", "code": {client_exit}}}\n')
+            return mock.Mock(returncode=client_exit)
+
+        with contextlib.ExitStack() as stack:
+            launch = stack.enter_context(mock.patch.object(core.subprocess, "Popen", side_effect=popen))
+            client = stack.enter_context(mock.patch.object(core.subprocess, "run", side_effect=run))
+            stack.enter_context(mock.patch.object(stock, "wait_for"))
+            stack.enter_context(mock.patch.object(host, "stamp", return_value=stamp))
+            stack.enter_context(mock.patch.object(SC, "l0_facts", return_value={"sessions": [
+                {"stream": "zone", "camped": True, "camp_to_logout_s": 30.0}] * 2}))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            args = host.parser().parse_args(["--state-root", str(self.state), "core-run", *server,
+                                             "--binary", str(self.binary), "--differences", str(self.listed)])
+            code = args.func(args)
+        out = self.root / "core-runs" / f"{stamp}-{'native' if server[0] == '--native' else 'rust'}"
+        return code, json.loads((out / "core-result.json").read_text()), launch.call_args.args[0], \
+            client.call_args_list[0].args[0], out
+
+    def test_a_passing_run_joins_the_sealed_hold_read_only_without_game_files_and_compares(self):
+        code, result, hold_argv, client_argv, out = self.play()
+        self.assertEqual((code, result["status"], result["client_exit_name"], result["diff_passed"]),
+                         (host.EXIT_PASS, "PASS", "complete", True))
+        self.assertEqual(result["exit_event"], {"t": 2, "event": "exit", "code": 0})
+        self.assertTrue({"--sealed", "--raw-datagrams", "--native", "--maps"}.issubset(hold_argv))
+        self.assertTrue({"--read-only", "--network", "container:hold", "--cap-drop", "ALL"}.issubset(client_argv))
+        mounts = [a for a in client_argv if a.startswith("type=bind")]
+        self.assertEqual([m.split(",")[2] for m in mounts], ["dst=/core/client", "dst=/session.sh", "dst=/hold.json",
+                                                             "dst=/out"])
+        self.assertEqual([m.endswith(",readonly") for m in mounts], [True, True, True, False])
+        self.assertFalse(any("game" in m for m in mounts))
+        self.assertEqual(client_argv[-3:], [host.DEFAULT_IMAGE, "/session.sh", "127.0.0.1:5999"])
+        self.assertTrue((out / "transcript.jsonl").is_file())
+        self.assertIn("PASS", (out / "core-diff.md").read_text())
+
+    def test_the_run_fails_on_the_binary_the_hold_the_camps_or_an_unlisted_difference(self):
+        for i, (change, name) in enumerate(((dict(client_exit=11), "missing server packet"),
+                                            (dict(client_exit=10), "login refused"),
+                                            (dict(hold_status="FAIL"), "complete"),
+                                            (dict(rows=l0_transcript(extra=["0x2222"])), "complete"))):
+            with self.subTest(change=change):
+                code, result, *_ = self.play(stamp=str(i), **change)
+                self.assertEqual((code, result["status"], result["client_exit_name"]), (host.EXIT_FAIL, "FAIL", name))
+        with mock.patch.object(SC, "l0_complete", return_value=False):
+            code, result, *_ = self.play(stamp="camps")
+        self.assertEqual(result["status"], "FAIL")
+
+    def test_a_rust_run_needs_its_revision_and_a_valid_differences_file_before_the_hold(self):
+        for argv in (["--server", "/s"], ["--native", "/n", "--server", "/s", "--server-revision", "a" * 40]):
+            args = host.parser().parse_args(["--state-root", str(self.state), "core-run", *argv,
+                                             "--binary", str(self.binary), "--differences", str(self.listed)])
+            with self.subTest(argv=argv), self.assertRaises(host.UsageError):
+                args.func(args)
+        self.listed.write_text('[{"phases": ["x"]}]')
+        args = host.parser().parse_args(["--state-root", str(self.state), "core-run", "--native", "/n",
+                                         "--binary", str(self.binary), "--differences", str(self.listed)])
+        with mock.patch.object(core.subprocess, "Popen") as launch, self.assertRaisesRegex(host.UsageError, "phases"):
+            args.func(args)
+        launch.assert_not_called()
+        self.listed.write_text("[]")
+        code, result, hold_argv, *_ = self.play(server=("--server", "/s", "--server-revision", "a" * 40))
+        self.assertEqual((code, result["server"]), (host.EXIT_PASS, "rust"))
+        self.assertNotIn("--maps", hold_argv)
+
+
+class Wrapper(unittest.TestCase):
+    """core/session.sh, its paths moved into a temporary folder and the namespace stubbed."""
+
+    def run_wrapper(self, tmp: Path, interfaces="lo:", route="", client_exit=0):
+        script = core.SESSION_SCRIPT.read_text()
+        for path, here in (("/core/client", tmp / "client"), ("/hold.json", tmp / "hold.json"),
+                           ("/tmp/exit", tmp / "exit"), ("E=/out", f"E={tmp / 'out'}")):
+            script = script.replace(path, str(here))
+        stub = '''
+cat(){ case "$1" in /proc/*) ;; *) command cat "$@" ;; esac; }
+tail(){
+  case "$3" in
+    /proc/net/dev) printf '%s\\n' "$INTERFACES" ;;
+    /proc/net/route) printf '%s' "$IPV4_ROUTE" ;;
+  esac
+}
+'''
+        (tmp / "out").mkdir()
+        (tmp / "hold.json").write_text('{"account": "stockcap", "password": "0a1b2c3d4e5f"}')
+        (tmp / "client").write_text(f'#!/bin/sh\necho "ran $* pw 0a1b2c3d4e5f"\nexit {client_exit}\n')
+        (tmp / "client").chmod(0o755)
+        env = dict(os.environ, INTERFACES=interfaces, IPV4_ROUTE=route)
+        return subprocess.run(["sh", "-c", stub + script, "sh", "127.0.0.1:5999"], env=env).returncode
+
+    def test_a_namespace_with_more_than_loopback_is_refused_before_the_binary(self):
+        for interfaces, route in (("lo:\neth0:", ""), ("lo:", "default route")):
+            with self.subTest(interfaces=interfaces, route=route), tempfile.TemporaryDirectory() as tmp:
+                self.assertEqual(self.run_wrapper(Path(tmp), interfaces, route), 3)
+                self.assertNotIn("ran", (Path(tmp) / "out/client.log").read_text())
+                self.assertEqual((Path(tmp) / "out/exit.txt").read_text(), "3\n")
+
+    def test_the_binary_runs_with_the_contracts_arguments_its_code_kept_and_the_password_scrubbed(self):
+        for code in (0, 11):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as tmp:
+                self.assertEqual(self.run_wrapper(Path(tmp), client_exit=code), code)
+                hold = Path(tmp) / "hold.json"
+                self.assertEqual((Path(tmp) / "out/client.log").read_text(),
+                                 f"ran --hold {hold} --login 127.0.0.1:5999 --events {Path(tmp) / 'out'}/events.jsonl"
+                                 " pw [REDACTED]\n")
+                self.assertEqual((Path(tmp) / "out/exit.txt").read_text(), f"{code}\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

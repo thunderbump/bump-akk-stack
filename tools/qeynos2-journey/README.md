@@ -399,6 +399,86 @@ recorded with `--raw-datagrams` on Stack 3f5c839 (native 34865907d): `20261207T0
 and `021818Z-03b3c5`. Since then only a retry that those runs did not need has changed (the second Enter World
 click). What they show at the session layer is in the PR for central-00d6.2.1 (Stack #118).
 
+#### Client core L0: core-run and core-diff (central-00d6.2.6)
+
+`core-run` plays the client core's L0 in a sealed hold and compares it with `references-l0`. `core-diff` does
+that comparison alone, for any transcript.
+
+```sh
+scripts/qeynos2-journey core-run --native BUNDLE --binary CORE --differences CORE_DIFFERENCES.json
+scripts/qeynos2-journey core-run --server BIN --server-revision FULL_SHA --binary CORE --differences FILE
+scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-client/references-l0 \
+  --differences FILE --opcodes STATE_ROOT/stock-client/patch_RoF2.conf --output DIR
+```
+
+`core-run` starts `run --sealed --raw-datagrams`, then joins one container to the hold's namespace, as stock-run
+does. The container runs the journey image read-only, with cap-drop ALL and no game files. It mounts the binary at
+`/core/client`, `core/session.sh`, `/hold.json` (all read-only) and `/out`. `core/session.sh` applies the stock
+client's seal check (only `lo`, no IPv4 route, else exit 3), then runs the binary. The binary's output goes to
+`/out/client.log` with the password scrubbed. The run writes `STATE_ROOT/stock-client/core-runs/STAMP-SERVER/`:
+- `core-result.json`;
+- `client/` (`events.jsonl`, `client.log`, `exit.txt`, `network-before.txt`);
+- `transcript.jsonl`;
+- `core-diff.json` and `core-diff.md`.
+
+It passes when the binary exits 0, the hold passes, the transcript has two Qeynos2 sessions that camped
+(`stockcompare.l0_complete`) and core-diff passes. The binary is stopped after 600 s (exit 124).
+
+**The binary's contract** (central-00d6.2.7, agreed 2026-12-07):
+- It is built as build-server builds the Rust server, or statically, because it runs in the journey image.
+- It is called as `/core/client --hold /hold.json --login 127.0.0.1:5999 --events /out/events.jsonl`.
+- `/hold.json` holds `account`, `password` and optionally `character` (default `Clientab`). The binary never prints
+  the password.
+- World and zone addresses come from the servers.
+- It plays L0 as the references do: log in, enter world, idle about 60 s after its ClientReady, camp, enter again
+  from character select, idle, camp, and quit at character select. Its timing defaults are its own.
+- `events.jsonl` has one JSON object per line, `{"t": seconds since start, "event": NAME, ...}`. The events are
+  `login_accepted`, `server_selected`, `char_select` (`n`), `zone_entered` (`entry`), `camp_sent` (`entry`) and a
+  last `exit` (`code`, `reason`; for code 11 also `step` and `waiting_for`).
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | L0 complete |
+| 1 | any other failure |
+| 2 | usage error, or a bad `/hold.json` |
+| 3 | refused by the seal check (the binary never ran) |
+| 10 | login or entry refused |
+| 11 | a server packet the real client waits for did not come |
+| 12 | lost session |
+| 101 | Rust panic |
+| 124 | stopped at 600 s |
+
+**core-diff** compares the run's client-to-server rows with each reference. A reference that is the run itself is
+left out, so a reference can be compared with the others. At least two must remain. It uses compare's rules and
+its differences-file format (`compare.differences`, `compare.verdicts`). Its phases are compare's plus one:
+- `entry`: login, world and the first zone-in up to ClientReady;
+- `gameplay`: both idles and camps;
+- `relog`: the second world login and zone-in;
+- `quit`: the world login after the second camp, and the login session after it.
+
+All but `gameplay` are exact. On top of compare's rules it checks:
+- **App counts** that compare leaves unchecked (the `gameplay` phase and unreliable rows): each must be within the
+  references' range when the run or any reference sends that opcode.
+- **Session counts:** phase `session`, group `STREAM/c2s/session`, opcode the session kind. Also counted:
+  `resent`, reliable rows sent more than once (`copies`); `undecoded`, client datagrams the transcript could not
+  decode; and `crc_bad`, client rows whose CRC failed. Each must be within the references' range.
+- **Send intervals:** kind `interval`. This is the median gap of each client opcode that every reference sends at
+  least 10 times in `gameplay`, and every gap between statistics requests in a session
+  (`session_stats_request_first`, then `session_stats_request`). Each must be within the references' range widened
+  by 0.05 s.
+
+Any difference not listed in the core's differences file (in the Rust repository) fails the report.
+
+Comparing each reference with the other two lists only bytes and ack counts. What varies across all three:
+- the checksum packets from byte 8 on, in each world login;
+- `OP_ApproveWorld` bytes 8-89, 254-255 and 257-258 in each world login, plus 193-195 in the later two;
+- `OP_ZoneEntry` bytes 0-3 and 16-19;
+- `OP_QueryUCSServerStatus` bytes 0-1;
+- login acks (9-10) and zone acks (14-15).
+
+App counts never vary between references. Intervals: `OP_ClientUpdate` and `OP_FloatListThing` 1.017-1.026 s;
+statistics requests 10.01-10.03 s, then 30.01-30.02 s.
+
 #### Zoning (central-5xob)
 
 `stock-run --zoning` checks one player crossing a zone line and back (Brian approved zoning, 2026-12-03):
