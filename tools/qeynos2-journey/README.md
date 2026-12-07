@@ -238,8 +238,10 @@ scripts/qeynos2-journey stock-prepare --opcodes /abs/bump-EQEmu/utils/patches/pa
 scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA
 ```
 
-The native zones load their pinned maps from `--maps`, which defaults to
-`~/.local/state/eqemu-rust-journey/maps`.
+Pass the pinned map directory to a direct `run` with `--maps`. Both `stock-run` and `core-run` default to
+`~/.local/state/eqemu-rust-journey/maps`. Every Rust hold stages the `.map` and `.wtr` files for both
+`qeynos2` and `qeytoqrg` and passes their directory to the server in `BUMP_EQEMU_RUST_MAPS`.
+Native holds stage the Qeynos2 pair and add the Qeynos Hills pair with `--zoning`.
 
 **stock-prepare** reads `/home/bump/Projects/eqclient/Everquest-RoF2`, which it never modifies, and requires the
 pinned `eqgame.exe` (`2a8702ad…`).
@@ -1212,7 +1214,7 @@ The hold watches the active server processes until the host creates `output/hold
   name the first failure. `guest_traceback` holds the guest traceback.
 * `milestones` lists every milestone with its `status` (`pass`, `fail` or
   `not_run`) and `seconds`. Guest milestones also carry `evidence`.
-* `identity` records the Rust binary and revision, or the native bundle and maps.
+* `identity` records the staged maps along with the Rust binary and revision or the native bundle.
 * `fixture` records the fixture constants used.
 * `harness` records the Stack commit, whether the harness files were dirty,
   and the hash of each harness file that ran.

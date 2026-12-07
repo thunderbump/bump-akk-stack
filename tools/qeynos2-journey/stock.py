@@ -439,7 +439,7 @@ def stock_run(args) -> int:
     server = (["--native", args.native] if args.native else
               ["--server", args.server, "--server-revision", args.server_revision or ""])
     hold_argv = [sys.executable, "-I", "-B", str(H.REPO / "scripts/qeynos2-journey"), "--state-root", args.state_root,
-                 "run", *server, "--sealed", "--stock-client", str(root / "game"),
+                 "run", *server, "--maps", args.maps, "--sealed", "--stock-client", str(root / "game"),
                  "--label", f"stock-run-{out.name}"]
     if two:
         hold_argv.append("--second-account")
@@ -447,8 +447,6 @@ def stock_run(args) -> int:
         hold_argv.append("--zoning")
     if getattr(args, "raw_datagrams", False):
         hold_argv.append("--raw-datagrams")
-    if args.native:
-        hold_argv += ["--maps", args.maps]
     prepared = json.loads((root / "prepared.json").read_text())
     result = {"schema": "qeynos2-stock-run/v1", "started_utc": H.utc(), "dir": str(out), "image": args.image,
               "server": "native" if args.native else "rust", "server_revision": args.server_revision,
