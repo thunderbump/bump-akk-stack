@@ -589,20 +589,12 @@ class NativeVariants(unittest.TestCase):
 
 
 class BuildServer(unittest.TestCase):
-    """build-server with the daemon and container faked: the server's commands stay as they were, and a workspace with
-    the client core's crate also yields its binary (central-00d6.2.7)."""
+    """build-server with the daemon and container faked: the script stays as it was, and a build that made the client
+    core's binary also yields it (central-00d6.2.7)."""
 
     SERVER_SCRIPT = ("set -eu; export CARGO_TARGET_DIR=/output/target; rustc -Vv > /output/toolchain.log; "
                      "cargo build --release --locked --offline > /output/build.log 2>&1; "
                      "cargo test --release --locked --offline > /output/tests.log 2>&1")
-
-    def test_the_server_script_is_unchanged_and_the_core_build_comes_before_the_tests(self):
-        self.assertEqual(host.build_script(False, False), self.SERVER_SCRIPT)
-        core = host.build_script(True, False)
-        build, tests = self.SERVER_SCRIPT.rsplit("; ", 1)
-        self.assertEqual(core, f"{build}; cargo build --release --locked --offline -p rof2-client --bin rof2-client "
-                               f"> /output/build-core.log 2>&1; {tests}")
-        self.assertTrue(host.build_script(True, True).endswith("echo $rc > /output/tests.exit"))
 
     def build(self, with_core: bool):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -628,7 +620,7 @@ class BuildServer(unittest.TestCase):
                 log.write_bytes(b"")
                 (self.out / "target/release").mkdir(parents=True)
                 (self.out / "target/release/bump-eqemu-rust").write_bytes(b"server")
-                if "rof2-client" in seen["script"]:
+                if with_core:  # the workspace's default members build its bin target
                     (self.out / "target/release/rof2-client").write_bytes(b"core")
                 (self.out / "tests.log").write_text("test result: ok.\n")
                 return {"exit": 0}
@@ -643,9 +635,9 @@ class BuildServer(unittest.TestCase):
         build_json = next((tmp / "builds").glob("*/build.json"))
         return code, json.loads(build_json.read_text()), seen["script"]
 
-    def test_a_workspace_with_the_core_crate_also_yields_its_binary_and_hash(self):
+    def test_a_build_that_made_the_core_binary_also_yields_it_and_its_hash(self):
         code, record, script = self.build(with_core=True)
-        self.assertEqual((code, script), (host.EXIT_PASS, host.build_script(True, False)))
+        self.assertEqual((code, script), (host.EXIT_PASS, self.SERVER_SCRIPT))
         self.assertEqual(record["core_binary"]["sha256"], hashlib.sha256(b"core").hexdigest())
         self.assertEqual(Path(record["core_binary"]["path"]).read_bytes(), b"core")
         self.assertEqual(Path(record["binary"]["path"]).read_bytes(), b"server")

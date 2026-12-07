@@ -832,24 +832,10 @@ def command_prepare_image(args) -> int:
 CORE_PACKAGE = "rof2-client"  # the client core's hold binary (central-00d6.2.7): package and bin target
 
 
-def build_script(core: bool, patched: bool) -> str:
-    """The build container's script: the server's build and tests, and with ``core`` the client core's binary from
-    the same workspace and target directory. The server's own commands are the same either way."""
-    # A patched build is expected to break tests, so its test exit is recorded instead of gating the binary.
-    test = "cargo test --release --locked --offline > /output/tests.log 2>&1"
-    if patched:
-        test = f"rc=0; {test} || rc=$?; echo $rc > /output/tests.exit"
-    script = ("set -eu; export CARGO_TARGET_DIR=/output/target; rustc -Vv > /output/toolchain.log; "
-              "cargo build --release --locked --offline > /output/build.log 2>&1; ")
-    if core:
-        script += (f"cargo build --release --locked --offline -p {CORE_PACKAGE} --bin {CORE_PACKAGE} "
-                   "> /output/build-core.log 2>&1; ")
-    return script + test
-
-
 def command_build_server(args) -> int:
     """Build and test one exact server commit offline, then copy out the binary, and the client core's binary when
-    the workspace has it (``core_binary`` in build.json, for core-run --build)."""
+    the build made one (``core_binary`` in build.json, for core-run --build). The workspace's default members include
+    the core's crate, so the server's own ``cargo build`` builds its bin target once the commit has one."""
     state_root = Path(args.state_root).expanduser().resolve()
     repo = Path(args.repo).expanduser().resolve()
     try:
@@ -877,8 +863,12 @@ def command_build_server(args) -> int:
     out.mkdir(mode=0o700)
     record = {"schema": "qeynos2-journey-build/v1", "repo": str(repo), "commit": commit, "tree": tree,
               "archive_sha256": sha256(archive), "patch": patch, "image": args.image, "started_utc": utc()}
-    core = (source / "crates" / CORE_PACKAGE / "Cargo.toml").is_file()
-    script = build_script(core, bool(patch))
+    # A patched build is expected to break tests, so its test exit is recorded instead of gating the binary.
+    test = "cargo test --release --locked --offline > /output/tests.log 2>&1"
+    if patch:
+        test = f"rc=0; {test} || rc=$?; echo $rc > /output/tests.exit"
+    script = ("set -eu; export CARGO_TARGET_DIR=/output/target; rustc -Vv > /output/toolchain.log; "
+              "cargo build --release --locked --offline > /output/build.log 2>&1; " + test)
     code = EXIT_ENVIRONMENT
     install_signal_handlers()
     with harness_lock(state_root):
@@ -896,9 +886,10 @@ def command_build_server(args) -> int:
                 shutil.copyfile(binary, final)
                 final.chmod(0o500)
                 record["binary"] = file_identity(final)
-                if core:
+                made = out / "target/release" / CORE_PACKAGE  # a new output folder: only this build wrote it
+                if made.is_file():
                     final_core = build_dir / CORE_PACKAGE
-                    shutil.copyfile(out / "target/release" / CORE_PACKAGE, final_core)
+                    shutil.copyfile(made, final_core)
                     final_core.chmod(0o500)
                     record["core_binary"] = file_identity(final_core)
                 tests = (out / "tests.log").read_text(errors="replace")

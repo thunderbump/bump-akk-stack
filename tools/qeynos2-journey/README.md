@@ -58,11 +58,11 @@ the patch is applied to the export before building. `build.json` records its
 path and hash and records the unit test exit as `test_exit` without withholding
 the binary.
 
-When the commit's workspace has the client core's crate (`crates/rof2-client`, central-00d6.2.7), the same
-container also runs `cargo build --release --locked --offline -p rof2-client --bin rof2-client` after the server's
-build and before its tests, with the same target directory (`build-core.log`). The binary is copied to
-`rof2-client` beside the server's, and `build.json` records it as `core_binary` (path, sha256, bytes). The server's
-own build and test commands are the same with or without it. `core-run --build` takes the core binary from there.
+The workspace's default members include the client core's crate (`crates/rof2-client`), so once a commit has its
+bin target (central-00d6.2.7) the same `cargo build` also makes `target/release/rof2-client`. When it does,
+build-server copies it to `rof2-client` beside the server's binary and records it in `build.json` as `core_binary`
+(path, sha256, bytes); a commit without the bin target records none. The build commands are unchanged.
+`core-run --build` takes the core binary from there.
 
 ## Native baseline
 
