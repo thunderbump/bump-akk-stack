@@ -1221,15 +1221,16 @@ belong to gameplay. A one-round run has no relog phase.
   packet. A spawn
   name only one server sends is `missing` or `extra`, with the name in the
   difference's `spawn` field. Order covers every copy both servers
-  send (the first k of an opcode both send k times), and an order difference
-  cannot be listed. Each Rust copy uses the first reference that sent that copy of the opcode or named spawn.
+  send (the first k of an opcode both send k times). The check applies where all native references
+  agree on the sequence of those copies within the group. An order difference cannot be listed. Each Rust copy uses the first reference that sent that copy of the opcode or named spawn.
   If native copies vary at a byte offset, the comparison ignores that offset across copies of the same
   opcode, or across spawns with the same base name for spawn packets.
 * Reliable counts in entry and relog must fall between the smallest and largest native counts.
 * Unreliable rows, and all of `gameplay`, are compared for `missing` and
   `extra` only.
 * At entry the player's self spawn must be within one unit per axis and 64 heading ticks of
-  the baseline, widened by the observed native spread. The scripted walk and combat approach depend on frame
+  the baseline, widened by the observed native spread for that zone and visit. In `--death`, this check
+  covers all four entries. The scripted walk and combat approach depend on frame
   rate, distance to the rat and the number of approach taps. Their final position and update count have no fixed
   native target. The stock run checks its own second-round position against its first camp.
 

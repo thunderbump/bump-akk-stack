@@ -190,7 +190,7 @@ def differences(native, rust, others, phases=PHASES, exact_phases=EXACT_PHASES) 
                 continue
             shared = {op: min(ca[op], cb[op]) for op in set(ca) & set(cb)}
             order_a, order_b = occurrences(a, shared), occurrences(b, shared)
-            if order_a != order_b:
+            if order_a != order_b and all(occurrences(ref, shared) == order_a for ref in samples):
                 out.append({**base, "opcode": None, "kind": "order", "native": [op for op, _ in order_a],
                             "rust": [op for op, _ in order_b]})
 
@@ -242,30 +242,37 @@ def differences(native, rust, others, phases=PHASES, exact_phases=EXACT_PHASES) 
     return out
 
 
-def self_spawn(rows: list[dict], character: str = CHARACTER) -> list[float] | None:
+def self_spawns(rows: list[dict], character: str) -> dict[tuple[str, int], list[float]]:
     length = SELF_SPAWN_LENGTH + len(character) - len(CHARACTER)
+    visits = collections.Counter()
+    positions = {}
     for row in rows:
-        if (row["opcode"] == "0x5089" and row["dir"] == "s2c" and row["len"] == length
+        if (row["opcode"] == ZONE_ENTRY and row["dir"] == "s2c" and row["len"] == length
                 and spawn_name(row) == character.encode()):
-            return spawn_position(row)
-    return None
+            zone = row["stream"]
+            visits[zone] += 1
+            positions[zone, visits[zone]] = spawn_position(row)
+    return positions
 
 
 def gameplay(native, rust, others, character=CHARACTER):
     problems = []
-    n, r, *samples = [self_spawn(rows["entry"], character) for rows in (native, rust, *others)]
-    if n is None or r is None:
-        if n != r:
-            problems.append(f"entry {character} self spawn: native {n}, rust {r}")
-        return problems
-    for axis, (x, y) in enumerate(zip(n, r)):
-        def distance(value):
-            delta = abs(x - value)
-            return min(delta, 4096 - delta) if axis == 3 else delta
-        tolerance = HEADING_TOLERANCE if axis == 3 else POSITION_TOLERANCE
-        spread = max((distance(v[axis]) for v in samples if v), default=0)
-        if distance(y) > tolerance + spread:
-            problems.append(f"entry {character} self spawn axis {axis}: native {x}, rust {y}, tolerance {tolerance + spread}")
+    baseline, actual, *samples = [self_spawns(rows["entry"], character) for rows in (native, rust, *others)]
+    for key in sorted(baseline.keys() | actual.keys()):
+        zone, visit = key
+        label = f"entry {character} self spawn ({zone} visit {visit})"
+        n, r = baseline.get(key), actual.get(key)
+        if n is None or r is None:
+            problems.append(f"{label}: native {n}, rust {r}")
+            continue
+        for axis, (x, y) in enumerate(zip(n, r)):
+            def distance(value):
+                delta = abs(x - value)
+                return min(delta, 4096 - delta) if axis == 3 else delta
+            tolerance = HEADING_TOLERANCE if axis == 3 else POSITION_TOLERANCE
+            spread = max((distance(ref[key][axis]) for ref in samples if key in ref), default=0)
+            if distance(y) > tolerance + spread:
+                problems.append(f"{label} axis {axis}: native {x}, rust {y}, tolerance {tolerance + spread}")
     return problems
 
 
