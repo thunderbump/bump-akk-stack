@@ -244,7 +244,7 @@ class CoreRun(unittest.TestCase):
         self.hold_dir = self.state / "hold"
         (self.hold_dir / "output/evidence").mkdir(parents=True)
 
-    def play(self, *, client_exit=0, hold_status="PASS", rows=None, server=("--native", "/n"), stamp="1"):
+    def play(self, *, client_exit=0, hold_status="PASS", rows=None, server=("--native", "/n"), stamp="1", source=None):
         transcript = self.hold_dir / "output/evidence/transcript.jsonl"
         transcript.write_text("".join(json.dumps(r) + "\n" for r in (rows or l0_transcript())))
         transcript.with_name(core.RAW).write_text("")
@@ -274,7 +274,8 @@ class CoreRun(unittest.TestCase):
                 {"stream": "zone", "camped": True, "camp_to_logout_s": 30.0}] * 2}))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             args = host.parser().parse_args(["--state-root", str(self.state), "core-run", *server,
-                                             "--binary", str(self.binary), "--differences", str(self.listed)])
+                                             *(source or ["--binary", str(self.binary)]),
+                                             "--differences", str(self.listed)])
             code = args.func(args)
         out = self.root / "core-runs" / f"{stamp}-{'native' if server[0] == '--native' else 'rust'}"
         return code, json.loads((out / "core-result.json").read_text()), launch.call_args.args[0], \
@@ -325,6 +326,34 @@ class CoreRun(unittest.TestCase):
         code, result, hold_argv, *_ = self.play(server=("--server", "/s", "--server-revision", "a" * 40))
         self.assertEqual((code, result["server"]), (host.EXIT_PASS, "rust"))
         self.assertEqual(hold_argv[hold_argv.index("--maps") + 1], stock.DEFAULT_MAPS)
+
+
+    def test_the_core_binary_comes_from_a_build_checked_against_its_hash(self):
+        build = self.state / "builds/b1"
+        build.mkdir(parents=True)
+        made = build / "rof2-client"
+        made.write_bytes(b"core")
+        record = {"commit": "c" * 40, "core_binary": {"path": str(made), "sha256": host.sha256(made), "bytes": 4}}
+        (build / "build.json").write_text(json.dumps(record))
+        for given in (build, build / "build.json"):
+            with self.subTest(given=given):
+                code, result, _, client_argv, _ = self.play(source=["--build", str(given)], stamp=given.name)
+                self.assertEqual((code, result["binary"], result["binary_build"]),
+                                 (host.EXIT_PASS, str(made), {"build": str(build / "build.json"), "commit": "c" * 40}))
+                self.assertIn(f"type=bind,src={made},dst=/core/client,readonly", client_argv)
+        for change, message in ((lambda: made.write_bytes(b"changed"), "no longer matches"),
+                                (lambda: (build / "build.json").write_text(json.dumps({"commit": "c" * 40})),
+                                 "built no rof2-client")):
+            change()
+            args = host.parser().parse_args(["--state-root", str(self.state), "core-run", "--native", "/n",
+                                             "--build", str(build), "--differences", str(self.listed)])
+            with self.subTest(message=message), mock.patch.object(core.subprocess, "Popen") as launch, \
+                    self.assertRaisesRegex(host.UsageError, message):
+                args.func(args)
+            launch.assert_not_called()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):  # one of the two, not both
+            host.parser().parse_args(["core-run", "--native", "/n", "--build", str(build), "--binary", "/b",
+                                      "--differences", str(self.listed)])
 
 
 class Wrapper(unittest.TestCase):

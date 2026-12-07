@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import shutil
@@ -585,6 +586,71 @@ class NativeVariants(unittest.TestCase):
                 self.assertEqual(guest.Journey.hold_login(), ("stockcap", "p"))
             finally:
                 guest.HOLD_FILE = saved
+
+
+class BuildServer(unittest.TestCase):
+    """build-server with the daemon and container faked: the server's commands stay as they were, and a workspace with
+    the client core's crate also yields its binary (central-00d6.2.7)."""
+
+    SERVER_SCRIPT = ("set -eu; export CARGO_TARGET_DIR=/output/target; rustc -Vv > /output/toolchain.log; "
+                     "cargo build --release --locked --offline > /output/build.log 2>&1; "
+                     "cargo test --release --locked --offline > /output/tests.log 2>&1")
+
+    def test_the_server_script_is_unchanged_and_the_core_build_comes_before_the_tests(self):
+        self.assertEqual(host.build_script(False, False), self.SERVER_SCRIPT)
+        core = host.build_script(True, False)
+        build, tests = self.SERVER_SCRIPT.rsplit("; ", 1)
+        self.assertEqual(core, f"{build}; cargo build --release --locked --offline -p rof2-client --bin rof2-client "
+                               f"> /output/build-core.log 2>&1; {tests}")
+        self.assertTrue(host.build_script(True, True).endswith("echo $rc > /output/tests.exit"))
+
+    def build(self, with_core: bool):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        repo = tmp / "repo"
+        (repo / "crates/rof2-client").mkdir(parents=True)
+        (repo / "Cargo.toml").write_text("[workspace]\n")
+        if with_core:
+            (repo / "crates/rof2-client/Cargo.toml").write_text("[package]\n")
+        git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)
+        git("init", "-q")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c")
+        seen = {}
+
+        class Build:
+            def __init__(self, daemon, name):
+                pass
+
+            def create(self, image, mounts, argv, workdir="/"):
+                seen["script"], self.out = argv[2], mounts[1][0]
+
+            def run(self, log, timeout):
+                log.write_bytes(b"")
+                (self.out / "target/release").mkdir(parents=True)
+                (self.out / "target/release/bump-eqemu-rust").write_bytes(b"server")
+                if "rof2-client" in seen["script"]:
+                    (self.out / "target/release/rof2-client").write_bytes(b"core")
+                (self.out / "tests.log").write_text("test result: ok.\n")
+                return {"exit": 0}
+
+            def remove(self):
+                return {"complete": True}
+
+        with mock.patch.object(host, "Daemon", FakeDaemon), mock.patch.object(host, "Container", Build), \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = host.main(["--state-root", str(tmp / "state"), "build-server", "--repo", str(repo),
+                              "--commit", "HEAD", "--output-root", str(tmp / "builds")])
+        build_json = next((tmp / "builds").glob("*/build.json"))
+        return code, json.loads(build_json.read_text()), seen["script"]
+
+    def test_a_workspace_with_the_core_crate_also_yields_its_binary_and_hash(self):
+        code, record, script = self.build(with_core=True)
+        self.assertEqual((code, script), (host.EXIT_PASS, host.build_script(True, False)))
+        self.assertEqual(record["core_binary"]["sha256"], hashlib.sha256(b"core").hexdigest())
+        self.assertEqual(Path(record["core_binary"]["path"]).read_bytes(), b"core")
+        self.assertEqual(Path(record["binary"]["path"]).read_bytes(), b"server")
+        code, record, script = self.build(with_core=False)
+        self.assertEqual((code, script, "core_binary" in record), (host.EXIT_PASS, self.SERVER_SCRIPT, False))
 
 
 if __name__ == "__main__":

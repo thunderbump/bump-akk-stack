@@ -829,8 +829,27 @@ def command_prepare_image(args) -> int:
     return EXIT_PASS if record["image_present"] and record["daemon_cleanup"]["complete"] else EXIT_ENVIRONMENT
 
 
+CORE_PACKAGE = "rof2-client"  # the client core's hold binary (central-00d6.2.7): package and bin target
+
+
+def build_script(core: bool, patched: bool) -> str:
+    """The build container's script: the server's build and tests, and with ``core`` the client core's binary from
+    the same workspace and target directory. The server's own commands are the same either way."""
+    # A patched build is expected to break tests, so its test exit is recorded instead of gating the binary.
+    test = "cargo test --release --locked --offline > /output/tests.log 2>&1"
+    if patched:
+        test = f"rc=0; {test} || rc=$?; echo $rc > /output/tests.exit"
+    script = ("set -eu; export CARGO_TARGET_DIR=/output/target; rustc -Vv > /output/toolchain.log; "
+              "cargo build --release --locked --offline > /output/build.log 2>&1; ")
+    if core:
+        script += (f"cargo build --release --locked --offline -p {CORE_PACKAGE} --bin {CORE_PACKAGE} "
+                   "> /output/build-core.log 2>&1; ")
+    return script + test
+
+
 def command_build_server(args) -> int:
-    """Build and test one exact server commit offline, then copy out the binary."""
+    """Build and test one exact server commit offline, then copy out the binary, and the client core's binary when
+    the workspace has it (``core_binary`` in build.json, for core-run --build)."""
     state_root = Path(args.state_root).expanduser().resolve()
     repo = Path(args.repo).expanduser().resolve()
     try:
@@ -858,12 +877,8 @@ def command_build_server(args) -> int:
     out.mkdir(mode=0o700)
     record = {"schema": "qeynos2-journey-build/v1", "repo": str(repo), "commit": commit, "tree": tree,
               "archive_sha256": sha256(archive), "patch": patch, "image": args.image, "started_utc": utc()}
-    # A patched build is expected to break tests, so its test exit is recorded instead of gating the binary.
-    test = "cargo test --release --locked --offline > /output/tests.log 2>&1"
-    if patch:
-        test = f"rc=0; {test} || rc=$?; echo $rc > /output/tests.exit"
-    script = ("set -eu; export CARGO_TARGET_DIR=/output/target; rustc -Vv > /output/toolchain.log; "
-              "cargo build --release --locked --offline > /output/build.log 2>&1; " + test)
+    core = (source / "crates" / CORE_PACKAGE / "Cargo.toml").is_file()
+    script = build_script(core, bool(patch))
     code = EXIT_ENVIRONMENT
     install_signal_handlers()
     with harness_lock(state_root):
@@ -881,6 +896,11 @@ def command_build_server(args) -> int:
                 shutil.copyfile(binary, final)
                 final.chmod(0o500)
                 record["binary"] = file_identity(final)
+                if core:
+                    final_core = build_dir / CORE_PACKAGE
+                    shutil.copyfile(out / "target/release" / CORE_PACKAGE, final_core)
+                    final_core.chmod(0o500)
+                    record["core_binary"] = file_identity(final_core)
                 tests = (out / "tests.log").read_text(errors="replace")
                 record["test_results"] = [l for l in tests.splitlines() if l.startswith("test result:")]
                 if patch:
@@ -900,7 +920,8 @@ def command_build_server(args) -> int:
             record["finished_utc"] = utc()
             record["exit_code"] = code
             write_json(build_dir / "build.json", record)
-    print(json.dumps({"exit_code": code, "binary": record.get("binary"), "commit": commit,
+    print(json.dumps({"exit_code": code, "binary": record.get("binary"), "core_binary": record.get("core_binary"),
+                      "commit": commit,
                       "build": str(build_dir / "build.json")}, indent=2))
     return code
 
@@ -1051,7 +1072,9 @@ def parser() -> argparse.ArgumentParser:
     crun.add_argument("--server-revision", help="the Rust binary's 40-character commit")
     crun.add_argument("--maps", default=stock.DEFAULT_MAPS, help="directory with qeynos2.map and qeynos2.wtr "
                       "(plus qeytoqrg.map and qeytoqrg.wtr for Rust; default: %(default)s)")
-    crun.add_argument("--binary", required=True, help="the core's hold binary (central-00d6.2.7 contract, README)")
+    core_binary = crun.add_mutually_exclusive_group(required=True)
+    core_binary.add_argument("--build", help="a build-server folder: its core_binary, checked against build.json")
+    core_binary.add_argument("--binary", help="override: any core hold binary (central-00d6.2.7 contract, README)")
     crun.add_argument("--differences", required=True, help="the core's listed differences (Rust repository)")
     crun.add_argument("--image", default=DEFAULT_IMAGE, help="the journey image the binary runs in")
     crun.set_defaults(func=core.command_core_run)
