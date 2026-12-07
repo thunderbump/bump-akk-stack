@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import math
 import struct
 import sys
 import tempfile
@@ -32,9 +33,11 @@ def l1_run(steady=0.64, stop_2=True, say=SAY_BODY, lag=0.3, toggle=True):
     """(transcript rows, inputs): a say, a run toggle, a Left turn of 250, a walk north and a camp."""
     rows, inputs = [], []
 
-    def update(t, y=0.0, **fields):
+    def update(t, y=0.0, dy=0.0, heading=0, **fields):  # y and dy along the heading
+        a = heading / 2048 * 2 * math.pi
         rows.append({"layer": "app", "t": t, "stream": "zone", "dir": "c2s", "client": 3, "reliable": False,
-                     "opcode": M.UPDATE, "len": 46, "body": body(0.0, y, **fields)})
+                     "opcode": M.UPDATE, "len": 46, "body": body(math.sin(a) * y, math.cos(a) * y, heading=heading,
+                                                                 dx=math.sin(a) * dy, dy=math.cos(a) * dy, **fields)})
 
     def packet(t, opcode, data: bytes):
         rows.append({"layer": "app", "t": t, "stream": "zone", "dir": "c2s", "client": 3, "reliable": True,
@@ -88,10 +91,12 @@ class Figures(unittest.TestCase):
         self.assertEqual(list(found["steps"]), ["/say Hi 1", "toggle 1", "Left 1", "Up 1", "/camp 1"])
         walk = found["steps"]["Up 1"]
         self.assertEqual((walk["updates"], walk["moving_lag"], walk["anims"], walk["steady"], walk["held_last"]),
-                         (6, 0.3, "0,12", 0.64, 0.64))
+                         (6, 0.3, "12", 0.64, 0.64))
         self.assertEqual((walk["stop_1_lag"], walk["stop_1_anim"], walk["stop_1_delta"]), (0.2, "0", 0.4))
         self.assertEqual((walk["stop_gap"], walk["stop_2_anim"], walk["stop_2_delta"]), (0.4, "0", 0.01))
-        self.assertEqual((walk["distance"], walk["turned"], walk["z_rest"]), (19.5, 0, 3.7519984))
+        self.assertEqual((walk["distance"], walk["bearing"], walk["turned"], walk["z_rest"]), (19.5, 0, 0, "3.7519984"))
+        self.assertEqual((walk["held_min"], walk["steady_gap_min"], walk["steady_gap_max"]), (0.64, 0.9, 0.9))
+        self.assertNotIn("rest_gap_min", walk)  # one update at rest: no heartbeat gap
         turn = found["steps"]["Left 1"]
         self.assertEqual((turn["turned"], turn["dheadings"], turn["distance"]), (250, "60,200", 0.0))
         self.assertEqual(found["steps"]["toggle 1"]["run_modes"], "00000000")
@@ -121,7 +126,8 @@ class Differences(unittest.TestCase):
 
     def test_a_run_that_walks_differently_fails_with_a_named_row(self):
         found, _ = self.compare(figures(steady=0.7))
-        self.assertEqual({(d["group"], d["kind"]) for d in found}, {("Up 1", "steady"), ("Up 1", "held_last")})
+        self.assertEqual({(d["group"], d["kind"]) for d in found},
+                         {("Up 1", "steady"), ("Up 1", "held_min"), ("Up 1", "held_last")})
         self.assertEqual(found[0]["native"], [0.64, 0.64])
         self.assertEqual(self.compare(figures(lag=0.34))[0], [])  # one frame of slack on times
         late, _ = self.compare(figures(lag=0.36))
@@ -131,7 +137,7 @@ class Differences(unittest.TestCase):
     def test_a_missing_figure_and_different_steps_are_named(self):
         found, _ = self.compare(figures(stop_2=False))  # the next update at rest stands in for the second stop packet
         self.assertEqual([(d["kind"], d["rust"]) for d in found],
-                         [("updates", 5), ("max_gap", 1.4), ("stop_gap", 1.4), ("stop_2_delta", 0.0)])
+                         [("updates", 5), ("gap_max", 1.4), ("stop_gap", 1.4), ("stop_2_delta", 0.0)])
         missing = figures()
         del missing["steps"]["Up 1"]["stop_2_delta"]
         self.assertEqual([(d["kind"], d["native"], d["rust"]) for d in self.compare(missing)[0]],
@@ -154,6 +160,57 @@ class Differences(unittest.TestCase):
         self.assertEqual([(d["kind"], d["bytes"]) for d in found], [("bytes", [[6, 7]])])
         found, _ = self.compare(figures(say=SAY_BODY + bytes(2)), *refs)
         self.assertEqual([(d["kind"], d["native"], d["rust"]) for d in found], [("length", [29], 31)])
+
+
+class Round1(unittest.TestCase):
+    """What summaries alone let through (PR #126 round 1): each change of a walk that matches the references in
+    largest speed, gap bounds and last Z still fails."""
+
+    def walk(self, change) -> list[dict]:
+        rows, inputs = l1_run()
+        for r in rows:
+            if r["opcode"] == M.UPDATE:
+                fields = M.decode(r["body"])
+                change(r, fields)
+                r["body"] = body(**{k: fields[k] for k in ("x", "y", "heading", "anim", "dx", "dy", "dheading", "z")})
+        return M.movement_differences(M.figures(rows, inputs), [figures(), figures()])[0]
+
+    def kinds(self, change) -> set:
+        return {(d["group"], d["kind"]) for d in self.walk(change)}
+
+    def test_the_wrong_way_with_the_same_heading_fails_on_bearing(self):
+        self.assertIn(("Up 1", "bearing"), self.kinds(lambda r, u: u.update(x=-u["x"], dx=-u["dx"])))
+
+    def test_a_slow_update_a_still_anim_and_a_late_packet_while_held_fail(self):
+        def slow(r, u):
+            if r["t"] == 41.0:
+                u["dy"] = 0.32
+        self.assertIn(("Up 1", "held_min"), self.kinds(slow))
+        self.assertIn(("Up 1", "anims"), self.kinds(lambda r, u: u.update(anim=0) if r["t"] == 41.0 else None))
+
+        def late(r, u):
+            if r["t"] == 41.0:
+                r["t"] = 41.4
+        self.assertIn(("Up 1", "steady_gap_max"), {(d["group"], d["kind"]) for d in self.walk(late)} | set())
+
+    def test_every_z_at_rest_must_be_one_a_reference_has_there(self):
+        self.assertIn(("Up 1", "z_rest"), self.kinds(lambda r, u: u.update(z=0.0) if r["t"] == 43.6 else None))
+        self.assertEqual(self.kinds(lambda r, u: None), set())
+
+    def test_a_second_run_mode_and_drift_while_turning_fail(self):
+        rows, inputs = l1_run()
+        mode = next(r for r in rows if r["opcode"] == M.RUN_MODE)
+        rows.append({**mode, "t": mode["t"] + 0.05})
+        rows.sort(key=lambda r: r["t"])
+        found, _ = M.movement_differences(M.figures(rows, inputs), [figures(), figures()])
+        self.assertEqual([(d["kind"], d["rust"]) for d in found], [("run_modes", "00000000,00000000")])
+        drift = self.kinds(lambda r, u: u.update(x=0.4) if 30 < r["t"] < 31 else None)
+        self.assertIn(("Left 1", "distance"), drift)  # the references did not move: no slack
+
+    def test_a_varying_byte_frees_its_whole_word(self):
+        refs = [figures(), figures(say=SAY_BODY[:25] + b"\x09" + SAY_BODY[26:])]  # byte 25 of the word 24-27
+        found, varying = M.movement_differences(figures(say=SAY_BODY[:24] + bytes(4) + SAY_BODY[28:]), refs)
+        self.assertEqual((found, [v["bytes"] for v in varying]), ([], [[[24, 27]]]))
 
 
 class Own(unittest.TestCase):
@@ -210,14 +267,17 @@ class CoreDiff(unittest.TestCase):
         self.assertEqual(code, host.EXIT_FAIL)
         report = json.loads((out / "core-diff.json").read_text())
         self.assertEqual({(d["group"], d["kind"], d["verdict"]) for d in report["differences"]},
-                         {("Up 1", "steady", "UNLISTED"), ("Up 1", "held_last", "UNLISTED")})
+                         {("Up 1", kind, "UNLISTED") for kind in ("steady", "held_min", "held_last")})
         self.assertTrue(report["own_checked"])
         self.listed.write_text(json.dumps([{"phases": ["movement"], "group": "Up 1", "opcode": M.UPDATE, "kind": kind,
                                             "rule": "range", "range": [0.6, 0.71], "reason": "r"}
-                                           for kind in ("steady", "held_last")]))
+                                           for kind in ("steady", "held_min", "held_last")]))
         self.assertEqual(self.run_diff(run, "--stream", str(stream))[0], host.EXIT_PASS)
         stream.write_text("")
         self.assertEqual(self.run_diff(run, "--stream", str(stream))[0], host.EXIT_FAIL)
+        self.listed.write_text(json.dumps([{"phases": ["movement"], "group": "own", "opcode": M.UPDATE, "kind": "own",
+                                            "rule": "ignored", "reason": "r"}]))
+        self.assertIn("kind must be one of", self.run_diff(run, "--stream", str(stream))[2])  # own is never listed
 
     def test_the_inputs_mode_and_differences_file_are_checked(self):
         (self.tmp / "bare").mkdir()

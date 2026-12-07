@@ -11,11 +11,13 @@ RoF2 PlayerPositionUpdateClient_Struct (bf50825 ``common/patches/rof2_structs.h:
 read. Each step gives the figures in ``figures``; each figure is checked against the values of all the references
 (each reference included, so a reference compared with the others passes):
 
-* a number must be within the references' range, widened by ``SLACK`` (one frame for times, 0.5 units for distance),
-  so a figure the references agree on is exact (the steady walk and run deltas, Z at rest where it agrees);
-* a word (animations, delta headings, SetRunMode bodies) must be one the references have;
-* a say must have the references' length, and its bytes must equal theirs wherever they agree; bytes where they differ
-  (the targeted say's 8 that change every send) are listed in the report, not compared.
+* a number must be within the references' range, widened by ``SLACK`` (one frame for times, 0.5 units for distance)
+  unless it is 0 in every reference, so a figure the references agree on is exact (the steady walk and run deltas);
+* a word (animations, delta headings, SetRunMode bodies in order) must be one the references have; each Z at rest
+  (``SETS``) must be one some reference has at rest in that step;
+* a say must have the references' length, and its bytes must equal theirs wherever they agree; a 4-byte word with a
+  byte where they differ (the targeted say's two floats that change every send) is listed in the report, not
+  compared.
 
 A figure every reference has and the run lacks is reported with ``rust`` null; one the run has and no reference
 has, with ``native`` null. A say the references have and the run lacks is ``missing``, one more is ``extra``.
@@ -23,7 +25,7 @@ has, with ``native`` null. A say the references have and the run lacks is ``miss
 The own check (``own_check``), given the core's stream: its ``own`` records and the transcript's client
 ClientUpdates are paired in file order, one to one, and each pair must agree field for field (floats as f32, the
 heading, delta heading and animation as the wire's bit fields). An unequal pair, an ``own`` without an update and
-an update without an ``own`` are each a difference of kind ``own``.
+an update without an ``own`` are each a difference of kind ``own``, which the differences file cannot list.
 """
 from __future__ import annotations
 
@@ -37,13 +39,16 @@ import compare as C
 UPDATE, RUN_MODE, SAY = "0x7dfc", "0x009f", "0x2b2d"
 MOVE_KEYS = ("Up", "Left", "Right")
 FRAME_S = 0.05  # one frame at 20 fps: the real client's sends follow its frame rate
+GAPS = ("gap_min", "gap_max", "steady_gap_min", "steady_gap_max", "rest_gap_min", "rest_gap_max")
 SLACK = {"first_lag": FRAME_S, "moving_lag": FRAME_S, "stop_1_lag": FRAME_S, "stop_gap": FRAME_S,
-         "min_gap": FRAME_S, "max_gap": FRAME_S, "run_mode_lag": FRAME_S, "say_lag": FRAME_S, "distance": 0.5}
-FIGURES = ("updates", "min_gap", "max_gap", "first_lag", "moving_lag", "anims", "steady", "held_last", "stop_1_lag",
-           "stop_1_anim", "stop_1_delta", "stop_gap", "stop_2_anim", "stop_2_delta", "distance", "turned", "dheadings",
+         "run_mode_lag": FRAME_S, "say_lag": FRAME_S, "distance": 0.5, **{g: FRAME_S for g in GAPS}}
+FIGURES = ("updates", "gap_min", "gap_max", "steady_gap_min", "steady_gap_max", "rest_gap_min", "rest_gap_max",
+           "first_lag", "moving_lag", "anims", "steady", "held_min", "held_last", "stop_1_lag", "stop_1_anim",
+           "stop_1_delta", "stop_gap", "stop_2_anim", "stop_2_delta", "distance", "bearing", "turned", "dheadings",
            "z_rest", "run_modes", "run_mode_lag", "say_lag")
+SETS = ("z_rest",)  # each value must be one some reference has in that step
 PHASES = ("movement",)
-KINDS = ("steps", "own", "missing", "extra", "length", "bytes") + FIGURES
+KINDS = ("steps", "missing", "extra", "length", "bytes") + FIGURES  # an own difference cannot be listed
 OWN_FIELDS = ("x", "y", "z", "heading", "dx", "dy", "dz", "dheading", "anim")
 FLOATS = ("x", "y", "z", "dx", "dy", "dz")
 
@@ -99,8 +104,23 @@ def at_rest(u: dict) -> bool:
     return u["anim"] == 0 and speed(u) == 0
 
 
+def still(u: dict) -> bool:
+    return at_rest(u) and u["dheading"] == 0
+
+
 def word(values) -> str:
     return ",".join(str(v) for v in sorted(set(values)))
+
+
+def gaps(updates: list[tuple], keep=lambda u: True) -> list[float]:
+    """The gaps between consecutive (time, update) pairs that ``keep`` accepts both of."""
+    return [b[0] - a[0] for a, b in zip(updates, updates[1:]) if keep(a[1]) and keep(b[1])]
+
+
+def bounds(f: dict, name: str, found: list[float]) -> None:
+    """``NAME_min`` and ``NAME_max``, the shortest and longest of ``found``."""
+    if found:
+        f[f"{name}_min"], f[f"{name}_max"] = round(min(found), 4), round(max(found), 4)
 
 
 def figures(rows: list[dict], inputs: list[dict]) -> dict[str, dict]:
@@ -113,31 +133,38 @@ def figures(rows: list[dict], inputs: list[dict]) -> dict[str, dict]:
         inside = [(t, u) for t, u in updates if start < t <= end]
         before = [(t, u) for t, u in updates if t <= start][-1:]
         f = {"updates": len(inside)}
-        gaps = [b[0] - a[0] for a, b in zip(inside, inside[1:])]
-        if gaps:
-            f.update(min_gap=round(min(gaps), 4), max_gap=round(max(gaps), 4))
+        bounds(f, "gap", gaps(inside))
+        bounds(f, "rest_gap", gaps(inside, still))  # the at-rest heartbeats
         if inside:
             f["first_lag"] = round(inside[0][0] - start, 4)
             moving = [(t, u) for t, u in inside if not at_rest(u)]
             if moving:
                 f["moving_lag"] = round(moving[0][0] - start, 4)
-                f["anims"] = word(u["anim"] for _, u in moving)
             if before:
                 path = before + inside
-                f["distance"] = round(math.hypot(path[-1][1]["x"] - path[0][1]["x"],
-                                                 path[-1][1]["y"] - path[0][1]["y"]), 3)
+                dx, dy = path[-1][1]["x"] - path[0][1]["x"], path[-1][1]["y"] - path[0][1]["y"]
+                f["distance"] = round(math.hypot(dx, dy), 3)
                 f["turned"] = sum(((b["heading"] - a["heading"] + 1024) % 2048) - 1024
                                   for (_, a), (_, b) in zip(path, path[1:]))
+                if f["distance"] >= 1:  # the way it went, against the way it faced at the end (0 is straight ahead)
+                    way = math.atan2(dx, dy) / (2 * math.pi) * 2048
+                    f["bearing"] = round(((way - path[-1][1]["heading"] + 1024) % 2048) - 1024)
             turning = [u["dheading"] for _, u in inside if u["dheading"]]
             if turning:
                 f["dheadings"] = word(turning)
-            if at_rest(inside[-1][1]):
-                f["z_rest"] = round(inside[-1][1]["z"], 7)
+            resting = [u["z"] for _, u in inside if at_rest(u)]
+            if resting:
+                f["z_rest"] = word(round(z, 7) for z in resting)
         if step.get("up") is not None:
-            held = [u for t, u in inside if t <= step["up"]]
-            if held:
-                f["steady"] = max(speed(u) for u in held)
-                f["held_last"] = speed(held[-1])
+            held = [(t, u) for t, u in inside if t <= step["up"]]
+            pressed = [u for _, u in held if not at_rest(u)]
+            if pressed:
+                f["anims"] = word(u["anim"] for u in pressed)
+                f["steady"] = max(speed(u) for u in pressed)
+                f["held_last"] = speed(held[-1][1])
+            if len(pressed) > 1:  # past the first moving update, the start of the ramp
+                f["held_min"] = min(speed(u) for u in pressed[1:])
+                bounds(f, "steady_gap", gaps(held, lambda u, top=f["steady"]: speed(u) == top))  # at full speed
             after = [(t, u) for t, u in inside if t > step["up"]]
             if after:
                 f.update(stop_1_lag=round(after[0][0] - step["up"], 4), stop_1_anim=str(after[0][1]["anim"]),
@@ -146,8 +173,8 @@ def figures(rows: list[dict], inputs: list[dict]) -> dict[str, dict]:
                 f.update(stop_gap=round(after[1][0] - after[0][0], 4), stop_2_anim=str(after[1][1]["anim"]),
                          stop_2_delta=speed(after[1][1]))
         modes = [r for r in client if r["opcode"] == RUN_MODE and start < r["t"] <= end]
-        if modes:
-            f.update(run_modes=word(r["body"] for r in modes), run_mode_lag=round(modes[0]["t"] - start, 4))
+        if modes:  # in order, each one: a second send shows
+            f.update(run_modes=",".join(r["body"] for r in modes), run_mode_lag=round(modes[0]["t"] - start, 4))
         said = [r for r in client if r["opcode"] == SAY and start < r["t"] <= end]
         if said:
             f["say_lag"] = round(said[0]["t"] - start, 4)
@@ -172,6 +199,7 @@ def say_differences(name: str, run: list[str], refs: list[list[str]]) -> tuple[l
             continue
         same = [t for t in theirs if len(t) == len(mine)]
         varies = {k for k in range(len(mine)) if len({t[k] for t in same}) > 1}
+        varies = {w + i for w in {k // 4 * 4 for k in varies} for i in range(4) if w + i < len(mine)}  # whole words
         if varies:
             varying.append({"group": name, "say": i + 1, "bytes": C.byte_ranges(varies),
                             "references": [t.hex() for t in same]})
@@ -205,11 +233,15 @@ def movement_differences(run: dict, refs: list[dict]) -> tuple[list[dict], list[
             if value is None or not values:  # missing (every reference has it) or extra (none has it)
                 if (value is None) != (len(values) < len(theirs)):
                     out.append({**base, "native": values or None, "rust": value})
+            elif figure in SETS:
+                known = {v for w in values for v in w.split(",")}
+                if not set(value.split(",")) <= known:
+                    out.append({**base, "native": ",".join(sorted(known)), "rust": value})
             elif isinstance(value, str):
                 if value not in values:
                     out.append({**base, "native": sorted(set(values)), "rust": value})
             else:
-                slack = SLACK.get(figure, 0)
+                slack = SLACK.get(figure, 0) if max(values) or min(values) else 0  # still in every reference: exact
                 low, high = round(min(values) - slack, 7), round(max(values) + slack, 7)
                 if not low <= value <= high:
                     out.append({**base, "native": [low, high], "rust": value})

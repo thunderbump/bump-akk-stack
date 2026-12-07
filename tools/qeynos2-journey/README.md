@@ -580,32 +580,37 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
 - **Rows read:** the client's zone ClientUpdate (0x7dfc, decoded as native's PlayerPositionUpdateClient_Struct,
   sequence not read), SetRunMode (0x009f) and ChannelMessage (0x2b2d).
 - **Figures per step** (the difference's kind; group the step):
-  - `updates`, `min_gap`, `max_gap`;
+  - `updates`, and `gap_min` and `gap_max` over all its updates;
+  - `rest_gap_min` and `rest_gap_max`, between consecutive updates at rest and not turning (the heartbeats);
   - `first_lag` and `moving_lag`, from the step's input to the first update and the first moving one;
-  - `anims`, the animations of its moving updates;
-  - `steady`, the largest speed (hypot of the X and Y deltas) while the key is held;
-  - `held_last`, the speed of the last update while held (the wall contact in the wall walk);
+  - while the key is held, over the moving updates: `anims`, their animations; `steady`, the largest speed (hypot
+    of the X and Y deltas); `held_min`, the smallest after the first (the ramp's start); `steady_gap_min` and
+    `steady_gap_max`, between consecutive updates at that largest speed; `held_last`, the speed of the last update
+    while held (the wall contact in the wall walk);
   - `stop_1_lag`, `stop_1_anim`, `stop_1_delta`, the first update after the key up;
   - `stop_gap`, `stop_2_anim`, `stop_2_delta`, the update after that;
-  - `distance`, from the last update before the step to its last;
+  - `distance`, from the last update before the step to its last, and, when that is at least 1 unit, `bearing`:
+    the direction of that move less the heading at its end (2048 a circle, 0 straight ahead);
   - `turned`, the heading change over the step, each update's the short way round (2048 a circle);
   - `dheadings`, the delta headings seen;
-  - `z_rest`, Z of its last update when that one is at rest;
-  - `run_modes` and `run_mode_lag`, the SetRunMode bodies and the first one's lag;
+  - `z_rest`, the Z values of its updates at rest;
+  - `run_modes` and `run_mode_lag`, the SetRunMode bodies in order and the first one's lag;
   - `say_lag`.
 - **Ranges.** Each figure is checked against all the references' values for the step, each reference included, so
   comparing a reference passes. A number must be within their range, widened by one frame (0.05 s) for times and by
-  0.5 units for distance. Where they agree it is exact: the steady walk (0.64) and run (1.4933), and the SetRunMode
-  bodies. A word (animations, delta headings, bodies) must be one they have. A figure every reference has and the
-  run lacks is reported with `rust` null; one only the run has, with `native` null.
-- **Says.** A say must have the references' length, and its bytes must equal theirs wherever they agree. Bytes they
-  disagree on are listed in the report (`varying`) and not compared: in the three references, bytes 76-78 and 80-82
-  of the targeted say. Those 8 bytes (76-83) look like two f32s, about 0.148 and -106, and 79 and 83 are their
-  exponent bytes, equal in all three.
+  0.5 units for distance, except a figure that is 0 in every reference (no move while turning), which stays exact.
+  Where they agree it is exact: the steady walk (0.64) and run (1.4933), and the SetRunMode bodies. A word
+  (animations, delta headings, bodies) must be one they have; each Z at rest must be one some reference has at rest
+  in that step. A figure every reference has and the run lacks is reported with `rust` null; one only the run has,
+  with `native` null.
+- **Says.** A say must have the references' length, and its bytes must equal theirs wherever they agree. A 4-byte
+  word with a byte they disagree on is listed in the report (`varying`) and not compared: in the three references,
+  bytes 76-83 of the targeted say, two f32s of about 0.148 and -106 whose exponent bytes (79, 83) happen to agree.
 - **Own check** (`--stream`, the core's stream): `own` records and the client's ClientUpdates are paired in file
   order, one to one; each pair must agree on `x`, `y`, `z`, `dx`, `dy`, `dz` as f32 and on `heading`, `dheading`
   and `anim` as the wire's bit fields. A field that differs, or a count that differs, is a difference of kind
-  `own` (group `own`). Without `--stream` the report says the own records were not checked.
+  `own` (group `own`), which the differences file cannot list. Without `--stream` (a reference has no stream) the
+  report says the own records were not checked; core-run always passes the core's stream.
 
 Comparing each of the three references passes with no rows.
 
