@@ -1069,10 +1069,14 @@ def parser() -> argparse.ArgumentParser:
     crun.add_argument("--differences", required=True, help="the core's listed differences (Rust repository)")
     crun.add_argument("--image", default=DEFAULT_IMAGE, help="the journey image the binary runs in")
     crun.set_defaults(func=core.command_core_run)
-    cdiff = sub.add_parser("core-diff", help="compare a transcript's client rows with the l0 references")
+    cdiff = sub.add_parser("core-diff", help="compare a transcript's client rows with the l0 references, or its "
+                                             "movement with the l1 references")
     cdiff.add_argument("transcript", help="a core-run's transcript.jsonl, or a reference's (compared with the others)")
-    cdiff.add_argument("--references", required=True, help="STATE_ROOT/stock-client/references-l0")
-    cdiff.add_argument("--differences", required=True, help="the core's listed differences")
+    cdiff.add_argument("--references", required=True,
+                       help="STATE_ROOT/stock-client/references-l0, or references-l1 for the movement comparison "
+                            "(central-00d6.4.7), which also reads the inputs.jsonl beside each transcript")
+    cdiff.add_argument("--differences", required=True, help="the core's listed differences (one file per level)")
+    cdiff.add_argument("--stream", help="with references-l1: the core's stream.jsonl, for the own check")
     cdiff.add_argument("--opcodes", help="an opcode file for names (STATE_ROOT/stock-client/patch_RoF2.conf)")
     cdiff.add_argument("--output", required=True, help="directory for core-diff.json and core-diff.md")
     cdiff.set_defaults(func=core.command_core_diff)

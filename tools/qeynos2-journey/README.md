@@ -562,6 +562,53 @@ all three:
 App counts never vary between references. Intervals: `OP_ClientUpdate` and `OP_FloatListThing` 1.017-1.026 s;
 statistics requests 10.01-10.03 s, then 30.01-30.02 s.
 
+#### Client core L1: the movement comparison (central-00d6.4.7)
+
+`core-diff` against `references-l1` compares how a transcript's client moves, says and toggles run with the real
+client's L1 references (`movement.py`); L0's phases are not compared there. It reads the `inputs.jsonl` beside each
+transcript (the references' from stock-run `--l1`; a core-run's from the core's input events on the capture's clock)
+and takes its own differences file, with phase `movement`.
+
+```sh
+scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-client/references-l1 \
+  --differences L1_DIFFERENCES.json [--stream STREAM.jsonl] --opcodes STATE_ROOT/stock-client/patch_RoF2.conf --output DIR
+```
+
+- **Steps.** Each key down of `Up`, `Left` or `Right`, each run toggle (`Control_L` down) and each typed command
+  starts a step, which lasts until the next. Steps are named by key, `toggle` or command text and numbered in order
+  (`Up 2`, `/say Hello from L1 1`). The run's steps must be the references' (group `steps`).
+- **Rows read:** the client's zone ClientUpdate (0x7dfc, decoded as native's PlayerPositionUpdateClient_Struct,
+  sequence not read), SetRunMode (0x009f) and ChannelMessage (0x2b2d).
+- **Figures per step** (the difference's kind; group the step):
+  - `updates`, `min_gap`, `max_gap`;
+  - `first_lag` and `moving_lag`, from the step's input to the first update and the first moving one;
+  - `anims`, the animations of its moving updates;
+  - `steady`, the largest speed (hypot of the X and Y deltas) while the key is held;
+  - `held_last`, the speed of the last update while held (the wall contact in the wall walk);
+  - `stop_1_lag`, `stop_1_anim`, `stop_1_delta`, the first update after the key up;
+  - `stop_gap`, `stop_2_anim`, `stop_2_delta`, the update after that;
+  - `distance`, from the last update before the step to its last;
+  - `turned`, the heading change over the step, each update's the short way round (2048 a circle);
+  - `dheadings`, the delta headings seen;
+  - `z_rest`, Z of its last update when that one is at rest;
+  - `run_modes` and `run_mode_lag`, the SetRunMode bodies and the first one's lag;
+  - `say_lag`.
+- **Ranges.** Each figure is checked against all the references' values for the step, each reference included, so
+  comparing a reference passes. A number must be within their range, widened by one frame (0.05 s) for times and by
+  0.5 units for distance. Where they agree it is exact: the steady walk (0.64) and run (1.4933), and the SetRunMode
+  bodies. A word (animations, delta headings, bodies) must be one they have. A figure every reference has and the
+  run lacks is reported with `rust` null; one only the run has, with `native` null.
+- **Says.** A say must have the references' length, and its bytes must equal theirs wherever they agree. Bytes they
+  disagree on are listed in the report (`varying`) and not compared: in the three references, bytes 76-78 and 80-82
+  of the targeted say. Those 8 bytes (76-83) look like two f32s, about 0.148 and -106, and 79 and 83 are their
+  exponent bytes, equal in all three.
+- **Own check** (`--stream`, the core's stream): `own` records and the client's ClientUpdates are paired in file
+  order, one to one; each pair must agree on `x`, `y`, `z`, `dx`, `dy`, `dz` as f32 and on `heading`, `dheading`
+  and `anim` as the wire's bit fields. A field that differs, or a count that differs, is a difference of kind
+  `own` (group `own`). Without `--stream` the report says the own records were not checked.
+
+Comparing each of the three references passes with no rows.
+
 #### Zoning (central-5xob)
 
 `stock-run --zoning` checks one player crossing a zone line and back (Brian approved zoning, 2026-12-03):
