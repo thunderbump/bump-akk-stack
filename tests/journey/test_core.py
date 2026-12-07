@@ -137,6 +137,13 @@ class CoreDiff(unittest.TestCase):
         self.assertEqual(kinds(self.run_diff(l0_transcript(acks=3, extra=["0x2222"] * 3))),
                          {("gameplay", "0x2222", "count", "3")})
 
+    def test_a_periodic_opcode_sent_once_is_a_missing_interval_not_a_crash(self):
+        rows = [r for r in l0_transcript(acks=4) if r.get("opcode") != UPDATE]
+        rows.insert(next(i for i, r in enumerate(rows) if r.get("opcode") == C.READY) + 1,
+                    {**next(r for r in l0_transcript() if r.get("opcode") == UPDATE), "t": 2.5})
+        found = {(d["opcode"], d["kind"], str(d["rust"])) for d in self.run_diff(rows)["differences"]}
+        self.assertEqual(found, {(UPDATE, "count", "1"), (UPDATE, "interval", "None")})
+
     def test_the_world_login_after_the_second_camp_is_compared_exactly(self):
         phases = core.c2s_phases(l0_transcript())
         self.assertEqual([(r["stream"], r["opcode"]) for r in phases["quit"]], [("world", ENTER)])

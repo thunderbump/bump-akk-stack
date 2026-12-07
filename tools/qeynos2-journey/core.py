@@ -103,8 +103,8 @@ def intervals(rows: list[dict], phases: dict[str, list[dict]], periodic: set[tup
     for r in phases["gameplay"]:
         times[("gameplay", C.group_name(r), r["opcode"])].append(r["t"])
     for key, ts in times.items():
-        if (key in periodic) if periodic is not None else len(ts) >= PERIODIC_MIN:
-            out[key] = (gaps_median(ts),) * 2
+        if len(ts) > 1 and ((key in periodic) if periodic is not None else len(ts) >= PERIODIC_MIN):
+            out[key] = (gaps_median(ts),) * 2  # a run that sent it once has no interval: reported as None
     stats, sessions = collections.defaultdict(list), collections.Counter()
     for r in rows:  # one list per session: a session request starts the next, even on a reused port
         if r["layer"] == "session" and r["dir"] == "c2s" and r["kind"] == "session_request":
