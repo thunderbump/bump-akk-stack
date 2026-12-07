@@ -380,6 +380,10 @@ def stock_run(args) -> int:
     death = getattr(args, "death", False)
     if death and (two or zoning or args.relog or restart or shared or kick or retarget or l0 or create):
         raise H.UsageError("--death requires one client and its own session")
+    merchant = getattr(args, "merchant", False)
+    if merchant and (two or zoning or args.relog or restart or shared or kick or retarget or l0 or create or death):
+        raise H.UsageError("--merchant requires one client and its own session")
+    step = create or death or merchant
     hunt = zoning and not two and (args.relog or restart)
     hunt_cap = args.fight_cap if hunt else None
     if two and args.relog and not zoning:
@@ -406,10 +410,12 @@ def stock_run(args) -> int:
         suffix = "-create"
     if death:
         suffix = "-death"
+    if merchant:
+        suffix = "-merchant"
     reference_dir = root / f"references{suffix}"
     # l0 references are for the client core (central-00d6.2.6): an l0 stock-run reads and compares none.
     found = [] if l0 else sorted(p for p in reference_dir.glob("*") if (p / "transcript.jsonl").is_file())
-    rosters = [] if create or death else found
+    rosters = [] if step else found
     roster = read_roster(rosters[0]) if rosters else None
     for directory in rosters[1:]:
         other = read_roster(directory)
@@ -417,9 +423,13 @@ def stock_run(args) -> int:
             raise H.UsageError(f"loot-roster.json differs between {found[0]} and {directory}")
         if other != roster:
             raise H.UsageError(f"spawn-roster.json differs between {found[0]} and {directory}")
-    if create or death:
-        step_facts = SC.create_facts if create else SC.death_facts
-        step_complete = SC.create_complete if create else SC.death_complete
+    if step:
+        if create:
+            step_facts, step_complete, step_compare = SC.create_facts, SC.create_complete, SC.compare_create
+        elif death:
+            step_facts, step_complete, step_compare = SC.death_facts, SC.death_complete, SC.compare_death
+        else:
+            step_facts, step_complete, step_compare = SC.merchant_facts, SC.merchant_complete, SC.compare_merchant
         parsed = [(p, step_facts(p / "transcript.jsonl", names)) for p in found]
         eligible = [(p, f) for p, f in parsed if step_complete(f)]
     elif shared:
@@ -441,7 +451,8 @@ def stock_run(args) -> int:
         eligible = [(p, f) for p, f in parsed if len(f.get("rounds", [])) >= rounds]
     references = [p for p, _ in eligible]
     if not args.native and not eligible and not l0:
-        required = ("dies, respawns at bind and visits the corpse" if death else "creates the character and camps"
+        required = ("trades and carries the result through relog" if merchant else
+                    "dies, respawns at bind and visits the corpse" if death else "creates the character and camps"
                     if create else "reaches the shared kill and mid-entry respawn"
                     if shared else "plays the two-client zoning paths" if two_zoning else "plays the zoning path" if zoning
                     else "has two clients" if two else f"plays {rounds} round(s)")
@@ -452,7 +463,7 @@ def stock_run(args) -> int:
     evidence = {n: out / ("client" if n == 1 else f"client{n}") for n in clients}
     for n in clients:
         evidence[n].mkdir(parents=True, mode=0o700)
-        loot = shared or two_zoning or not (two or zoning or l0 or create or death)
+        loot = shared or two_zoning or not (two or zoning or l0 or step)
         reset_game(instance(root, n), loot=loot, death=death)
     if two:
         (out / "barrier").mkdir(mode=0o700)
@@ -463,6 +474,8 @@ def stock_run(args) -> int:
                  "--label", f"stock-run-{out.name}"]
     if two:
         hold_argv.append("--second-account")
+    if merchant:
+        hold_argv.append("--merchant")
     if zoning or death:
         hold_argv.append("--zoning")
     if getattr(args, "raw_datagrams", False):
@@ -484,6 +497,8 @@ def stock_run(args) -> int:
         result["shared_fight"] = True
     if death:
         result["death"] = True
+    if merchant:
+        result["merchant"] = True
     if create:
         result["create"] = True
     if l0:
@@ -532,6 +547,8 @@ def stock_run(args) -> int:
                 argv += ["--env", "TWO_ZONES=1"]
             if kick or retarget:
                 argv += ["--env", "KICK=1" if kick else "TARGET_CHANGE=1"]
+            if merchant:
+                argv += ["--env", "MERCHANT=1"]
             if death:
                 argv += ["--env", "DEATH=1"]
             if (zoning or death) and n == 1:
@@ -583,10 +600,9 @@ def stock_run(args) -> int:
     transcript = run_dir / "output/evidence/transcript.jsonl" if run_dir else None
     if transcript and transcript.is_file() and l0:
         result["facts"] = SC.l0_facts(transcript, names)
-    elif transcript and transcript.is_file() and (create or death):
+    elif transcript and transcript.is_file() and step:
         facts = result["facts"] = step_facts(transcript, names)
-        compare = SC.compare_create if create else SC.compare_death
-        result["differences"] = compare(facts, [f for _, f in eligible])
+        result["differences"] = step_compare(facts, [f for _, f in eligible])
     elif transcript and transcript.is_file() and roster is None:
         roster = read_roster(transcript.parent)  # first native run, before promotion
     if transcript and transcript.is_file() and two:
@@ -599,7 +615,7 @@ def stock_run(args) -> int:
         result["facts"] = facts
         compare = SC.compare_shared if shared else SC.compare_two_zoning if two_zoning else SC.compare_two
         result["differences"] = compare(facts, [f for _, f in eligible])
-    elif transcript and transcript.is_file() and not (l0 or create or death):
+    elif transcript and transcript.is_file() and not (l0 or step):
         facts = SC.zoning_facts(transcript, names, roster, hunt_cap) if zoning else SC.facts(transcript, names, args.fight_cap, roster)
         result["facts"] = facts
         refs = [f for _, f in eligible]
@@ -620,7 +636,7 @@ def stock_run(args) -> int:
         if (client_summary.get("result") == "pass" and result["client2"].get("result") == "pass"
                 and result["hold_status"] == "PASS" and played):
             result["status"] = "PASS"
-    elif create or death:
+    elif step:
         if (client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
                 and step_complete(result.get("facts") or {})):
             result["status"] = "PASS"
@@ -671,7 +687,7 @@ def report(result: dict) -> str:
              f"- Hold: `{result.get('hold_run')}` ({result.get('hold_status')}); client: `{line(result.get('client'))}`"
              + (f"; client 2: `{line(result.get('client2'))}`" if "client2" in result else ""),
              f"- Compared with {len(result['references'])} native reference runs." if result["references"] else
-             "- No native references." if result.get("create") or result.get("death") else
+             "- No native references." if result.get("create") or result.get("death") or result.get("merchant") else
              "- No native references. Loot is checked against the rosters.", "", "## Facts", ""]
     for key, value in facts.items():
         if key not in ("server_types", "rounds", "clients", "sessions", "other_session_loot"):

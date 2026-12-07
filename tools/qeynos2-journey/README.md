@@ -20,6 +20,7 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SERVER_SHA
 
 Optional checks, only for changes that touch them (Brian, 2026-12-03):
 
+- `--merchant` exercises selling, buying and persistence across relog. See [Merchant trade](#merchant-trade-central-vgod).
 - `--death` exercises player death, return to bind and the corpse on Hills re-entry. See [Player death](#player-death-central-vgod).
 - `--create` exercises character creation, first zone-in and camp. See [Character creation](#character-creation-central-vgod).
 - `--relog`: logging back in (camp, character select, the saved state on re-entry).
@@ -623,6 +624,23 @@ player update before death, and the remaining spawn bytes where native reference
 
 Rust `79882f36` reaches the same wisp. The monk damages it, and its return hits bring the monk to zero HP.
 Rust continues combat there. The session times out at `player_death`.
+
+#### Merchant trade (central-vgod)
+
+`stock-run --merchant` starts Clientab facing Tubal Weaver (Qeynos2 spawn 10811) with a Rusty Short Sword
+(item 5013) in slot 28. Clientab keeps its default binds and starts with no money. Native inserts the item
+with the character seed. Rust loads the same item and starting pose from its v4 `clientab.pose` in
+`qeynos2-hunting-fast` mode. The client opens the shop, sells the sword, buys a Torch (item 13002), closes
+the window and camps. It enters again in the same process, camps and quits.
+
+Native answers `OP_ShopRequest` and sends nine `OP_ItemPacket` wares. Clientab offers slot 28 through
+`OP_ShopPlayerSell`. The stock UI quotes 28 copper. Native puts the sword in merchant slot 10, replies
+with a sale price of 27 and sends `OP_MoneyUpdate` for 2 silver and 7 copper. Clientab buys one Torch
+from merchant slot 8. Native sends the item for possessions slot 28, then an `OP_ShopPlayerBuy`
+reply charging 10 copper. It confirms the close with `OP_ShopEndConfirm`. On relog `OP_PlayerProfile`
+carries 1 silver and 7 copper, and `OP_CharInventory` carries the Torch and the seven original items.
+The comparison checks the exchange order, wares and prices, coin balances, and items by slot and quantity.
+Use `stock-client/references-merchant/` for this mode.
 
 #### Hills hunt (central-azh0)
 

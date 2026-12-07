@@ -489,22 +489,26 @@ class NativeVariants(unittest.TestCase):
         import native
         seed = (*F.SEED_XYZ, F.SEED_HEADING)
         crossing = (*F.ZONING_START_XYZ, F.ZONING_START_HEADING)
-        for zoning, two, expected in (
-            (False, False, [(seed, seed)]), (True, False, [(crossing, crossing)]),
-            (False, True, [(seed, seed), (seed, seed)]), (True, True, [(crossing, seed), (seed, seed)]),
+        for zoning, two, merchant, expected in (
+            (False, False, False, [(seed, seed)]), (True, False, False, [(crossing, crossing)]),
+            (False, True, False, [(seed, seed), (seed, seed)]), (True, True, False, [(crossing, seed), (seed, seed)]),
+            (False, False, True, [((*F.MERCHANT_XYZ, 0), seed)]),
         ):
-            with self.subTest(zoning=zoning, two=two), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(zoning=zoning, two=two, merchant=merchant), tempfile.TemporaryDirectory() as tmp:
                 second = Path(tmp) / "hold2.json"
                 if two:
                     second.write_text(json.dumps({"account": "stockcap2", "password": "p2", "character": "Clientcd"}))
                 with mock.patch.object(guest, "HOLD_FILE_2", second):
                     journey = native.NativeJourney(argparse.Namespace(output=tmp, server=None, native="/n",
-                                                                      maps="/m", zoning=zoning))
+                                                                      maps="/m", zoning=zoning, merchant=merchant))
                     journey.hold_login = lambda: ("stockcap", "p1")
                     rows = iter(" ".join(map(str, (F.ZONE_ID, *pose))) for pose, _ in expected)
                     journey.sql = lambda query, capture=False: next(rows) if capture else ""
                     with mock.patch.object(native, "character_sql", wraps=native.character_sql) as builder:
                         journey.seed_characters({})
+                    self.assertEqual(builder.call_args.kwargs["merchant"], merchant)
+                    sql = native.character_sql(*builder.call_args.args, **builder.call_args.kwargs)
+                    self.assertEqual(",28,5013,1," in sql, merchant)
                     self.assertEqual([call.args[-2:] for call in builder.call_args_list], expected)
 
     def test_a_sealed_hold_advertises_loopback(self):
@@ -513,11 +517,12 @@ class NativeVariants(unittest.TestCase):
                                   hold_address="127.0.0.1")
         self.assertEqual(native.NativeJourney(args).address, "127.0.0.1")
 
-    def test_rust_zoning_start(self):
+    def test_rust_zoning_and_merchant_starts(self):
         import guest
 
-        for two, mode, outcome in ((False, F.ZONING_SERVER_MODE, "seeded"), (True, F.SERVER_MODE, "ok")):
-            with self.subTest(two=two), tempfile.TemporaryDirectory() as tmp:
+        for two, merchant, mode, outcome in ((False, False, F.ZONING_SERVER_MODE, "seeded"),
+                                             (True, False, F.SERVER_MODE, "ok"), (False, True, F.SERVER_MODE, "ok")):
+            with self.subTest(two=two, merchant=merchant), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 second = root / "hold2.json"
                 if two:
@@ -525,9 +530,10 @@ class NativeVariants(unittest.TestCase):
                 login, world, zone = F.NATIVE_PORTS
                 endpoints = argparse.Namespace(raw="", zone_id=F.ZONE_ID, login=login, world=world, zone=zone)
                 load = argparse.Namespace(raw="", outcome=outcome, character=F.CHARACTER, zone=F.ZONE_ID,
-                                          xyz=F.ZONING_START_XYZ, heading=F.ZONING_START_HEADING)
+                                          xyz=F.MERCHANT_XYZ if merchant else F.ZONING_START_XYZ, heading=0)
                 with mock.patch.object(guest, "HOLD_FILE_2", second):
-                    journey = guest.Journey(argparse.Namespace(output=tmp, server="/s", maps="/m", zoning=True))
+                    args = argparse.Namespace(output=tmp, server="/s", maps="/m", zoning=not merchant, merchant=merchant)
+                    journey = guest.Journey(args)
                     journey.hold_login = lambda: ("first", "p1")
                     journey.wait = mock.Mock(return_value=(endpoints, load))
                     journey.start_transcript = mock.Mock()
@@ -537,7 +543,14 @@ class NativeVariants(unittest.TestCase):
                         journey.m_server_start({})
                 self.assertEqual(child.call_args.args[1][1], mode)
                 self.assertEqual(child.call_args.kwargs["env"]["BUMP_EQEMU_RUST_MAPS"], "/m")
-                self.assertEqual((root / "state" / F.POSE_FILE).is_file(), two)
+                pose = root / "state" / F.POSE_FILE
+                self.assertEqual(pose.is_file(), two or merchant)
+                if merchant:
+                    fields = pose.read_text().split()
+                    self.assertEqual(fields[:2], ["qeynos2-pose-v4", F.CHARACTER])
+                    self.assertEqual(fields[7:11], ["1", "0", "6000", "0"])
+                    self.assertGreater(int(fields[11]), 0)
+                    self.assertEqual(fields[12:], ["0", "0", "0", "0", "31", "0", "0", "28,5013,1,23"])
 
     def test_a_two_client_rust_hold_gives_the_server_both_accounts(self):
         import guest  # noqa: E402

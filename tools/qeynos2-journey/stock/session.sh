@@ -23,6 +23,7 @@
 # ENTER_DELAY is the interval from the solo chat timestamp to the Enter World click (default 7.0 s).
 # KICK=1 (stock-run --kick) kicks the rat twice before /attack on; TARGET_CHANGE=1 (stock-run --target-change)
 # switches to the other rat at the first hit, clears the target, then targets the rat again (central-k2i1).
+# MERCHANT=1 sells the sword in slot 28 to Tubal Weaver, buys a Torch and relogs before camping again.
 # DEATH=1 crosses at the wisp, dies, respawns at bind, then visits the Hills corpse and camps.
 # CREATE_CHARACTER (stock-run --create) creates that character at select, enters North Qeynos and camps.
 # L0=1 (stock-run --l0) idles in Qeynos2 without input, camps, enters again, idles, camps and quits (central-00d6.2.1).
@@ -220,17 +221,42 @@ if [ -n "$CREATE_CHARACTER" ]; then
   leave
 fi
 
+if [ "${MERCHANT:-0}" = 1 ]; then
+  T open_merchant
+  xdotool mousemove 515 330; sleep 0.4; xdotool mousedown 3; sleep 0.25; xdotool mouseup 3
+  # The Purchase/Sell tab is yellow when the merchant window opens in this layout.
+  for i in $(seq 12); do
+    sleep 0.5
+    open=$(xwd -root -silent | convert xwd:- -format '%[fx:p{164,103}.r>.9&&p{164,103}.g>.9&&p{164,103}.b<.1]' info:)
+    [ "$open" = 1 ] && break
+  done
+  [ "$open" = 1 ] || fail merchant_open
+  shot merchant-open
+  T select_sword; click 488 459
+  waitfor chat "Tubal Weaver tells you, .*for the Rusty Short Sword" 1 8 || fail merchant_sword
+  T sell_sword; click 48 509
+  waitfor chat "You receive .* from Tubal Weaver for the Rusty Short Sword" 1 8 || fail merchant_sale
+  T select_torch; click 70 322
+  waitfor chat "Tubal Weaver tells you, .*for the Torch" 1 8 || fail merchant_torch
+  T buy_torch; click 48 509
+  waitfor chat "You give .* to Tubal Weaver" 1 8 || fail merchant_purchase
+  shot merchant-purchase
+  T close_merchant; click 357 507; sleep 1
+fi
+
 # L0=1 (stock-run --l0, central-00d6.2.1): no input in the zone. About 60 s from the zone-in line to /camp, Enter World
 # again from character select, the same idle, camp, and quit.
-if [ "${L0:-0}" = 1 ]; then
-  T idle_1; sleep 50; camp 1
+if [ "${L0:-0}" = 1 ] || [ "${MERCHANT:-0}" = 1 ]; then
+  if [ "${L0:-0}" = 1 ]; then T idle_1; sleep 50; fi
+  camp 1
   click 112 147; sleep 1.5
   # The first entry logged several "Zone Connect" lines: count connection starts only.
   for try in 1 2 3; do T enter_world_2_click_$try; click 126 630; waitfor dbg "Zone Connect -- 0" 2 15 && break; done
   [ "$(dbg | grep -c "Zone Connect -- 0")" -ge 2 ] || fail enter_world_2
   waitfor chat "You have entered" 2 150 || fail zonein_2
   T zonein_2_logged; sleep 10; xdotool mousemove 700 250; shot 11-inzone-2
-  T idle_2; sleep 50; camp 2
+  if [ "${L0:-0}" = 1 ]; then T idle_2; sleep 50; fi
+  camp 2
   leave
 fi
 

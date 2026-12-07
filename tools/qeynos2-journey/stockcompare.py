@@ -32,7 +32,7 @@ from itertools import zip_longest
 
 import loot
 import observer as O
-from fixture import CHARACTER, CREATED_CHARACTER, HILLS_ZONE_ID, HILLS_ZONE_NAME, ZONE_ID, ZONE_NAME
+from fixture import CHARACTER, CREATED_CHARACTER, HILLS_ZONE_ID, HILLS_ZONE_NAME, MERCHANT_ITEM, ZONE_ID, ZONE_NAME
 
 CAMP_TO_LOGOUT = (29.5, 30.5)  # native 29.99-30.09 s (the client's 30 s countdown)
 TARGET_REPLY_S = 1.0  # native answered in 16-38 ms
@@ -477,6 +477,144 @@ def compare_create(run: dict, references: list[dict]) -> list[dict]:
                 check_agreed(check, f"{key}.{field}", value.get(field), [p.get(field) for p in peers])
         else:
             check_agreed(check, key, value, peers)
+    return differences
+
+
+def merchant_item(item):
+    return {key: item[key] for key in ("id", "type", "slot", "sub", "count", "charges")}
+
+
+def merchant_facts(transcript: Path, names: dict) -> dict:
+    """Resolve both sides of the trade against the inventory and merchant slots advertised to this client."""
+    rows = [json.loads(line) for line in transcript.read_text().splitlines()]
+    nm = lambda r: names.get(r["opcode"], r["opcode"])
+    sessions = zone_sessions(rows, ZONE_STREAMS)
+    out = {"path": [key[0] for key, _ in sessions], "entries": [], "exchange": [], "wares": []}
+    for i, (_, zone) in enumerate(sessions):
+        inv = next((r for r in zone if r["dir"] == "s2c" and nm(r) == "OP_CharInventory"), None)
+        try:
+            carried = [merchant_item(x) for x in loot.inventory(bytes.fromhex(inv["body"]))] if inv else None
+        except (IndexError, ValueError, struct.error):
+            carried = None
+        entry = next((bytes.fromhex(r["body"])[4:].split(b"\0")[0].decode("latin1") for r in zone
+                      if r["dir"] == "c2s" and nm(r) == "OP_ZoneEntry"), None)
+        camp = camp_facts([r for r in rows if r.get("layer") == "app"], zone, nm)
+        out["entries"].append(dict(character=entry, coins=entry_profile(zone, nm)["coin"], inventory=carried,
+                                   camped=camp.get("return_s") is not None))
+        if i:
+            continue
+        merchant = next((spawn_entity(r) for r in zone if r["dir"] == "s2c" and nm(r) in ("OP_ZoneEntry", "OP_NewSpawn")
+                         and re.fullmatch(rb"Tubal_Weaver\d{3}", bytes.fromhex(r["body"]).split(b"\0")[0])), None)
+        player = player_spawn_id(zone, nm)
+        for r in zone:
+            op, direction = nm(r), r["dir"]
+            if not (op.startswith("OP_Shop") or op in ("OP_ItemPacket", "OP_MoneyUpdate", "OP_Camp")):
+                continue
+            body = bytes.fromhex(r.get("body") or "")
+            incoming = direction == "c2s"
+            tag = None
+            if op == "OP_ShopRequest" and len(body) == 24:
+                npc, who, command, rate, tabs, unknown = struct.unpack("<IIIfii", body)
+                tag = "open_request" if incoming else "open_reply"
+                out[tag] = dict(tubal=npc == merchant, player="self" if who == player else who)
+                # Only the two IDs are set in the RoF2 client's request. The server supplies the terms.
+                if not incoming:
+                    out[tag].update(command=command, rate=rate, tabs=tabs, unknown=unknown)
+            elif op == "OP_ShopPlayerSell" and len(body) == 20:
+                npc, slot, sub, aug, _, quantity, price = struct.unpack("<I4hII", body)
+                item = next((x["id"] for x in carried or [] if x["type"] == 0 and x["slot"] == slot
+                             and x["sub"] == (sub & 0xffff)), None)
+                tag = "sell_request" if incoming else "sell_reply"
+                out[tag] = dict(tubal=npc == merchant, id=item, slot=slot, sub=sub, aug=aug, quantity=quantity)
+                if not incoming:  # the server calculates the price; the request has an unset value here
+                    out[tag]["price"] = price
+            elif op == "OP_ShopPlayerBuy" and len(body) == 32:
+                npc, who, slot, _, quantity, _, price, _ = struct.unpack("<8I", body)
+                item = next((x["id"] for x in out["wares"] if x.get("slot") == slot), None)
+                tag = "buy_request" if incoming else "buy_reply"
+                out[tag] = dict(tubal=npc == merchant, player="self" if who == player else who,
+                                id=item, slot=slot, quantity=quantity, price=price)
+            elif op == "OP_ItemPacket" and not incoming and "open_reply" in out:
+                kind = int.from_bytes(body[:4], "little")
+                if kind not in (100, 103):
+                    continue
+                try:
+                    item = merchant_item(loot.wire_item(body[4:]))
+                    if kind == 100:
+                        item["price"], item["stock"] = struct.unpack_from("<Ii", body, 36)
+                except (IndexError, ValueError, struct.error):
+                    item = {"invalid_bytes": len(body)}
+                if kind == 100 and "sell_request" not in out:
+                    out["wares"].append(item)
+                    continue
+                tag = "stock_update" if kind == 100 else "received"
+                out[tag] = item
+            elif op == "OP_MoneyUpdate" and not incoming and "sell_request" in out and len(body) == 16:
+                tag = "buy_coins" if "buy_request" in out else "sale_coins"
+                out[tag] = list(struct.unpack("<4I", body))
+            elif op == "OP_ShopEnd" and incoming and len(body) == 8:
+                npc, who = struct.unpack("<II", body)
+                tag = "close"
+                out[tag] = dict(tubal=npc == merchant, player="self" if who == player else who)
+            elif op == "OP_ShopEndConfirm" and not incoming and not body:
+                tag = "close_confirm"
+            elif op == "OP_Camp" and incoming:
+                tag = "camp"
+            if tag:
+                out["exchange"].append(tag)
+    return out
+
+
+def merchant_complete(facts: dict) -> bool:
+    if facts.get("path") != ["zone", "zone"]:
+        return False
+    first, relog = facts["entries"]
+    if not all(e["camped"] and e["character"] == CHARACTER and e["inventory"] for e in (first, relog)):
+        return False
+    required = ["open_request", "open_reply", "sell_request", "sell_reply", "sale_coins",
+                "buy_request", "received", "buy_reply", "close", "close_confirm", "camp"]
+    if [tag for tag in facts["exchange"] if tag in required] != required:
+        return False
+    if not all(facts[tag]["tubal"] for tag in required if tag.endswith(("_request", "_reply"))):
+        return False
+    sell, buy = facts["sell_reply"], facts["buy_reply"]
+    if not (facts["open_reply"]["command"] == 1 and sell["price"] >= buy["price"] > 0
+            and all(facts[tag]["id"] == MERCHANT_ITEM and facts[tag]["slot"] == 28 and facts[tag]["quantity"] == 1
+                    for tag in ("sell_request", "sell_reply"))
+            and all(facts[tag]["id"] == 13002 and facts[tag]["quantity"] == 1 for tag in ("buy_request", "buy_reply"))):
+        return False
+    offer = next((x for x in facts["wares"] if x.get("slot") == buy["slot"]), {})
+    if offer.get("id") != buy["id"] or offer.get("price") != buy["price"] or not facts["close"]["tubal"]:
+        return False
+    received = facts["received"]
+    before = [x for x in first["inventory"] if x["slot"] != 28]
+    sword = [x for x in first["inventory"] if x["slot"] == 28]
+
+    def copper(coins):
+        return sum(c * n for c, n in zip(coins, (1000, 100, 10, 1))) if coins else None
+
+    return (len(sword) == 1 and sword[0]["id"] == MERCHANT_ITEM and sword[0]["count"] == 1
+            and received.get("type") == 0 and received.get("id") == buy["id"] and received.get("count") == 1
+            and sorted(before + [received], key=lambda x: (x["slot"], x["sub"])) == relog["inventory"]
+            and first["coins"] == [0, 0, 0, 0] and copper(facts["sale_coins"]) == sell["price"]
+            and copper(relog["coins"]) == sell["price"] - buy["price"])
+
+
+def compare_merchant(run: dict, references: list[dict]) -> list[dict]:
+    if not references:
+        return []
+    differences = []
+
+    def check(key, value, expected):
+        if value != expected:
+            differences.append({"check": "merchant." + key, "run": value, "native": expected})
+
+    for key in sorted({k for ref in references for k in ref} - {"entries"}):
+        check_agreed(check, key, run.get(key), [ref.get(key) for ref in references])
+    for i, label in enumerate(("start", "relog")):
+        entry = run["entries"][i] if len(run["entries"]) > i else {}
+        for field in ("character", "coins", "inventory", "camped"):
+            check_agreed(check, f"{label}.{field}", entry.get(field), [ref["entries"][i][field] for ref in references])
     return differences
 
 

@@ -1374,6 +1374,45 @@ class PlayerDeath(unittest.TestCase):
                          ["death.corpse.body[2]", "death.respawn.hp"])
 
 
+class MerchantTrade(unittest.TestCase):
+    def test_merchant_receives_the_request_on_a_partial_session(self):
+        rows = [app(1, "zone", "s2c", "OP_ZoneEntry", spawn("Tubal_Weaver000", 46)),
+                app(2, "zone", "c2s", "OP_ClientUpdate", update(180)),
+                dict(app(3, "zone", "c2s", "OP_TargetMouse"), opcode="OP_ShopRequest",
+                     body=struct.pack("<IIIfii", 46, 180, 1, 1, 1, -1).hex())]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transcript.jsonl"
+            path.write_text("\n".join(map(json.dumps, rows)))
+            facts = SC.merchant_facts(path, NAMES)
+        self.assertEqual(facts["exchange"], ["open_request"])
+        self.assertTrue(facts["open_request"]["tubal"])
+        self.assertEqual(facts["open_request"]["player"], "self")
+        self.assertFalse(SC.merchant_complete(facts))
+
+    def test_trade_and_carry_across_relog(self):
+        sword = dict(type=0, slot=28, sub=65535, id=5013, count=1, charges=1)
+        torch = dict(sword, id=13002)
+        other = dict(sword, slot=27, id=32601)
+        sale = dict(tubal=True, id=5013, slot=28, price=24, quantity=1)
+        buy = dict(tubal=True, id=13002, slot=8, price=12, quantity=1)
+        entry = dict(character="Clientab", camped=True, coins=[0, 0, 0, 0], inventory=[other, sword])
+        relog = dict(entry, coins=[0, 0, 1, 2], inventory=[other, torch])
+        trade = dict(path=["zone", "zone"], entries=[entry, relog], open_request=dict(tubal=True),
+                     open_reply=dict(tubal=True, command=1), wares=[dict(torch, type=9, slot=8, price=12)],
+                     sell_request=sale, sell_reply=sale, buy_request=buy, buy_reply=buy,
+                     sale_coins=[0, 0, 2, 4], received=torch, close=dict(tubal=True),
+                     exchange=["open_request", "open_reply", "sell_request", "sell_reply", "sale_coins",
+                               "buy_request", "received", "buy_reply", "close", "close_confirm", "camp"])
+        self.assertTrue(SC.merchant_complete(trade))
+        for bad in (dict(relog, coins=entry["coins"]), dict(relog, inventory=[other, sword]),
+                    dict(relog, inventory=[torch]), dict(relog, camped=False)):
+            with self.subTest(relog=bad):
+                changed = dict(trade, entries=[entry, bad])
+                self.assertFalse(SC.merchant_complete(changed))
+                self.assertTrue(SC.compare_merchant(changed, [trade]))
+        self.assertFalse(SC.merchant_complete(dict(trade, buy_reply=dict(buy, tubal=False))))
+
+
 class CharacterCreation(unittest.TestCase):
     def test_screen_request_without_a_reply(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1424,12 +1463,12 @@ class ExclusiveStockModes(unittest.TestCase):
         root.mkdir()
         (root / "prepared.json").write_text("{}")
         (root / "patch_RoF2.conf").write_text("")
-        for mode, other in (("create", "death"), ("death", "create")):
+        for mode in ("create", "death", "merchant"):
             directory = root / f"references-{mode}/incomplete"
             directory.mkdir(parents=True)
             (directory / "transcript.jsonl").write_text("")
             for extra in (["--clients", "2"], ["--shared-fight"], ["--zoning"], ["--relog"], ["--restart"],
-                          ["--kick"], ["--target-change"], ["--l0"], ["--" + other], []):
+                          ["--kick"], ["--target-change"], ["--l0"], *([f"--{m}"] for m in ("create", "death", "merchant") if m != mode), []):
                 args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--server", "/s", "--" + mode, *extra])
                 with self.subTest(mode=mode, extra=extra), self.assertRaises(host.UsageError) as error:
                     stock.stock_run(args)
@@ -1473,7 +1512,7 @@ class L0(unittest.TestCase):
         """session.sh's L0 block, its tools stubbed: the only in-zone action is the camp, twice, then the quit; a dropped
         Enter World click is retried."""
         script = (Path(stock.STOCK_DIR) / "session.sh").read_text()
-        start = script.index('if [ "${L0:-0}" = 1 ]; then')
+        start = script.index('if [ "${L0:-0}" = 1 ] || [ "${MERCHANT:-0}" = 1 ]; then')
         block = script[start:script.index("\nfi\n", start) + 4]
         stub = """
 log(){ echo "$*" >> "$OUT"; }

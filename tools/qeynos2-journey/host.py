@@ -506,6 +506,7 @@ def hold_manifest(result: dict, guest_rows) -> dict:
         "stack": {k: result["harness"].get(k) for k in ("commit", "dirty")},
         "sealed": result.get("sealed"),
         "fixture": F.HOLD_FIXTURE,
+        **({"merchant_seed": result["merchant_seed"]} if "merchant_seed" in result else {}),
         **({"zoning_fixture": F.ZONING_FIXTURE} if result.get("zoning") else {}),
         "published": ((result.get("environment") or {}).get("daemon") or {}).get("published"),
         "hold": {k: (hold.get("evidence") or {}).get(k) for k in ("address", "ready_utc", "stop_utc", "restart") if k in (hold.get("evidence") or {})},
@@ -591,6 +592,8 @@ def command_run(args) -> int:
                 raise UsageError("the hold needs --stock-client")
             if args.second_account and not args.sealed:
                 raise UsageError("--second-account is a sealed hold option: it needs --sealed")
+            if getattr(args, "merchant", False) and (not args.sealed or args.second_account or args.zoning):
+                raise UsageError("--merchant needs a single-client sealed Qeynos2 hold")
             if args.zoning and not args.sealed:
                 raise UsageError("--zoning needs --sealed")
             if args.server and not re.fullmatch(r"[0-9a-f]{40}", args.server_revision or ""):
@@ -605,6 +608,10 @@ def command_run(args) -> int:
             result["artifacts"] = {"dir": str(run_dir)}
             result["identity"] = stage_inputs(args, run_dir)
             result["sealed"] = bool(args.sealed)
+            if getattr(args, "merchant", False):
+                result["fixture"]["seed_xyz"] = list(F.MERCHANT_XYZ)
+                result["merchant_seed"] = {"xyz": list(F.MERCHANT_XYZ), "heading": 0, "bind_xyz": list(F.SEED_XYZ),
+                                           "slot": 28, "item": F.MERCHANT_ITEM}
             if args.zoning:
                 result["zoning"] = True
             if args.raw_datagrams:
@@ -659,6 +666,8 @@ def command_run(args) -> int:
                                     + (["--hold-address", "127.0.0.1"] if args.sealed else []))
                         if args.zoning:
                             argv.append("--zoning")
+                        if getattr(args, "merchant", False):
+                            argv.append("--merchant")
                         if args.raw_datagrams:
                             argv.append("--raw-datagrams")
                         ready = {"hold": str(run_dir / "inputs/hold.json"),
@@ -1046,6 +1055,7 @@ def parser() -> argparse.ArgumentParser:
                      help=f"sealed hold only: also a login for a second stock client ({HOLD_ACCOUNT_2}, "
                           f"{HOLD_CHARACTER_2}, in the ready line's hold2), which native seeds; the unit's memory "
                           f"cap is {HOLD_MEMORY_MAX[True]}")
+    run.add_argument("--merchant", action="store_true", help="seed Clientab beside Tubal Weaver with a sword to sell")
     run.add_argument("--zoning", action="store_true",
                      help="sealed hold only: start Clientab near the Qeynos Hills zone line")
     run.add_argument("--raw-datagrams", action="store_true",
@@ -1109,6 +1119,7 @@ def parser() -> argparse.ArgumentParser:
                            "Clientab fights in the Hills while Clientcd fights and camps in Qeynos2, then returns to Qeynos2 "
                            "at its earned level and camps there. "
                            "With one client and --relog or --restart, hunt and camp in the Hills, then re-enter.")
+    srun.add_argument("--merchant", action="store_true", help="sell to Tubal Weaver, buy an item and check both on relog")
     srun.add_argument("--death", action="store_true", help="die to the Hills wisp, respawn at bind, then revisit the corpse and camp")
     srun.add_argument("--create", action="store_true", help="create a character, enter Qeynos2, camp and quit")
     srun.add_argument("--l0", action="store_true",

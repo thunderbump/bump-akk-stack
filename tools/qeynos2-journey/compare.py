@@ -422,6 +422,8 @@ def stock_phases(path, second_round, restart, reference=False):
 
 
 def stock_mode(result):
+    if result.get("merchant"):
+        return "merchant"
     if result.get("zoning") and (result.get("restart") or result.get("relog")):
         return "zoning-restart" if result.get("restart") else "zoning-relog"
     if result.get("restart"):
@@ -442,7 +444,7 @@ def command_compare(args) -> int:
         if run["clients"] != 1:
             raise ValueError("compare requires a single-client stock run")
         mode = stock_mode(run)
-        options = (bool(run["relog"] or run.get("restart")), bool(run.get("restart")))
+        options = (bool(run["relog"] or run.get("restart") or run.get("merchant")), bool(run.get("restart")))
         rust = stock_phases(Path(run["hold_run"]) / "output/evidence/transcript.jsonl", *options)
         directory = Path(args.references)
         references = []
