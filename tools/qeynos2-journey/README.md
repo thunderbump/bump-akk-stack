@@ -393,8 +393,11 @@ scripts/qeynos2-journey stock-run --native BUNDLE --l0 --raw-datagrams
 
 Promote passing native runs to `stock-client/references-l0/RUN_ID/` as for the other modes, and copy
 `raw-datagrams.jsonl` with them. The raw dump keeps login bodies and the first world packet. Brian approved that
-on 2026-12-06: the account and password are random per run and deleted with the hold. Keep the dump in run folders
-and never commit it.
+on 2026-12-06: the hold's password is random per run, and its account exists only in the hold's database, which is
+deleted with the hold. Keep the dump in run folders and never commit it. The references are three native runs
+recorded with `--raw-datagrams` on Stack 3f5c839 (native 34865907d): `20261207T020708Z-6e0cec`, `021242Z-b91542`
+and `021818Z-03b3c5`. Since then only a retry that those runs did not need has changed (the second Enter World
+click). What they show at the session layer is in the PR for central-00d6.2.1 (Stack #118).
 
 #### Zoning (central-5xob)
 

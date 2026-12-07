@@ -69,8 +69,8 @@ writes ``raw-datagrams.jsonl`` (``raw_lines``): one ``{"t", "src", "dst",
 "payload"}`` object per captured datagram, in capture order, ``t`` in seconds
 since capture start to the microsecond and ``payload`` the whole UDP payload
 in hex. Nothing in it is redacted: login bodies and the first world packet
-stay (Brian, 2026-12-06: the account and password are random per run and
-deleted with the hold). It stays in the run folder and is never committed.
+stay (Brian, 2026-12-06: the password is random per run and the account
+exists only in the hold's database, deleted with the hold). It stays in the run folder and is never committed.
 """
 from __future__ import annotations
 
