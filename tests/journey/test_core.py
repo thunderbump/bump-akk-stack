@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,7 @@ import core  # noqa: E402
 import host  # noqa: E402
 import stock  # noqa: E402
 import stockcompare as SC  # noqa: E402
+import transcript  # noqa: E402
 
 UPDATE, ENTER = "0x7dfc", "0x1111"
 
@@ -73,6 +75,7 @@ def l0_transcript(acks=3, update_gap=1.0, extra=(), resent=False, updates=12, se
 def write_reference(directory: Path, rows: list[dict], **manifest) -> Path:
     directory.mkdir(parents=True)
     (directory / "transcript.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (directory / core.RAW).write_text("")
     (directory / "manifest.json").write_text(json.dumps({"server_kind": "native", "status": "PASS",
                                                          "stock_mode": "l0", **manifest}))
     return directory / "transcript.jsonl"
@@ -85,9 +88,10 @@ class CoreDiff(unittest.TestCase):
         for name, acks in (("a", 3), ("b", 4), ("c", 3)):
             write_reference(self.refs / name, l0_transcript(acks=acks))
 
-    def run_diff(self, rows, listed=()):
+    def run_diff(self, rows, listed=(), raw=()):
         path = self.tmp / "run.jsonl"
         path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        (self.tmp / core.RAW).write_text(transcript.raw_lines(raw))
         return core.diff(path, self.refs, core.C.check_rows(list(listed), core.PHASES, core.KINDS))
 
     def test_a_run_like_the_references_passes(self):
@@ -152,6 +156,43 @@ class CoreDiff(unittest.TestCase):
         self.assertEqual({(d["phase"], d["opcode"], d["kind"], str(d.get("bytes"))) for d in report["differences"]},
                          {("quit", ENTER, "bytes", "[[0, 0]]"), ("session", "crc_bad", "extra", "None")})
 
+    def test_combined_datagrams_and_app_groups_are_counted_on_the_wire(self):
+        group = b"\x00\x19\x02\x01\x02\x02\x03\x04"  # an application group of two packets
+        reliable = b"\x00\x09\x00\x01" + group
+        combined = lambda *parts: b"\x00\x03" + b"".join(bytes([len(p)]) + p for p in parts)
+        ack, request = b"\x00\x15\x00\x01", b"\x00\x01" + bytes(4) + b"\x00\x00\x00\x07" + bytes(12)
+        response = b"\x00\x02\x00\x00\x00\x08" + bytes(4) + b"\x00\x01\x00" + bytes(4)  # compression, no CRC
+        datagrams = [(0.0, 40000, 7001, request),
+                     (0.000001, 40000, 7001, combined(ack, reliable)),  # 1 combined, 1 group
+                     (0.000002, 40000, 7001, combined(ack, ack)),  # the same time when rounded: still counted
+                     (0.1, 40000, 7001, reliable), (0.2, 40000, 7001, combined(reliable)),  # resends: no new group
+                     (0.3, 40000, 7001, group),  # a group outside a reliable packet
+                     (0.4, 40000, 7001, request),  # a retry with the same connect code keeps the session
+                     (0.5, 40000, 7001, b"\x00\x0d\x00\x02" + len(group).to_bytes(4, "big") + group[:3]),
+                     (0.6, 40000, 7001, b"\x00\x0d\x00\x03" + group[3:]),  # a group across two fragments
+                     (0.7, 7001, 40000, combined(ack, reliable)),  # the server's: not counted
+                     (1.0, 40002, 7001, request.replace(b"\x07", b"\x08")), (1.1, 7001, 40002, response),
+                     (1.2, 40002, 7001, b"\x00\x03\x5a\x00\x01"),  # does not inflate: skipped, as decode does
+                     (1.3, 40002, 7001, b"\x00\x03\xa5" + combined(ack)[2:]),  # sent uncompressed (a5): counted
+                     (2.0, 40001, 9000, combined(group, group)),
+                     (2.1, 40001, 9000, b"\x00"), (2.2, 40001, 9000, combined(b"\x00"))]  # too short: no group
+        raw = self.tmp / "raw.jsonl"
+        raw.write_text(transcript.raw_lines(datagrams))
+        self.assertEqual(dict(core.framing_counts(raw)), {("zone", "combined"): 4, ("zone", "app_combined"): 3,
+                                                          ("world", "combined"): 2, ("world", "app_combined"): 2})
+        for name in ("a", "b", "c"):
+            (self.refs / name / core.RAW).write_text(transcript.raw_lines(datagrams))
+        self.assertEqual(self.run_diff(l0_transcript(acks=3), raw=datagrams)["differences"], [])
+        found = self.run_diff(l0_transcript(acks=3), raw=datagrams[:2])["differences"]
+        self.assertEqual([(d["group"], d["opcode"], d["kind"], d["native"], d["rust"]) for d in found],
+                         [("world/c2s/session", "app_combined", "missing", [2, 2], 0),
+                          ("world/c2s/session", "combined", "missing", [2, 2], 0),
+                          ("zone/c2s/session", "app_combined", "count", [3, 3], 1),
+                          ("zone/c2s/session", "combined", "count", [4, 4], 1)])
+        (self.refs / "a" / core.RAW).unlink()
+        with self.assertRaisesRegex(ValueError, "raw-datagrams.jsonl"):
+            self.run_diff(l0_transcript(acks=3))
+
     def test_a_reference_is_compared_with_the_others_and_two_are_needed(self):
         report = core.diff(self.refs / "b/transcript.jsonl", self.refs, [])
         self.assertEqual(report["references"], [str(self.refs / "a"), str(self.refs / "c")])
@@ -160,9 +201,7 @@ class CoreDiff(unittest.TestCase):
                                                                "stock_mode": "default"}))
         with self.assertRaisesRegex(ValueError, "native l0 reference"):
             core.diff(self.refs / "b/transcript.jsonl", self.refs, [])
-        (self.refs / "c/manifest.json").unlink()
-        (self.refs / "c/transcript.jsonl").unlink()
-        (self.refs / "c").rmdir()
+        shutil.rmtree(self.refs / "c")
         with self.assertRaisesRegex(ValueError, "at least two"):
             core.diff(self.refs / "b/transcript.jsonl", self.refs, [])
 
@@ -208,6 +247,7 @@ class CoreRun(unittest.TestCase):
     def play(self, *, client_exit=0, hold_status="PASS", rows=None, server=("--native", "/n"), stamp="1"):
         transcript = self.hold_dir / "output/evidence/transcript.jsonl"
         transcript.write_text("".join(json.dumps(r) + "\n" for r in (rows or l0_transcript())))
+        transcript.with_name(core.RAW).write_text("")
         (self.hold_dir / "result.json").write_text(json.dumps({"status": hold_status}))
         ready = {"hold": str(self.hold_dir / "inputs/hold.json"), "docker_host": "mock", "join_label": "mock",
                  "container": "hold"}
@@ -254,6 +294,7 @@ class CoreRun(unittest.TestCase):
         self.assertFalse(any("game" in m for m in mounts))
         self.assertEqual(client_argv[-3:], [host.DEFAULT_IMAGE, "/session.sh", "127.0.0.1:5999"])
         self.assertTrue((out / "transcript.jsonl").is_file())
+        self.assertTrue(core.diff(out / "transcript.jsonl", self.root / "references-l0", [])["passed"])  # raw beside it
         self.assertIn("PASS", (out / "core-diff.md").read_text())
 
     def test_the_run_fails_on_the_binary_the_hold_the_camps_or_an_unlisted_difference(self):

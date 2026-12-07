@@ -17,8 +17,10 @@ camp, and what follows); all but gameplay are exact. On top of compare's rules i
 * app counts outside compare's exact groups (the gameplay phase, unreliable rows), each within the references'
   range (compare itself checks only that they are present);
 * session-layer counts (phase ``session``, group ``STREAM/c2s/session``, opcode the session kind, ``resent`` for
-  reliable rows sent more than once, ``undecoded`` for client datagrams the transcript could not decode, or
-  ``crc_bad`` for client rows whose CRC failed), each within the references' range;
+  reliable rows sent more than once, ``undecoded`` for client datagrams the transcript could not decode,
+  ``crc_bad`` for client rows whose CRC failed, ``combined`` for combined datagrams (``00 03``) or
+  ``app_combined`` for application groups (``00 19``), the last two read from the raw dump that must sit beside
+  each transcript (``framing_counts``)), each within the references' range;
 * send intervals (kind ``interval``): the median gap of each client opcode every reference sends at least
   ``PERIODIC_MIN`` times in the gameplay phase, and every gap between statistics requests
   (``session_stats_request_first``, the first gap of each session, and ``session_stats_request``, the later ones),
@@ -33,12 +35,15 @@ import statistics
 import subprocess
 import sys
 import time
+import zlib
 from pathlib import Path
 
 import compare as C
+import fixture as F
 import host as H
 import stock
 import stockcompare as SC
+import transcript as T
 
 APP_PHASES = C.PHASES + ("quit",)
 EXACT_PHASES = C.EXACT_PHASES + ("quit",)
@@ -51,6 +56,9 @@ CLIENT_TIMEOUT = 600
 EXIT_NAMES = {0: "complete", 1: "failure", 2: "usage", 3: "network refused", 10: "login refused",
               11: "missing server packet", 12: "lost session", 101: "panic", 124: "timeout"}
 SESSION_SCRIPT = H.HERE / "core/session.sh"
+RAW = "raw-datagrams.jsonl"
+RELIABLE = tuple(bytes([op]) for op in range(0x09, 0x0d))  # reliable packets, 00 09 to 00 0c
+FRAGMENT = tuple(bytes([op]) for op in range(0x0d, 0x11))  # fragment pieces, 00 0d to 00 10
 
 
 def load(path: Path) -> list[dict]:
@@ -86,6 +94,68 @@ def session_counts(rows: list[dict]) -> collections.Counter:
     counts.update((r["stream"], "resent") for r in rows if r["dir"] == "c2s" and r.get("copies", 1) > 1)
     counts.update((r["stream"], "undecoded") for r in rows if r["layer"] == "undecoded" and r["dir"] == "c2s")
     counts.update((r["stream"], "crc_bad") for r in rows if r["dir"] == "c2s" and r.get("crc") == "bad")
+    return counts
+
+
+def framing_counts(raw: Path) -> collections.Counter:
+    """(stream, kind) -> the client's combined datagrams (``combined``, 00 03) as they went on the wire, resends
+    included, and its application groups (``app_combined``, 00 19), each reliable one once by its sequence as the
+    transcript sees it: alone, in a combined datagram, in a reliable packet or at the start of fragments. Read from the
+    hold's raw dump (``transcript.raw_lines``), decoded as ``transcript.decode`` does: a session request with a new
+    connect code starts a session, the session response sets the CRC and compression, and a datagram that does not
+    inflate is skipped (``decode`` makes it an undecoded row) unless it is the client's unencoded disconnect."""
+    streams = dict(zip(F.NATIVE_PORTS, ("login", "world", "zone")))
+    sessions, counts = {}, collections.Counter()
+
+    def walk(stream, session, data):
+        if data[:2] == b"\x00\x03":
+            at = 2
+            while at < len(data):
+                walk(stream, session, data[at + 1:at + 1 + data[at]])
+                at += 1 + data[at]
+        elif data[:2] == b"\x00\x19":
+            counts[(stream, "app_combined")] += 1
+        elif data[:1] == b"\x00" and data[1:2] in RELIABLE + FRAGMENT and len(data) >= 4:
+            channel, seq = (data[1] - 0x09) % 4, int.from_bytes(data[2:4], "big")
+            seen, left = session["seen"].setdefault(channel, set()), session["left"]
+            if seq in seen:
+                return  # a resend: counted under resent
+            seen.add(seq)
+            if data[1:2] in RELIABLE:
+                body = data[4:]
+            elif left.get(channel, 0) > 0:  # a later piece of a fragmented packet
+                left[channel] -= len(data) - 4
+                return
+            else:  # the first piece: a u32 total length, then the packet's start
+                left[channel] = int.from_bytes(data[4:8], "big") - len(data[8:])
+                body = data[8:]
+            if body[:2] == b"\x00\x19":
+                counts[(stream, "app_combined")] += 1
+
+    for line in Path(raw).read_text().splitlines():
+        r = json.loads(line)
+        payload, to_server = bytes.fromhex(r["payload"]), r["dst"] in streams
+        key = (r["src"], r["dst"]) if to_server else (r["dst"], r["src"])
+        if payload[:2] == b"\x00\x01":
+            if key not in sessions or sessions[key]["code"] != payload[6:10]:  # a retry keeps its session
+                sessions[key] = {"code": payload[6:10], "crc": 0, "passes": (0, 0), "seen": {}, "left": {}}
+            continue
+        session = sessions.setdefault(key, {"code": b"", "crc": 0, "passes": (0, 0), "seen": {}, "left": {}})
+        if payload[:2] == b"\x00\x02" and len(payload) >= 15:
+            session.update(crc=payload[10], passes=(payload[11], payload[12]))
+        elif to_server:
+            crc = session["crc"]
+            data = payload[:len(payload) - crc] if crc and payload[:2] != b"\x00\x1d" else payload
+            if 1 in session["passes"]:
+                try:
+                    data = T._decompress(data, 2 if data[:1] == b"\x00" else 1, [])
+                except zlib.error:
+                    if not (data[:2] == b"\x00\x05" and data[2:6] == session["code"]):
+                        continue
+            stream = streams[r["dst"]]
+            if data[:2] == b"\x00\x03":
+                counts[(stream, "combined")] += 1
+            walk(stream, session, data)
     return counts
 
 
@@ -135,8 +205,10 @@ def counted(base: dict, op: str, value: int, samples: list[int]) -> dict | None:
     return None
 
 
-def core_differences(run_rows: list[dict], references: list[list[dict]]) -> list[dict]:
-    """Every client-to-server difference between the run and the references (the run's values in ``rust``)."""
+def core_differences(run_rows: list[dict], references: list[list[dict]], run_framing: collections.Counter,
+                     ref_framing: list[collections.Counter]) -> list[dict]:
+    """Every client-to-server difference between the run and the references (the run's values in ``rust``), with
+    each one's ``framing_counts``."""
     run, refs = c2s_phases(run_rows), [c2s_phases(rows) for rows in references]
     out = C.differences(refs[0], run, refs[1:], APP_PHASES, EXACT_PHASES)
     for phase in APP_PHASES:  # counts compare leaves unchecked: in the run and a reference, out of the range
@@ -149,7 +221,8 @@ def core_differences(run_rows: list[dict], references: list[list[dict]]) -> list
                 found = counted({"phase": phase, "group": group}, op, mine[(group, op)], samples)
                 if found:
                     out.append(found)
-    mine, theirs = session_counts(run_rows), [session_counts(rows) for rows in references]
+    mine = session_counts(run_rows) + run_framing
+    theirs = [session_counts(rows) + framing for rows, framing in zip(references, ref_framing)]
     for stream, kind in sorted(set(mine).union(*theirs)):
         found = counted({"phase": "session", "group": f"{stream}/c2s/session"}, kind, mine[(stream, kind)],
                         [t[(stream, kind)] for t in theirs])
@@ -187,7 +260,12 @@ def reference_dirs(directory: Path, run_transcript: Path) -> list[Path]:
 
 def diff(transcript: Path, reference_dir: Path, rows: list[dict]) -> dict:
     refs = reference_dirs(reference_dir, transcript)
-    found, unused = C.verdicts(core_differences(load(transcript), [load(r / "transcript.jsonl") for r in refs]), rows)
+    raws = [Path(transcript).with_name(RAW)] + [r / RAW for r in refs]
+    if missing := [str(p) for p in raws if not p.is_file()]:
+        raise ValueError(f"core-diff needs each transcript's {RAW} beside it: missing {missing}")
+    run_framing, *ref_framing = map(framing_counts, raws)
+    found, unused = C.verdicts(core_differences(load(transcript), [load(r / "transcript.jsonl") for r in refs],
+                                                run_framing, ref_framing), rows)
     return {"run": str(transcript), "references": [str(r) for r in refs], "differences": found,
             "outcome_problems": [], "unused_rows": unused,
             "passed": all(d["verdict"] not in ("UNLISTED", "AMBIGUOUS") for d in found)}
@@ -297,6 +375,8 @@ def command_core_run(args) -> int:
         result["exit_event"] = None
     if transcript and transcript.is_file():
         shutil.copyfile(transcript, out / "transcript.jsonl")
+        if transcript.with_name(RAW).is_file():  # core-diff reads it beside the copy too
+            shutil.copyfile(transcript.with_name(RAW), out / RAW)
         result["facts"] = SC.l0_facts(transcript, names)
         try:
             report = diff(transcript, root / "references-l0", rows)
