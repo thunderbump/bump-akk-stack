@@ -406,6 +406,45 @@ recorded with `--raw-datagrams` on Stack 3f5c839 (native 34865907d): `20261207T0
 and `021818Z-03b3c5`. Since then only a retry that those runs did not need has changed (the second Enter World
 click). What they show at the session layer is in the PR for central-00d6.2.1 (Stack #118).
 
+#### L1: walk, run, follow and say (central-00d6.4.1)
+
+`stock-run --l1` is the real client's record for the client core's L1 (central-00d6.4). One client enters Qeynos2
+once as Clientab, plays the steps below, camps and quits to server select. `--l1` takes no other mode.
+
+The path was chosen from native's qeynos2.map (bf50825's map loader, placed models included). The ground near the
+spawn (-925, 1194) is one flat plane at Z 0. The only large wall nearby is the face at x = -1100, about 175 units
+west. The line y ≈ 1242 is clear between x -600 and that wall. There is no slope or step within 700 units; the nearest
+walkable ramp is about 1,260 units south, so the run has none. Every fixture spawn has path grid 0, so there is no
+moving NPC to follow.
+
+1. Settle: about 12 s at rest after the zone-in line.
+2. Walk: run off (Ctrl+R), walk north (heading 0) 4 s, rest 5 s.
+3. Turn: hold Right `TURN_QUARTER_S` for about a quarter turn (to east), rest 3 s, walk 3 s, rest 5 s.
+4. Run: run on (Ctrl+R), run 8 s east, rest 5 s.
+5. Taps: three 0.3 s forward taps, 3 s apart.
+6. Wall: hold Right `TURN_HALF_S` for about a half turn (to west), run west `WALL_RUN_S` (the travel plus about
+   2 s against the wall), rest 5 s.
+7. Follow: Escape, `/target a_large_rat003` (spawn 10865, at (-928, 1279)), `/follow`, wait 25 s.
+8. Say: Escape, `/say Hello from L1`, `/target a_large_rat003`, `/say Hello from L1`.
+9. `/camp`, then quit.
+
+`session.sh` logs each input to `client/inputs.txt` with its wall-clock time, read just before xdotool sends it, so
+the time is a little before the send. The hold's guest records the capture's wall-clock start (`started_unix`, beside
+`transcript` in `guest-result.json`); both containers read the host's real-time clock. stock-run writes
+`inputs.jsonl`, one `{"t", "kind", "key" | "text"}` per input, with `t` on the capture's clock (seconds since its
+start, as in the transcript and the raw dump). `kind` is `key_down` or `key_up` (X keysyms: `Up`, `Right`,
+`Control_L` and `r` for the run toggle), `key` for one press (`Escape`), or `command` with the exact typed text, timed
+at the Return that sends it.
+
+The run passes when the client reaches every step, the hold passes, the transcript has one Qeynos2 session that
+camped and logged out (`stockcompare.l1_complete`), and `inputs.jsonl` was written. It reads no references and is not
+compared. Promote passing native runs, recorded with `--raw-datagrams`, to `stock-client/references-l1/RUN_ID/` with
+the l0 files plus `inputs.jsonl`.
+
+```sh
+scripts/qeynos2-journey stock-run --native BUNDLE --l1 --raw-datagrams
+```
+
 #### Client core L0: core-run and core-diff (central-00d6.2.6)
 
 `core-run` plays the client core's L0 in a sealed hold and compares it with `references-l0`. `core-diff` does

@@ -561,13 +561,15 @@ class NativeVariants(unittest.TestCase):
             with self.subTest(raw=raw), tempfile.TemporaryDirectory() as tmp, \
                     mock.patch.object(guest.T, "Capture") as capture:
                 capture.return_value.stop.return_value = [{"layer": "session", "t": 0.5, "account": "stockcap"}]
-                capture.return_value.configure_mock(datagrams=datagrams, dropped=0, rcvbuf=1, error=None)
+                capture.return_value.configure_mock(datagrams=datagrams, dropped=0, rcvbuf=1, error=None,
+                                                    started_unix=1700000000.5)
                 journey = guest.Journey(argparse.Namespace(output=tmp, server="/s", maps="/m", raw_datagrams=raw))
                 journey.evidence_dir.mkdir()
                 journey.secrets = ["stockcap"]
                 journey.start_transcript(mock.Mock(login=5999, world=9000, zone=7000))
                 self.assertEqual(capture.call_args.kwargs, {"copies": raw})
                 journey.save_transcript()
+                self.assertEqual(journey.result["transcript"]["started_unix"], 1700000000.5)  # for l1's input times
                 self.assertIn("[REDACTED]", (journey.evidence_dir / "transcript.jsonl").read_text())
                 dump = journey.evidence_dir / "raw-datagrams.jsonl"
                 self.assertEqual(dump.is_file(), raw)

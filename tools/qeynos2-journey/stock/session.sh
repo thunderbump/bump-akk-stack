@@ -24,6 +24,8 @@
 # KICK=1 (stock-run --kick) kicks the rat twice before /attack on; TARGET_CHANGE=1 (stock-run --target-change)
 # switches to the other rat at the first hit, clears the target, then targets the rat again (central-k2i1).
 # L0=1 (stock-run --l0) idles in Qeynos2 without input, camps, enters again, idles, camps and quits (central-00d6.2.1).
+# L1=1 (stock-run --l1) walks, turns, runs, taps, runs into a wall, follows a rat and says a line, logging each input
+# to /out/inputs.txt (central-00d6.4.1).
 # Writes /out/network-before.txt, network-after.txt, timeline.txt, summary.txt (key=value; the last line is
 # result=pass, result=fail step=NAME, or, when eqgame.exe had already exited at the failed step NAME,
 # result=fail step=client_exited exit_status=N at=NAME), screenshots, chatlog.txt, dbg.txt.
@@ -182,6 +184,39 @@ if [ "${L0:-0}" = 1 ]; then
   waitfor chat "You have entered" 2 150 || fail zonein_2
   T zonein_2_logged; sleep 10; xdotool mousemove 700 250; shot 11-inzone-2
   T idle_2; sleep 50; camp 2
+  leave
+fi
+
+# L1=1 (stock-run --l1, central-00d6.4.1): the real client's walk, follow and say for the client core's L1. Each input
+# goes to /out/inputs.txt as "WALL_CLOCK KIND KEY_OR_TEXT", the time read just before xdotool sends it; stock-run
+# puts it on the capture's clock. Path (native's qeynos2.map: flat at Z 0, the x -1100 wall 175 west, the line
+# y ~1242 clear to it): north, a quarter turn right, east, run east, taps, a half turn, run west into the wall,
+# /follow a_large_rat003, two says. TURN_QUARTER_S and TURN_HALF_S are the turn key's hold times.
+TURN_QUARTER_S=${TURN_QUARTER_S:-1.0}; TURN_HALF_S=${TURN_HALF_S:-2.0}; WALL_RUN_S=${WALL_RUN_S:-18}
+LINE="Hello from L1"
+I(){ echo "$(date +%s.%N) $1 $2" >> $E/inputs.txt; }
+down(){ I key_down "$1"; xdotool keydown "$1"; }
+up(){ I key_up "$1"; xdotool keyup "$1"; }
+hold(){ down "$1"; sleep "$2"; up "$1"; }
+press(){ I key "$1"; xdotool key --delay 80 "$1"; }
+# The run toggle (Ctrl+R), held for more than a frame.
+run_toggle(){ down Control_L; down r; sleep 0.3; up r; up Control_L; }
+# A typed command: the time is the Return that sends it.
+say_cmd(){ xdotool key --delay 80 Return; sleep 0.4; xdotool type --delay 60 "$1"; sleep 0.3; I command "$1"; xdotool key --delay 80 Return; }
+if [ "${L1:-0}" = 1 ]; then
+  T settle; sleep 2
+  T walk; run_toggle; sleep 1.5; hold Up 4; sleep 5
+  T turn; hold Right "$TURN_QUARTER_S"; sleep 3; hold Up 3; sleep 5
+  T run; run_toggle; sleep 1.5; hold Up 8; sleep 5
+  T taps; for i in 1 2 3; do hold Up 0.3; sleep 3; done
+  T wall; hold Right "$TURN_HALF_S"; sleep 3; hold Up "$WALL_RUN_S"; sleep 5
+  T follow; press Escape; sleep 1; say_cmd "/target a_large_rat003"; sleep 1.5; say_cmd "/follow"; sleep 25
+  T say; press Escape; sleep 1.5; say_cmd "/say $LINE"; sleep 3; say_cmd "/target a_large_rat003"; sleep 1.5
+  say_cmd "/say $LINE"; sleep 3
+  T camp_1; say_cmd "/camp"
+  waitfor dbg "completed camping" 1 60 || fail camp_1
+  waitfor dbg "Starting char select" 2 60 || fail charselect_after_camp_1
+  T charselect_after_camp_1; sleep 8; shot charselect-after-camp-1
   leave
 fi
 

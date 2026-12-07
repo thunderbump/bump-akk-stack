@@ -212,7 +212,7 @@ class Journey:
         self.result["transcript"] = {"file": str(path.relative_to(self.out)), "rows": len(rows),
                                      "datagrams": len(capture.datagrams), "undecoded": undecoded,
                                      "dropped": capture.dropped, "rcvbuf": capture.rcvbuf,
-                                     "error": capture.error}
+                                     "error": capture.error, "started_unix": capture.started_unix}
         if self.raw_datagrams:  # unscrubbed by design (transcript.raw_lines)
             raw = self.evidence_dir / "raw-datagrams.jsonl"
             raw.write_text(T.raw_lines(capture.datagrams))
