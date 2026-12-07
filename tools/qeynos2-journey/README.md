@@ -425,19 +425,34 @@ does. The container runs the journey image read-only, with cap-drop ALL and no g
 client's seal check (only `lo`, no IPv4 route, else exit 3), then runs the binary. The binary's output goes to
 `/out/client.log` with the password scrubbed. The run writes `STATE_ROOT/stock-client/core-runs/STAMP-SERVER/`:
 - `core-result.json`;
-- `client/` (`events.jsonl`, `client.log`, `exit.txt`, `network-before.txt`);
-- `transcript.jsonl`;
-- `core-diff.json` and `core-diff.md`.
+- `client/` (`events.jsonl`, `stream.jsonl`, `client.log`, `exit.txt`, `network-before.txt`);
+- `transcript.jsonl` and `raw-datagrams.jsonl`;
+- `core-diff.json` and `core-diff.md`;
+- `stream-check.json` and `stream-check.md`.
 
 It passes when the binary exits 0, the hold passes, the transcript has two Qeynos2 sessions that camped
-(`stockcompare.l0_complete`) and core-diff passes. The binary is stopped after 600 s (exit 124).
+(`stockcompare.l0_complete`), core-diff passes and the stream check passes. The binary is stopped after 600 s
+(exit 124).
+
+**The stream check** (central-00d6.3.3) holds the core's stream (`--stream`, central-00d6.3.2; record format in
+Operations' client-stream page) against the observer's transcript:
+- The stream's `stream` header lists the opcodes it records; only those are checked.
+- Every server packet the transcript has in a zone session with one of those opcodes must have exactly one record
+  with the same `op` and `crc` (`zlib.crc32` of the body), counting duplicates. No record may lack its packet.
+- Sessions pair in order: the transcript's Nth zone session (a session request starts one, even on a reused port)
+  with the stream's records up to the Nth `zone_left` (its `entry`). Records after the last `zone_left` form a last,
+  unclosed session. File order is kept; `t` is not used, since it can step back a few milliseconds.
+- The report lists each `missing` packet (capture time, opcode, length) and each `extra` record per session.
+
+`scripts/qeynos2-journey core-stream-check TRANSCRIPT STREAM --output DIR` runs the check alone.
 
 **The binary's contract** (central-00d6.2.7, agreed 2026-12-07):
 - build-server builds it with the server, from the same commit, and records its hash (`core_binary`).
   `core-run --build BUILD_DIR` (a build-server folder or its `build.json`) mounts that binary after checking its
   sha256, and records the build and commit. `--binary FILE` mounts any other binary instead (one of the two is
   required). It runs in the journey image, so a hand-built one must be built the same way or statically.
-- It is called as `/core/client --hold /hold.json --login 127.0.0.1:5999 --events /out/events.jsonl`.
+- It is called as `/core/client --hold /hold.json --login 127.0.0.1:5999 --events /out/events.jsonl
+  --stream /out/stream.jsonl` (`--stream` since central-00d6.3.3).
 - `/hold.json` holds `account`, `password` and optionally `character` (default `Clientab`). The binary never prints
   the password.
 - World and zone addresses come from the servers.
