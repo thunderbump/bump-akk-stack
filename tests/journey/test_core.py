@@ -439,26 +439,32 @@ class StreamCheck(unittest.TestCase):
                    {"t": 5, "kind": "zone_left", "entry": 1, "reason": "failed"}, self.record(6, "0x7dfc", "ff")]
         report = self.check(capture, records)
         self.assertEqual([(s["entry"], s["missing"], s["extra"]) for s in report["sessions"]],
-                         [(1, [], []), (None, [], [])])
+                         [(1, [], []), (2, [], [])])
         self.assertTrue(report["passed"])
         report = self.check(capture, records[:-1])  # the binary stopped before the second session's records
-        self.assertEqual([(s["entry"], len(s["missing"])) for s in report["sessions"]], [(1, 0), (None, 1)])
+        self.assertEqual([(s["entry"], len(s["missing"])) for s in report["sessions"]], [(1, 0), (2, 1)])
         with self.assertRaisesRegex(ValueError, "no stream header"):
             self.check(capture, records[1:])
 
-
-    def test_the_command_writes_the_report_and_exits_on_the_verdict(self):
-        transcript, stream = self.tmp / "transcript.jsonl", self.tmp / "stream.jsonl"
-        transcript.write_text("".join(json.dumps(r) + "\n" for r in self.capture()))
-        argv = ["core-stream-check", str(transcript), str(stream), "--output", str(self.tmp / "out")]
-        for records, code in ((self.stream(), host.EXIT_PASS), (self.stream()[:-2] + self.stream()[-1:], host.EXIT_FAIL)):
-            stream.write_text("".join(json.dumps(r) + "\n" for r in records))
-            with self.subTest(code=code), contextlib.redirect_stdout(io.StringIO()) as stdout:
-                self.assertEqual(host.main(argv), code)
-            self.assertIn("PASS" if code == host.EXIT_PASS else "missing: t 5.1 0x7dfc", stdout.getvalue())
-        stream.write_text("")
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(host.main(argv), host.EXIT_USAGE)
+    def test_what_the_core_could_not_see_and_the_entries_it_recorded_decide(self):
+        session = lambda t, kind, direction: {"layer": "session", "t": t, "stream": "zone", "dir": direction,
+                                              "client": 7, "kind": kind, "len": 6}
+        capture = self.capture()
+        # The server's disconnect ends what the core sees: a move after it (and its resend) is not expected.
+        late = capture[:6] + [session(0.7, "session_disconnect", "s2c"), self.packet(0.8, "0x7dfc", "99")] + capture[6:]
+        self.assertTrue(self.check(late, self.stream())["passed"])
+        # A session request the server has not answered yet is a retry, not a new session.
+        retry = capture[:1] + [session(0.05, "session_request", "c2s")] + capture[1:]
+        self.assertTrue(self.check(retry, self.stream())["passed"])
+        # Sessions pair by entry: swapped labels put each session's records against the other's packets.
+        swapped = [dict(r, entry=3 - r["entry"]) if r.get("kind") == "zone_left" else r for r in self.stream()]
+        self.assertEqual([len(s["missing"]) for s in self.check(capture, swapped)["sessions"]], [4, 1])
+        # A record with no captured packet is listed, not failed; one whose opcode the header leaves out is ignored.
+        extra = self.stream()
+        extra[5:5] = [self.record(13, "0x7dfc", "12", "move"), self.record(13, "0x9999", "12", "other")]
+        report = self.check(capture, extra)
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["sessions"][0]["extra"], [{"t": 13, "op": "0x7dfc", "kind": "move"}])
 
 
 class Wrapper(unittest.TestCase):

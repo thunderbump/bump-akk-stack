@@ -437,14 +437,14 @@ It passes when the binary exits 0, the hold passes, the transcript has two Qeyno
 **The stream check** (central-00d6.3.3) holds the core's stream (`--stream`, central-00d6.3.2; record format in
 Operations' client-stream page) against the observer's transcript:
 - The stream's `stream` header lists the opcodes it records; only those are checked.
-- Every server packet the transcript has in a zone session with one of those opcodes must have exactly one record
-  with the same `op` and `crc` (`zlib.crc32` of the body), counting duplicates. No record may lack its packet.
-- Sessions pair in order: the transcript's Nth zone session (a session request starts one, even on a reused port)
-  with the stream's records up to the Nth `zone_left` (its `entry`). Records after the last `zone_left` form a last,
-  unclosed session. File order is kept; `t` is not used, since it can step back a few milliseconds.
-- The report lists each `missing` packet (capture time, opcode, length) and each `extra` record per session.
-
-`scripts/qeynos2-journey core-stream-check TRANSCRIPT STREAM --output DIR` runs the check alone.
+- Every server packet the transcript has in a zone session, before the server's disconnect (the core leaves the
+  zone on it), with one of those opcodes must have exactly one record with the same `op` and `crc` (`zlib.crc32` of
+  the body), counting duplicates. A packet without its record is `missing` and fails the check. A record without its
+  packet is listed as `extra` and does not.
+- The transcript's Nth zone session (a client session request starts one, even on a reused port; a retry before any
+  reply does not) pairs with the stream's `entry` N: its records up to that `zone_left`. Records after the last
+  `zone_left` belong to the next entry. File order is kept; `t` is not used, since it can step back a few ms.
+- The report lists each missing packet (capture time, opcode, length) and each extra record, per entry.
 
 **The binary's contract** (central-00d6.2.7, agreed 2026-12-07):
 - build-server builds it with the server, from the same commit, and records its hash (`core_binary`).

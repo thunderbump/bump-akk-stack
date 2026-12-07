@@ -10,10 +10,11 @@ the transcript has two Qeynos2 sessions that camped (``stockcompare.l0_complete`
 check passes.
 
 The stream check (``stream_check``, central-00d6.3.3) holds the core's stream (central-00d6.3.2) against the
-observer's transcript: every server packet the transcript has in a zone session, with an opcode the stream's header
-lists, must have one record with the same ``op`` and ``crc`` (``zlib.crc32`` of the body) in the same zone session,
-and no record may lack its packet. Sessions pair in order: the transcript's Nth zone session (a session request
-starts one) with the stream's records up to the ``zone_left`` of ``entry`` N, in file order.
+observer's transcript: every server packet the transcript has in a zone session before the server's disconnect
+(the core leaves the zone on it), with an opcode the stream's header lists, must have one record with the same ``op``
+and ``crc`` (``zlib.crc32`` of the body) in the same zone session, counting duplicates. Records without a captured
+packet are listed but do not fail the check. The transcript's Nth zone session (a session request starts one, even on
+a reused port) pairs with the stream's ``entry`` N: its records up to that ``zone_left``, in file order.
 
 ``core-diff`` compares one transcript's client-to-server rows with ``references-l0``, under compare's rules and
 differences file (``compare.differences``, ``compare.verdicts``). Its phases (``c2s_phases``) are compare's plus
@@ -278,18 +279,39 @@ def diff(transcript: Path, reference_dir: Path, rows: list[dict]) -> dict:
             "passed": all(d["verdict"] not in ("UNLISTED", "AMBIGUOUS") for d in found)}
 
 
-def stream_sessions(records: list[dict]) -> list[tuple[int | None, list[dict]]]:
-    """(entry, records with an ``op``) per zone session, in file order: each ends at its ``zone_left``. Records after
-    the last ``zone_left`` (a binary that stopped mid-session) form a last session with entry None."""
-    out, current = [], []
+def stream_sessions(records: list[dict], ops: set[str]) -> dict[int, list[dict]]:
+    """entry -> the records with a listed ``op``, in file order, each zone session ending at its ``zone_left``.
+    Records after the last ``zone_left`` (a binary that stopped mid-session) belong to the next entry."""
+    out, current = {}, []
     for record in records:
         if record.get("kind") == "zone_left":
-            out.append((record.get("entry"), current))
+            out[record["entry"]] = current
             current = []
-        elif "op" in record:
+        elif record.get("op") in ops:
             current.append(record)
     if current:
-        out.append((None, current))
+        out[max(out, default=0) + 1] = current
+    return out
+
+
+def captured_sessions(rows: list[dict], ops: set[str]) -> list[list[dict]]:
+    """The transcript's zone sessions in order, as the core could see them: the server's app rows with a listed
+    opcode, up to the session's first server ``session_disconnect`` (the core leaves the zone on it). A client
+    session request starts a session, even on a reused port, unless it retries one the server has not answered."""
+    out, answered, ended = [], False, False
+    for r in rows:
+        if r["stream"] != "zone":
+            continue
+        if r.get("kind") == "session_request" and r["dir"] == "c2s":
+            if not out or answered:
+                out.append([])
+                answered = ended = False
+        elif out and r["dir"] == "s2c":
+            answered = True
+            if r.get("kind") == "session_disconnect":
+                ended = True
+            elif r["layer"] == "app" and r["opcode"] in ops and not ended:
+                out[-1].append(r)
     return out
 
 
@@ -304,59 +326,42 @@ def first(items: list[dict], key, budget: collections.Counter) -> list[dict]:
 
 
 def stream_check(transcript: Path, stream: Path) -> dict:
-    """Each zone session's recorded server packets against the transcript's (the module docstring): ``missing`` are
-    captured packets without a record, ``extra`` records without a captured packet."""
+    """Each zone session's recorded server packets against the transcript's (the module docstring). It passes when
+    no captured packet lacks its record (``missing``); records without a captured packet are listed (``extra``)."""
     records = [json.loads(line) for line in Path(stream).read_text().splitlines() if line.strip()]
     header = next((r for r in records if r.get("kind") == "stream"), None)
     if header is None:
         raise ValueError(f"{stream} has no stream header")
     ops = set(header["ops"])
-    captured = [[r for r in zone if r["dir"] == "s2c" and r["opcode"] in ops]
-                for _, zone in SC.zone_sessions(load(transcript), ("zone",))]
-    recorded = stream_sessions(records)
+    captured, recorded = captured_sessions(load(transcript), ops), stream_sessions(records, ops)
+    packet = lambda r: (r["opcode"], f"{zlib.crc32(bytes.fromhex(r['body'])):08x}")
+    record = lambda r: (r["op"], r["crc"])
     sessions = []
-    for i in range(max(len(captured), len(recorded))):
-        rows = captured[i] if i < len(captured) else []
-        entry, mine = recorded[i] if i < len(recorded) else (None, [])
-        packet = lambda r: (r["opcode"], f"{zlib.crc32(bytes.fromhex(r['body'])):08x}")
-        record = lambda r: (r["op"], r["crc"])
+    for entry in range(1, max(len(captured), max(recorded, default=0)) + 1):
+        rows = captured[entry - 1] if entry <= len(captured) else []
+        mine = recorded.get(entry, [])
         seen, kept = collections.Counter(map(packet, rows)), collections.Counter(map(record, mine))
         sessions.append({
-            "session": i + 1, "entry": entry, "captured": len(rows), "recorded": len(mine),
-            "undecoded": sum(r.get("kind") == "undecoded" for r in mine),
+            "entry": entry, "captured": len(rows), "recorded": len(mine),
             "missing": [{"t": r["t"], "op": r["opcode"], "len": r["len"]} for r in first(rows, packet, seen - kept)],
             "extra": [{"t": r["t"], "op": r["op"], "kind": r["kind"]} for r in first(mine, record, kept - seen)]})
     return {"transcript": str(transcript), "stream": str(stream), "ops": sorted(ops), "sessions": sessions,
-            "passed": bool(sessions) and not any(s["missing"] or s["extra"] for s in sessions)}
+            "passed": bool(sessions) and not any(s["missing"] for s in sessions)}
 
 
 def write_stream_check(report: dict, names: dict[str, str], output: Path) -> None:
     H.write_json(output / "stream-check.json", report)
     lines = ["# The core's stream against the observer's capture", "", f"Stream `{report['stream']}`", "",
-             "| Session | Entry | Captured | Recorded | Undecoded | Missing | Extra |", "| --- | --- | --- | --- | --- | --- | --- |"]
+             "| Entry | Captured | Recorded | Missing | Extra |", "| --- | --- | --- | --- | --- |"]
     for s in report["sessions"]:
-        lines.append(f"| {s['session']} | {s['entry']} | {s['captured']} | {s['recorded']} | {s['undecoded']} "
-                     f"| {len(s['missing'])} | {len(s['extra'])} |")
+        lines.append(f"| {s['entry']} | {s['captured']} | {s['recorded']} | {len(s['missing'])} | {len(s['extra'])} |")
     for s in report["sessions"]:
         for what in ("missing", "extra"):
             for r in s[what]:
-                lines.append(f"- session {s['session']} {what}: t {r['t']} {r['op']} {names.get(r['op'], '')}"
+                lines.append(f"- entry {s['entry']} {what}: t {r['t']} {r['op']} {names.get(r['op'], '')}"
                              + (f" ({r['kind']})" if "kind" in r else f", {r['len']} bytes"))
     lines += ["", "PASS" if report["passed"] else "FAIL"]
     (output / "stream-check.md").write_text("\n".join(lines) + "\n")
-
-
-def command_core_stream_check(args) -> int:
-    try:
-        report = stream_check(Path(args.transcript), Path(args.stream))
-    except (OSError, ValueError, KeyError) as error:
-        print(f"core-stream-check: {error}", file=sys.stderr)
-        return H.EXIT_USAGE
-    names = SC.opcode_names(args.opcodes) if args.opcodes else {}
-    Path(args.output).mkdir(parents=True, exist_ok=True)
-    write_stream_check(report, names, Path(args.output))
-    print((Path(args.output) / "stream-check.md").read_text(), end="")
-    return H.EXIT_PASS if report["passed"] else H.EXIT_FAIL
 
 
 def write_diff(report: dict, names: dict[str, str], output: Path) -> None:
