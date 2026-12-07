@@ -1109,6 +1109,7 @@ def parser() -> argparse.ArgumentParser:
                            "Clientab fights in the Hills while Clientcd fights and camps in Qeynos2, then returns to Qeynos2 "
                            "at its earned level and camps there. "
                            "With one client and --relog or --restart, hunt and camp in the Hills, then re-enter.")
+    srun.add_argument("--create", action="store_true", help="create a character, enter Qeynos2, camp and quit")
     srun.add_argument("--l0", action="store_true",
                       help="one client, no input in the zone (central-00d6.2.1): Enter World, idle, camp, Enter World "
                            "again from character select, idle, camp, quit. Not compared: references-l0 is the real "

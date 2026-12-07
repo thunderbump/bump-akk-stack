@@ -15,9 +15,10 @@ The check for a Rust server change is the real stock client (central-3ohd):
 `scripts/qeynos2-journey stock-run --server BIN --server-revision SHA`
 (`--relog` for logging back in, `--restart` for persistence across a server restart).
 Add `--zoning` to either flag for the one-client Hills hunt and level-2 re-entry.
+Use `--create` alone to create Arelan at character select, enter North Qeynos and camp.
 It runs the stock RoF2 client against a sealed hold and compares its transcript with native.
-For wire changes, use `scripts/qeynos2-journey compare RUST_STOCK_RUN --references DIR --differences FILE`.
-The native hold seeds its characters with SQL. See `tools/qeynos2-journey/README.md`.
+For Clientab wire changes, use `scripts/qeynos2-journey compare RUST_STOCK_RUN --references DIR --differences FILE`.
+The native hold seeds Clientab and Clientcd with SQL. See `tools/qeynos2-journey/README.md`.
 Never modify `/home/bump/Projects/eqclient/Everquest-RoF2`; the client copy,
 prefix and run artifacts stay under `~/.local/state/eqemu-rust-journey/`.
 

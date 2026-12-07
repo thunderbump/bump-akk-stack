@@ -23,6 +23,7 @@
 # ENTER_DELAY is the interval from the solo chat timestamp to the Enter World click (default 7.0 s).
 # KICK=1 (stock-run --kick) kicks the rat twice before /attack on; TARGET_CHANGE=1 (stock-run --target-change)
 # switches to the other rat at the first hit, clears the target, then targets the rat again (central-k2i1).
+# CREATE_CHARACTER (stock-run --create) creates that character at select, enters North Qeynos and camps.
 # L0=1 (stock-run --l0) idles in Qeynos2 without input, camps, enters again, idles, camps and quits (central-00d6.2.1).
 # Writes /out/network-before.txt, network-after.txt, timeline.txt, summary.txt (key=value; the last line is
 # result=pass, result=fail step=NAME, or, when eqgame.exe had already exited at the failed step NAME,
@@ -147,6 +148,42 @@ login(){
 }
 cd "$G"
 login
+# Keep the mouse over each control through the next frame after releasing the button.
+choose(){ click "$1" "$2"; sleep 0.5; }
+
+# OP_CharacterCreateRequest must bring up the race grid. Its human portrait covers
+# a dark, empty part of the character list until the server answers.
+create_character(){
+  CHAR=$CREATE_CHARACTER
+  T open_create
+  click 126 484
+  for i in $(seq 15); do
+    sleep 1
+    shown=$(xwd -root -silent | convert xwd:- -crop 32x28+42+240 -format '%[fx:mean.r>0.35]' info:)
+    [ "$shown" = 1 ] && break
+  done
+  [ "$shown" = 1 ] || fail create_screen
+  T create_screen
+  sleep 5
+  click 102 383; sleep 3  # male
+  click 58 253; sleep 3   # human
+  click 970 190; sleep 3  # monk
+  choose 964 377; choose 898 399  # agnostic
+  choose 964 402; choose 899 437  # North Qeynos
+  # A checked Tutorial has yellow text (green minus blue 0.178, unchecked 0.061).
+  # The city dropdown can consume the first click. Read the button away from hover.
+  for try in 1 2 3; do
+    xdotool mousemove 700 250; sleep 1
+    off=$(xwd -root -silent | convert xwd:- -crop 48x12+873+493 -format '%[fx:mean.g-mean.b<0.11]' info:)
+    [ "$off" = 1 ] && break
+    [ "$try" = 3 ] || choose 895 498
+  done
+  [ "$off" = 1 ] || fail tutorial
+  choose 512 712; xdotool type --delay 120 "$CHAR"
+  sleep 1; shot create-character
+  T submit_character
+  click 898 581  # Enter World submits the name and character, then enters the zone.
+}
 shared=${SHARED_FIGHT:-0}
 # Schedule against the chat timestamp, which is UTC with whole-second precision.
 wait_after_slain(){
@@ -157,19 +194,30 @@ wait_after_slain(){
   esac
 }
 if [ "$shared" = 1 ] && [ "$AFTER_PEER" = 1 ]; then touch /barrier/$CHAR.charselect; fi
-click 112 147; sleep 1.5
-if [ "$shared" = 1 ] && [ "$AFTER_PEER" = 1 ]; then
-  peerwait slain 600 || fail peer_slain
-  wait_after_slain "$(cat /barrier/$PEER.slain)" "${ENTER_DELAY:-7.0}" enter
-  S "enter_world_at=$(date +%s.%N)"
+if [ -n "$CREATE_CHARACTER" ]; then
+  create_character
+  waitfor dbg "Zone Connect" 1 45 || fail create_enter_world
+else
+  click 112 147; sleep 1.5
+  if [ "$shared" = 1 ] && [ "$AFTER_PEER" = 1 ]; then
+    peerwait slain 600 || fail peer_slain
+    wait_after_slain "$(cat /barrier/$PEER.slain)" "${ENTER_DELAY:-7.0}" enter
+    S "enter_world_at=$(date +%s.%N)"
+  fi
+  # A click that lands before the screen is ready does nothing, so retry until the client starts its zone connect.
+  for try in 1 2 3; do T enter_world_click_$try; click 126 630; waitfor dbg "Zone Connect" 1 15 && break; done
+  dbg | grep -q "Zone Connect" || fail enter_world
 fi
-# A click that lands before the screen is ready does nothing, so retry until the client starts its zone connect.
-for try in 1 2 3; do T enter_world_click_$try; click 126 630; waitfor dbg "Zone Connect" 1 15 && break; done
-dbg | grep -q "Zone Connect" || fail enter_world
 waitfor chat "You have entered" 1 150 || fail zonein
 { [ "${TWO_ZONES:-0}" = 1 ] || [ "$shared" = 1 ]; } && touch /barrier/$CHAR.zone
 T zonein_logged; sleep 10; xdotool mousemove 700 250; shot 05-inzone
 S "hmd_failures=$(dbg | grep -c 'Failed to init HMD')"
+
+if [ -n "$CREATE_CHARACTER" ]; then
+  click 627 337  # close the new character's Copy Layout window
+  camp 1
+  leave
+fi
 
 # L0=1 (stock-run --l0, central-00d6.2.1): no input in the zone. About 60 s from the zone-in line to /camp, Enter World
 # again from character select, the same idle, camp, and quit.

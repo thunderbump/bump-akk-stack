@@ -19,6 +19,7 @@ except timer-driven types (``TIMER_TYPES``). ``zoning_facts``/``compare_zoning``
 path, zone transfers, entry profiles (including skill points, skills and experience after a level-up), and its routine.
 Clientab camps in a later session after the fight (central-4ahh).
 """
+import hashlib
 import json
 import math
 import re
@@ -31,7 +32,7 @@ from itertools import zip_longest
 
 import loot
 import observer as O
-from fixture import HILLS_ZONE_ID, HILLS_ZONE_NAME, ZONE_ID, ZONE_NAME
+from fixture import CHARACTER, CREATED_CHARACTER, HILLS_ZONE_ID, HILLS_ZONE_NAME, ZONE_ID, ZONE_NAME
 
 CAMP_TO_LOGOUT = (29.5, 30.5)  # native 29.99-30.09 s (the client's 30 s countdown)
 TARGET_REPLY_S = 1.0  # native answered in 16-38 ms
@@ -359,6 +360,124 @@ def camp_facts(app: list[dict], zone: list[dict], nm) -> dict:
                        and nm(r) != "OP_ClientUpdate"],
         "return_s": round(ready[0]["t"] - lo, 3) if ready else None,
     }
+
+
+def creation_list(body: bytes) -> list[dict] | None:
+    """RoF2 CharacterSelectEntry_Struct has a NUL-terminated name and 274 fixed bytes."""
+    if len(body) < 4:
+        return None
+    pos = 4
+    entries = []
+    for _ in range(int.from_bytes(body[:4], "little")):
+        end = body.find(b"\0", pos)
+        if end < 0 or end + 275 > len(body):
+            return None
+        character_class, race, level, zone = struct.unpack_from("<BIB5xH", body, end + 1)
+        entries.append({"name": body[pos:end].decode("latin-1"), "class": character_class, "race": race,
+                        "level": level, "zone": zone})
+        pos = end + 275
+    return entries if pos == len(body) else None
+
+
+def create_facts(transcript: Path, names: dict) -> dict:
+    """Follow the creation exchange through the first Qeynos2 entry. A partial exchange is evidence on Rust."""
+    rows = [json.loads(line) for line in transcript.read_text().splitlines()]
+    nm = lambda r: names.get(r["opcode"], r["opcode"])
+    app = [r for r in rows if r.get("layer") == "app"]
+    out = {"exchange": []}
+    for r in app:
+        op = nm(r)
+        if r["stream"] == "zone":
+            break  # a character list after camp cannot stand in for the reply to creation
+        if r["stream"] != "world" or op not in ("OP_CharacterCreateRequest", "OP_ApproveName",
+                                                "OP_CharacterCreate", "OP_SendCharInfo", "OP_EnterWorld"):
+            continue
+        body = bytes.fromhex(r.get("body") or "")
+        incoming = r["dir"] == "c2s"
+        if op == "OP_CharacterCreateRequest":
+            if incoming:
+                out["screen_request"] = body.hex()
+            else:
+                out["screen_reply"] = {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+        elif op == "OP_ApproveName":
+            if incoming:
+                out["name_request"] = body[:64].split(b"\0")[0].decode("latin-1")
+                out["name_options"] = body[64:].hex()
+            else:
+                out["approval"] = body.hex()
+        elif op == "OP_CharacterCreate" and incoming:
+            if len(body) == 96:
+                # RoF2 CharCreate_Struct. The client randomizes hair, face and beard.
+                gender, race, cls, deity, zone = struct.unpack_from("<5I", body)
+                out["character"] = {"gender": gender, "race": race, "class": cls, "deity": deity, "start_zone": zone,
+                                    "stats": list(struct.unpack_from("<7I", body, 60)),
+                                    "tutorial": struct.unpack_from("<I", body, 88)[0]}
+        elif op == "OP_SendCharInfo" and not incoming:
+            key = "created_list" if "character" in out else "initial_list"
+            out[key] = creation_list(body)
+        elif op == "OP_EnterWorld" and incoming:
+            out["enter_world"] = body[:64].split(b"\0")[0].decode("latin-1")
+            continue  # client EnterWorld can cross the server's SendCharInfo on the wire
+        else:
+            continue
+        out["exchange"].append(f"{r['dir']} {op}")
+    zone = [r for r in app if r["stream"] == "zone"]
+    for r in zone:
+        op = nm(r)
+        if op == "OP_ZoneEntry" and r["dir"] == "c2s":
+            out["zone_entry"] = bytes.fromhex(r["body"])[4:].split(b"\0")[0].decode("latin-1")
+        elif op == "OP_PlayerProfile" and r["dir"] == "s2c":
+            body = bytes.fromhex(r["body"])
+            name_field = body.find(struct.pack("<I", 64) + CREATED_CHARACTER.encode() + b"\0")
+            if name_field >= 980 and name_field + 184 <= len(body):
+                # rof2.cpp ENCODE(OP_PlayerProfile): the current zone and pose follow the 32 languages.
+                zone_id, instance, y, x, z, heading = struct.unpack_from("<HH4f", body, name_field + 164)
+                out["profile"] = {
+                    "name": CREATED_CHARACTER, "zone": zone_id, "instance": instance, "position": [x, y, z, heading],
+                    "race": struct.unpack_from("<I", body, 17)[0], "class": body[21], "level": body[22],
+                    "deity": struct.unpack_from("<I", body, 128)[0], "bind": list(struct.unpack_from("<I4f", body, 28)),
+                    "hp": struct.unpack_from("<I", body, 948)[0], "stats": list(struct.unpack_from("<7I", body, 952)),
+                }
+    out.update(camp_facts(app, zone, nm))
+    return out
+
+
+def create_complete(facts: dict) -> bool:
+    identity = {"race": 1, "class": 7, "deity": 396}
+    profile = facts.get("profile") or {}
+    character = facts.get("character") or {}
+    return (facts.get("screen_request") == "" and bool((facts.get("screen_reply") or {}).get("bytes"))
+            and facts.get("name_request") == CREATED_CHARACTER and facts.get("approval") == "01"
+            and all(character.get(k) == profile.get(k) == v for k, v in identity.items())
+            and character.get("start_zone") == ZONE_ID and character.get("tutorial") == 0
+            and [e["name"] for e in facts.get("initial_list") or []] == [CHARACTER]
+            and sorted(e["name"] for e in facts.get("created_list") or []) == sorted([CHARACTER, CREATED_CHARACTER])
+            and facts.get("enter_world") == facts.get("zone_entry") == CREATED_CHARACTER
+            and profile.get("zone") == ZONE_ID and profile.get("level") == 1
+            and facts.get("camp_to_logout_s") is not None and facts.get("return_s") is not None)
+
+
+def compare_create(run: dict, references: list[dict]) -> list[dict]:
+    differences = []
+    def check(key, value, expected):
+        if value != expected:
+            differences.append({"check": "create." + key, "run": value, "native": expected})
+
+    for key in sorted({k for ref in references for k in ref}):
+        value = run.get(key)
+        peers = [ref.get(key) for ref in references]
+        if key == "camp_to_logout_s":
+            if value is None or not CAMP_TO_LOGOUT[0] <= value <= CAMP_TO_LOGOUT[1]:
+                check(key, value, CAMP_TO_LOGOUT)
+        elif key == "return_s":
+            if value is None or not 0 <= value <= RETURN_S:
+                check(key, value, f"within {RETURN_S} s")
+        elif key in ("character", "profile") and value is not None:
+            for field in peers[0]:
+                check_agreed(check, f"{key}.{field}", value.get(field), [p.get(field) for p in peers])
+        else:
+            check_agreed(check, key, value, peers)
+    return differences
 
 
 def l0_facts(transcript: Path, names: dict[str, str]) -> dict:

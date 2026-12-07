@@ -20,6 +20,7 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SERVER_SHA
 
 Optional checks, only for changes that touch them (Brian, 2026-12-03):
 
+- `--create` exercises character creation, first zone-in and camp. See [Character creation](#character-creation-central-vgod).
 - `--relog`: logging back in (camp, character select, the saved state on re-entry).
 - `--clients 2`: two players on two accounts in the zone at once (central-enys, for central-obxs); see
   [Two clients](#two-clients-central-enys).
@@ -332,8 +333,8 @@ compared with the references' same round: one round by default, two with `--relo
   reports with nothing to compare; a Rust run refuses to start until a reference plays the rounds asked for
   (two for `--relog`), and only such references are compared and listed. Copy a passing run's `output/evidence/transcript.jsonl`, `output/evidence/spawn-roster.json`,
   `output/evidence/loot-roster.json` and `manifest.json` into `stock-client/references/RUN_ID/` (every
-  `references*` folder alike). All references in a folder must carry the same rosters; stock-run refuses a missing
-  or differing one. The references are three two-round
+  `references*` folder alike). Modes that compare spawns or loot require matching rosters across the folder.
+  Character creation uses only the transcript. The references are three two-round
   native runs in the populated zones ([Populated zones](#populated-zones-central-w70t)), so they serve one-round
   runs too. Before central-w70t they were the 2026-12-02 runs `222211Z-403bc5`, `223303Z-2c942d` and
   `225007Z-c90a62` (now in `references-retired/pre-w70t/`).
@@ -578,6 +579,26 @@ Spawn 4326 (a field or giant field rat, by roll) is 87 units from the arrival, 4
     and the reverse, without the timer types;
   - reported, not checked: where the client sends its `OP_ZoneChange` from and the coordinates in it (the client's
     own zone-line data: it asks for y -340 in the Hills; native uses its zone point's -220).
+
+#### Character creation (central-vgod)
+
+`stock-run --create` starts with Clientab on the account. The stock client opens Create Character, selects a
+male human monk, chooses Agnostic and North Qeynos, turns off Tutorial and types `Arelan`. Enter World submits
+the name and creation requests, then enters the new character automatically. The session closes the first-login
+Copy Layout window, camps and quits to server select. Use this mode with one client. Its native references go in
+`stock-client/references-create/`.
+
+PEQ already has the matching `start_zones` row. Its `player_choice=1`, `player_race=1`, `player_class=7`,
+`player_deity=396` and `zone_id=start_zone=2` put Arelan at (288, 344, 3.75), heading 128, in North Qeynos.
+RoF2 also offers Crescent Reach, but selecting it yields “Missing Expansion.” The tutorial would enter the Mines
+of Gloomingdeep, outside the hold.
+
+Native answers the empty `OP_CharacterCreateRequest` with 21,933 bytes containing 109 stat allocations and
+641 race/class combinations. It answers `OP_ApproveName` with `01` and the 96-byte `OP_CharacterCreate` with
+`OP_SendCharInfo` listing Arelan and Clientab. The stock report compares the exchange order, creation table
+digest, name approval, selected options and stats, character lists, first profile and camp. It omits randomized
+appearance and character timestamps. Rust `79882f36` sends Clientab’s initial list and receives the empty
+creation-screen request. The reply is missing (central-mrqk), so the session times out at `create_screen` and the hold closes.
 
 #### Hills hunt (central-azh0)
 
@@ -1127,7 +1148,7 @@ scripts/qeynos2-journey compare RUST_STOCK_RUN --references DIR \
   [--opcodes BUNDLE/opcodes/patch_RoF2.conf] [--output report.json] [--emit unlisted.json]
 ```
 
-Use a passing single-client Rust stock-run folder and at least two passing native references of its mode. Each reference
+Use a passing single-client Clientab stock-run folder from Rust and at least two passing native references of its mode. Each reference
 contains a hold manifest and transcript.
 References may play more rounds than the run. For a one-round comparison, the Rust transcript and every native transcript
 end just before the first world session request after the first camp. The first reference in directory-name order is the baseline.
@@ -1183,7 +1204,7 @@ fails (exit 1), as does a failed spawn range check. A malformed file exits 2.
 Unused rows are reported but do not fail. `--emit` writes the unlisted
 differences as rows to fill in.
 
-Both servers' transcripts begin with an existing character.
+`stock-run --create` compares Arelan’s creation and first entry in its own report.
 
 ## Environment
 

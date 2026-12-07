@@ -9,6 +9,7 @@ tests/qeynos2.rs at 3939f187af2c357b759ad10ae5fb2d6ff4801077 and the
 SERVER_MODE = "qeynos2-hunting-fast"
 ZONING_SERVER_MODE = "qeynos2-hunting-fast-zoning"
 CHARACTER = "Clientab"
+CREATED_CHARACTER = "Arelan"
 ZONE_ID = 2
 ZONE_NAME = "qeynos2"
 # One world name for both servers (Brian, 2026-11-30): the native fixture's, which bump-eqemu-rust uses from PR 30.

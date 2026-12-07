@@ -1312,6 +1312,65 @@ fail(){{ echo "step=$1"; exit 1; }}
                 self.assertIn(expected, stock.report(result))
 
 
+class CharacterCreation(unittest.TestCase):
+    def test_screen_request_without_a_reply(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transcript.jsonl"
+            row = {"layer": "app", "stream": "world", "dir": "c2s", "opcode": "OP_CharacterCreateRequest", "body": ""}
+            path.write_text(json.dumps(row))
+            facts = SC.create_facts(path, {})
+        self.assertEqual(facts, {"screen_request": "", "exchange": ["c2s OP_CharacterCreateRequest"]})
+        self.assertFalse(SC.create_complete(facts))
+        ref = dict(facts, screen_reply={"bytes": 21933, "sha256": "abc"})
+        self.assertEqual(SC.compare_create(facts, [ref]),
+                         [dict(check="create.screen_reply", run=None, native=ref["screen_reply"])])
+
+    def test_create_list_reads_each_variable_length_name_and_zone(self):
+        body = struct.pack("<I", 2)
+        for name in ("Arelan", "Clientab"):
+            entry = bytearray(274)
+            struct.pack_into("<BIB5xH", entry, 0, 7, 1, 1, 2)
+            body += name.encode() + b"\0" + entry
+        self.assertEqual(SC.creation_list(body),
+                         [{"name": name, "class": 7, "race": 1, "level": 1, "zone": 2} for name in ("Arelan", "Clientab")])
+        self.assertIsNone(SC.creation_list(body[:-1]))
+
+    def test_camping_the_seeded_character_does_not_complete_creation(self):
+        identity = {"race": 1, "class": 7, "deity": 396}
+        facts = {"screen_request": "", "screen_reply": {"bytes": 21933}, "name_request": "Arelan", "approval": "01",
+                 "character": dict(identity, start_zone=2, tutorial=0), "initial_list": [{"name": "Clientab"}],
+                 "created_list": [{"name": "Arelan"}, {"name": "Clientab"}], "enter_world": "Arelan",
+                 "zone_entry": "Arelan", "profile": dict(identity, zone=2, level=1),
+                 "camp_to_logout_s": 30.08, "return_s": 0.75}
+        self.assertTrue(SC.create_complete(facts))
+        self.assertFalse(SC.create_complete(dict(facts, zone_entry="Clientab")))
+        self.assertFalse(SC.create_complete(dict(facts, created_list=facts["initial_list"])))
+        self.assertFalse(SC.create_complete(dict(facts, return_s=None)))
+
+    def test_variable_profile_field_does_not_hide_a_wrong_bind(self):
+        profile = {"bind": [2, 288, 344, 3.75, 128], "hp": 1000}
+        refs = [{"profile": profile}, {"profile": dict(profile, hp=31)}]
+        run = {"profile": dict(profile, bind=[0, 0, 0, 0, 0])}
+        self.assertEqual(SC.compare_create(run, refs),
+                         [dict(check="create.profile.bind", run=run["profile"]["bind"], native=profile["bind"])])
+
+    def test_create_requires_its_own_mode_and_a_complete_native_reference(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(tmp) / "stock-client"
+        root.mkdir()
+        (root / "prepared.json").write_text("{}")
+        (root / "patch_RoF2.conf").write_text("")
+        directory = root / "references-create/incomplete"
+        directory.mkdir(parents=True)
+        (directory / "transcript.jsonl").write_text("")
+        for extra in (["--clients", "2"], ["--shared-fight"], ["--zoning"], ["--relog"],
+                      ["--restart"], ["--kick"], ["--target-change"], ["--l0"], []):
+            args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--server", "/s", "--create", *extra])
+            with self.subTest(extra=extra), self.assertRaises(host.UsageError) as error:
+                stock.stock_run(args)
+            self.assertIn("requires" if extra else "references-create", str(error.exception))
+
+
 def l0_rows() -> list[dict]:
     """Two Qeynos2 sessions that each idle and camp."""
     rows = []
