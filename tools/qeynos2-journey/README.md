@@ -449,20 +449,28 @@ It passes when the binary exits 0, the hold passes, the transcript has two Qeyno
 | 124 | stopped at 600 s |
 
 **core-diff** compares the run's client-to-server rows with each reference. A reference that is the run itself is
-left out, so a reference can be compared with the others. At least two must remain. It uses compare's phases (the
-second entry is `relog`), its rules and its differences-file format (`compare.differences`, `compare.verdicts`). On
-top of those it checks:
-- **Session counts:** phase `session`, group `STREAM/c2s/session`, opcode the session kind. `resent` counts
-  reliable rows sent more than once (`copies`). Each must be within the references' range.
+left out, so a reference can be compared with the others. At least two must remain. It uses compare's rules and
+its differences-file format (`compare.differences`, `compare.verdicts`). Its phases are compare's plus one:
+- `entry`: login, world and the first zone-in up to ClientReady;
+- `gameplay`: both idles and camps;
+- `relog`: the second world login and zone-in;
+- `quit`: the world login after the second camp, and the login session after it.
+
+All but `gameplay` are exact. On top of compare's rules it checks:
+- **App counts** that compare leaves unchecked (the `gameplay` phase and unreliable rows): each must be within the
+  references' range.
+- **Session counts:** phase `session`, group `STREAM/c2s/session`, opcode the session kind. Also counted:
+  `resent`, reliable rows sent more than once (`copies`); `undecoded`, client datagrams the transcript could not
+  decode; and `crc_bad`, client rows whose CRC failed. Each must be within the references' range.
 - **Send intervals:** kind `interval`. This is the median gap of each client opcode that every reference sends at
-  least 10 times in `gameplay`, and of the statistics requests (`session_stats_request_first`, then
-  `session_stats_request`). Each must be within the references' range widened by 0.05 s.
+  least 10 times in `gameplay`, and of the statistics requests in each session (`session_stats_request_first`,
+  then `session_stats_request`). Each must be within the references' range widened by 0.05 s.
 
 Any difference not listed in the core's differences file (in the Rust repository) fails the report.
 
 Comparing each reference with the other two lists only bytes and ack counts. What varies across all three:
 - the checksum packets from byte 8 on;
-- `OP_ApproveWorld` bytes 8-89, 193-194, 254-255 and 257-258;
+- `OP_ApproveWorld` bytes 8-89, 193-194, 254-255 and 257-258, in each world login;
 - `OP_ZoneEntry` bytes 0-3 and 16-19;
 - `OP_QueryUCSServerStatus` bytes 0-1;
 - login acks (9-10) and zone acks (14-15).

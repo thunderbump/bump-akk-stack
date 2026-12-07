@@ -51,6 +51,11 @@ def groups(rows: list[dict]) -> dict[tuple, list[dict]]:
     return out
 
 
+def group_name(row: dict) -> str:
+    """A row's group as differences name it: stream/dir/reliable or unreliable."""
+    return "/".join((row["stream"], row["dir"], "reliable" if row["reliable"] else "unreliable"))
+
+
 def byte_ranges(offsets: set[int]) -> list[list[int]]:
     """Sorted offsets as inclusive [start, end] ranges."""
     out = []
@@ -144,10 +149,11 @@ def body_copies(rows, op):
     return copies
 
 
-def differences(native, rust, others) -> list[dict]:
-    """Every native-versus-Rust difference left once the native noise floor is removed."""
+def differences(native, rust, others, phases=PHASES, exact_phases=EXACT_PHASES) -> list[dict]:
+    """Every native-versus-Rust difference left once the native noise floor is removed. core-diff passes its own
+    phases (core.py)."""
     out = []
-    for phase in PHASES:
+    for phase in phases:
         gn, gr = groups(native[phase]), groups(rust[phase])
         other_groups = [groups(ref[phase]) for ref in others]
         for group_key in sorted(set(gn) | set(gr)):
@@ -155,7 +161,7 @@ def differences(native, rust, others) -> list[dict]:
             a, b = gn.get(group_key, []), gr.get(group_key, [])
             samples = [g.get(group_key, []) for g in other_groups]
             ca, cb, *counts = [collections.Counter(r["opcode"] for r in rows) for rows in (a, b, *samples)]
-            exact = phase in EXACT_PHASES and group_key[2] == "reliable"
+            exact = phase in exact_phases and group_key[2] == "reliable"
             base = {"phase": phase, "group": group}
             for op in sorted(set(ca) | set(cb)):
                 observed = [c[op] for c in [ca, *counts]]

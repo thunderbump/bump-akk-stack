@@ -9,10 +9,16 @@ game files: the core binary at ``/core/client`` (read-only), the hold's ``/hold.
 Qeynos2 sessions that camped (``stockcompare.l0_complete``) and core-diff passes.
 
 ``core-diff`` compares one transcript's client-to-server rows with ``references-l0``, under compare's rules and
-differences file (``compare.differences``, ``compare.verdicts``), plus:
+differences file (``compare.differences``, ``compare.verdicts``). Its phases (``c2s_phases``) are compare's plus
+``quit``: ``entry`` (login, world, the first zone-in up to ClientReady), ``gameplay`` (both idles and camps),
+``relog`` (the second world login and zone-in up to ClientReady) and ``quit`` (the world login after the second
+camp, and what follows); all but gameplay are exact. On top of compare's rules it checks:
 
-* session-layer counts (phase ``session``, group ``STREAM/c2s/session``, opcode the session kind, or ``resent`` for
-  reliable rows sent more than once), each within the references' range;
+* app counts outside compare's exact groups (the gameplay phase, unreliable rows), each within the references'
+  range (compare itself checks only that they are present);
+* session-layer counts (phase ``session``, group ``STREAM/c2s/session``, opcode the session kind, ``resent`` for
+  reliable rows sent more than once, ``undecoded`` for client datagrams the transcript could not decode, or
+  ``crc_bad`` for client rows whose CRC failed), each within the references' range;
 * send intervals (kind ``interval``): the median gap of each client opcode every reference sends at least
   ``PERIODIC_MIN`` times in the gameplay phase, and of the statistics requests (``session_stats_request_first``,
   the first gap of each session, and ``session_stats_request``, the later ones), within the references' range
@@ -34,12 +40,12 @@ import host as H
 import stock
 import stockcompare as SC
 
-PHASES = C.PHASES + ("session",)
+APP_PHASES = C.PHASES + ("quit",)
+EXACT_PHASES = C.EXACT_PHASES + ("quit",)
+PHASES = APP_PHASES + ("session",)
 KINDS = C.KINDS + ("interval",)
 PERIODIC_MIN = 10
 INTERVAL_SLACK_S = 0.05  # one frame at 20 fps: the real client's sends follow its frame rate
-SESSION_KINDS = ("session_request", "session_disconnect", "ack", "out_of_order_ack", "keepalive",
-                 "session_stats_request", "out_of_session")
 LOGIN = "127.0.0.1:5999"
 CLIENT_TIMEOUT = 600
 EXIT_NAMES = {0: "complete", 1: "failure", 2: "usage", 3: "network refused", 10: "login refused",
@@ -52,14 +58,34 @@ def load(path: Path) -> list[dict]:
 
 
 def c2s_phases(rows: list[dict]) -> dict[str, list[dict]]:
-    """compare's phases (entry, gameplay, the second entry as relog), client-to-server rows only."""
-    return {k: [r for r in v if r["dir"] == "c2s"] for k, v in C.phases(rows, second_round=True).items()}
+    """Client-to-server app rows by phase (the module docstring). As in ``compare.phases``, the world session request
+    after a camp starts the next phase, and rows of sessions that began before it stay in gameplay."""
+    out = {phase: [] for phase in APP_PHASES}
+    phase, camps, active, previous = "entry", 0, set(), set()
+    for r in rows:
+        if r["dir"] != "c2s":
+            continue
+        session = (r["stream"], r["client"])
+        if r.get("kind") == "session_request":
+            if phase == "gameplay" and camps and r["stream"] == "world":
+                phase, previous = ("relog" if camps == 1 else "quit"), set(active)
+            previous.discard(session)
+        active.add(session)
+        if r["layer"] == "app":
+            out["gameplay" if session in previous else phase].append(r)
+            if r["stream"] == "zone" and r["opcode"] == C.READY:
+                phase = "gameplay"
+            if r["stream"] == "zone" and r["opcode"] == C.CAMP:
+                camps += 1
+    return out
 
 
 def session_counts(rows: list[dict]) -> collections.Counter:
     counts = collections.Counter((r["stream"], r["kind"]) for r in rows
                                  if r["layer"] == "session" and r["dir"] == "c2s")
     counts.update((r["stream"], "resent") for r in rows if r["dir"] == "c2s" and r.get("copies", 1) > 1)
+    counts.update((r["stream"], "undecoded") for r in rows if r["layer"] == "undecoded" and r["dir"] == "c2s")
+    counts.update((r["stream"], "crc_bad") for r in rows if r["dir"] == "c2s" and r.get("crc") == "bad")
     return counts
 
 
@@ -74,17 +100,18 @@ def intervals(rows: list[dict], phases: dict[str, list[dict]], periodic: set[tup
     out = {}
     times = collections.defaultdict(list)
     for r in phases["gameplay"]:
-        times[("gameplay", "/".join((r["stream"], "c2s", "reliable" if r["reliable"] else "unreliable")),
-               r["opcode"])].append(r["t"])
+        times[("gameplay", C.group_name(r), r["opcode"])].append(r["t"])
     for key, ts in times.items():
         if (key in periodic) if periodic is not None else len(ts) >= PERIODIC_MIN:
             out[key] = gaps_median(ts)
-    stats = collections.defaultdict(list)
-    for r in rows:
+    stats, sessions = collections.defaultdict(list), collections.Counter()
+    for r in rows:  # one list per session: a session request starts the next, even on a reused port
+        if r["layer"] == "session" and r["dir"] == "c2s" and r["kind"] == "session_request":
+            sessions[(r["stream"], r["client"])] += 1
         if r["layer"] == "session" and r["dir"] == "c2s" and r["kind"] == "session_stats_request":
-            stats[(r["stream"], r["client"])].append(r["t"])
+            stats[(r["stream"], r["client"], sessions[(r["stream"], r["client"])])].append(r["t"])
     first, later = collections.defaultdict(list), collections.defaultdict(list)
-    for (stream, _), ts in stats.items():
+    for (stream, *_), ts in stats.items():
         gaps = [b - a for a, b in zip(ts, ts[1:])]
         first[stream] += gaps[:1]
         later[stream] += gaps[1:]
@@ -110,7 +137,17 @@ def counted(base: dict, op: str, value: int, samples: list[int]) -> dict | None:
 def core_differences(run_rows: list[dict], references: list[list[dict]]) -> list[dict]:
     """Every client-to-server difference between the run and the references (the run's values in ``rust``)."""
     run, refs = c2s_phases(run_rows), [c2s_phases(rows) for rows in references]
-    out = C.differences(refs[0], run, refs[1:])
+    out = C.differences(refs[0], run, refs[1:], APP_PHASES, EXACT_PHASES)
+    for phase in APP_PHASES:  # counts compare leaves unchecked: present in the run and every reference, out of range
+        mine = collections.Counter((C.group_name(r), r["opcode"]) for r in run[phase])
+        theirs = [collections.Counter((C.group_name(r), r["opcode"]) for r in ref[phase]) for ref in refs]
+        for group, op in sorted(mine):
+            samples = [t[(group, op)] for t in theirs]
+            exact = phase in EXACT_PHASES and group.endswith("/reliable")
+            if not exact and min(samples) > 0:
+                found = counted({"phase": phase, "group": group}, op, mine[(group, op)], samples)
+                if found:
+                    out.append(found)
     mine, theirs = session_counts(run_rows), [session_counts(rows) for rows in references]
     for stream, kind in sorted(set(mine).union(*theirs)):
         found = counted({"phase": "session", "group": f"{stream}/c2s/session"}, kind, mine[(stream, kind)],
