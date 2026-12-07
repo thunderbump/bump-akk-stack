@@ -268,9 +268,20 @@ class RunVerdict(unittest.TestCase):
         self.assertEqual((FakeDaemon.last.network, FakeDaemon.last.memory_max), (False, "4G"))
         self.assertEqual(FakeContainer.last_network, "none")
         self.assertEqual(FakeContainer.last_argv[-2:], ["--hold-address", "127.0.0.1"])
+        self.assertNotIn("raw_datagrams", result)
         manifest = json.loads((next((self.root / "runs").glob("*")) / "manifest.json").read_text())
         self.assertEqual((manifest["sealed"], manifest["published"], manifest["fixture"]), (True, None, F.HOLD_FIXTURE))
         self.assertNotIn("zoning_fixture", manifest)
+
+    def test_the_raw_switch_reaches_the_guest_and_the_result(self):
+        stock = self.root / "stock"
+        stock.mkdir()
+        for name in host.STOCK_CLIENT_FILES:
+            (stock / name).write_bytes(name.encode())
+        self.argv += ["--sealed", "--stock-client", str(stock), "--server-revision", "a" * 40, "--raw-datagrams"]
+        code, result = self.run_with(guest=guest_result(names=F.GUEST))
+        self.assertEqual((code, result["raw_datagrams"]), (0, True))
+        self.assertEqual(FakeContainer.last_argv[-3:], ["--hold-address", "127.0.0.1", "--raw-datagrams"])
 
     def test_a_second_account_is_a_sealed_hold_option_with_more_memory(self):
         stock = self.root / "stock"
@@ -514,6 +525,28 @@ class NativeVariants(unittest.TestCase):
                 self.assertIn("p2", journey.secrets)
             finally:
                 guest.HOLD_FILE_2 = saved
+
+    def test_the_raw_switch_adds_the_unscrubbed_dump_and_resend_counts_and_nothing_else(self):
+        import guest  # noqa: E402
+        datagrams = [(0.5, 40000, 5999, b"stockcap-in-the-login")]
+        for raw in (False, True):
+            with self.subTest(raw=raw), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(guest.T, "Capture") as capture:
+                capture.return_value.stop.return_value = [{"layer": "session", "t": 0.5, "account": "stockcap"}]
+                capture.return_value.configure_mock(datagrams=datagrams, dropped=0, rcvbuf=1, error=None)
+                journey = guest.Journey(argparse.Namespace(output=tmp, server="/s", raw_datagrams=raw))
+                journey.evidence_dir.mkdir()
+                journey.secrets = ["stockcap"]
+                journey.start_transcript(mock.Mock(login=5999, world=9000, zone=7000))
+                self.assertEqual(capture.call_args.kwargs, {"copies": raw})
+                journey.save_transcript()
+                self.assertIn("[REDACTED]", (journey.evidence_dir / "transcript.jsonl").read_text())
+                dump = journey.evidence_dir / "raw-datagrams.jsonl"
+                self.assertEqual(dump.is_file(), raw)
+                self.assertEqual(journey.result["transcript"].get("raw"),
+                                 "evidence/raw-datagrams.jsonl" if raw else None)
+                if raw:
+                    self.assertEqual(json.loads(dump.read_text())["payload"], datagrams[0][3].hex())
 
     def test_a_hold_journey_logs_in_with_the_hosts_account(self):
         import guest  # noqa: E402

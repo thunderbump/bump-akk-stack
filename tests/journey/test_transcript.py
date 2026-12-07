@@ -83,6 +83,27 @@ class TranscriptTest(unittest.TestCase):
         self.assertEqual(rows, [{"stream": "zone", "dir": "s2c", "reliable": True, "seq": 5,
                                  "opcode": "0x1234", "len": 250, "body": bytes(range(250)).hex()}])
 
+    def test_copies_count_reliable_retries_and_maximum_over_fragment_pieces(self):
+        whole = app(0x1234, b"body")
+        first = b"\x00\x0d\x00\x01" + struct.pack(">I", len(whole)) + whole[:2]
+        last = b"\x00\x0d\x00\x02" + whole[2:]
+        packets = [reliable(0, UPDATE)] * 2 + [last] * 3 + [first] * 2 + [reliable(3, UPDATE)]
+        datagrams = session(False, [(ZONE, CLIENT, p) for p in packets])
+        rows = transcript.decode(datagrams, PORTS, copies=True)
+        self.assertEqual([(r["seq"], r.get("copies")) for r in rows if r["layer"] == "app"],
+                         [(0, 2), (1, 3), (3, None)])
+        # Without the raw switch the rows are as they were before it: the same rows, no copies key.
+        plain = transcript.decode(datagrams, PORTS)
+        self.assertEqual(plain, [{k: v for k, v in r.items() if k != "copies"} for r in rows])
+        self.assertFalse(any("copies" in r for r in plain))
+
+    def test_the_raw_dump_keeps_every_datagram_in_capture_order_unredacted(self):
+        login = reliable(0, app(0x0002, b"secret-bytes"))
+        lines = transcript.raw_lines([(0.1234567, CLIENT, LOGIN, login), (0.2, LOGIN, CLIENT, b"\x00\x15")])
+        self.assertEqual([json.loads(line) for line in lines.splitlines()],
+                         [{"t": 0.123457, "src": CLIENT, "dst": LOGIN, "payload": login.hex()},
+                          {"t": 0.2, "src": LOGIN, "dst": CLIENT, "payload": "0015"}])
+
     def test_login_bodies_are_redacted(self):
         rows = [(0.0, CLIENT, LOGIN, b"\x00\x01" + bytes(12)), (0.01, LOGIN, CLIENT, response(0)),
                 (0.1, CLIENT, LOGIN, reliable(0, app(0x0002, b"secret-bytes")))]

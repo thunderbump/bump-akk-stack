@@ -23,6 +23,7 @@
 # ENTER_DELAY is the interval from the solo chat timestamp to the Enter World click (default 7.0 s).
 # KICK=1 (stock-run --kick) kicks the rat twice before /attack on; TARGET_CHANGE=1 (stock-run --target-change)
 # switches to the other rat at the first hit, clears the target, then targets the rat again (central-k2i1).
+# L0=1 (stock-run --l0) idles in Qeynos2 without input, camps, enters again, idles, camps and quits (central-00d6.2.1).
 # Writes /out/network-before.txt, network-after.txt, timeline.txt, summary.txt (key=value; the last line is
 # result=pass, result=fail step=NAME, or, when eqgame.exe had already exited at the failed step NAME,
 # result=fail step=client_exited exit_status=N at=NAME), screenshots, chatlog.txt, dbg.txt.
@@ -169,6 +170,19 @@ waitfor chat "You have entered" 1 150 || fail zonein
 { [ "${TWO_ZONES:-0}" = 1 ] || [ "$shared" = 1 ]; } && touch /barrier/$CHAR.zone
 T zonein_logged; sleep 10; xdotool mousemove 700 250; shot 05-inzone
 S "hmd_failures=$(dbg | grep -c 'Failed to init HMD')"
+
+# L0=1 (stock-run --l0, central-00d6.2.1): no input in the zone. About 60 s from the zone-in line to /camp, Enter World
+# again from character select, the same idle, camp, and quit.
+if [ "${L0:-0}" = 1 ]; then
+  T idle_1; sleep 50; camp 1
+  click 112 147; sleep 1.5
+  for try in 1 2 3; do T enter_world_2_click_$try; click 126 630; waitfor dbg "Zone Connect" 2 15 && break; done
+  [ "$(dbg | grep -c "Zone Connect")" -ge 2 ] || fail enter_world_2
+  waitfor chat "You have entered" 2 150 || fail zonein_2
+  T zonein_2_logged; sleep 10; xdotool mousemove 700 250; shot 11-inzone-2
+  T idle_2; sleep 50; camp 2
+  leave
+fi
 
 hunt=0
 if [ "${ZONING:-0}" = 1 ]; then

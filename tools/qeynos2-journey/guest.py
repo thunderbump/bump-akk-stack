@@ -93,6 +93,7 @@ class Journey:
         self.evidence_dir = self.out / "evidence"
         self.server_bin = args.server
         self.zoning = getattr(args, "zoning", False)
+        self.raw_datagrams = getattr(args, "raw_datagrams", False)  # also write evidence/raw-datagrams.jsonl
         self.hold_address = getattr(args, "hold_address", F.HOLD_ADDRESS)  # a --sealed hold: 127.0.0.1
         self.result = {
             "schema": "qeynos2-journey-guest/v1",
@@ -198,7 +199,7 @@ class Journey:
         ports = {endpoints.login: "login", endpoints.world: "world", endpoints.zone: "zone"}
         if self.zoning:
             ports[F.HILLS_PORT] = F.HILLS_ZONE_NAME
-        self.capture = T.Capture(ports)
+        self.capture = T.Capture(ports, copies=self.raw_datagrams)
 
     def save_transcript(self) -> None:
         capture, self.capture = self.capture, None
@@ -210,6 +211,10 @@ class Journey:
                                      "datagrams": len(capture.datagrams), "undecoded": undecoded,
                                      "dropped": capture.dropped, "rcvbuf": capture.rcvbuf,
                                      "error": capture.error}
+        if self.raw_datagrams:  # unscrubbed by design (transcript.raw_lines)
+            raw = self.evidence_dir / "raw-datagrams.jsonl"
+            raw.write_text(T.raw_lines(capture.datagrams))
+            self.result["transcript"]["raw"] = str(raw.relative_to(self.out))
 
     def cleanup(self):
         for child in reversed(self.children):
@@ -341,6 +346,7 @@ def main(argv=None) -> int:
     parser.add_argument("--hold-address", default=F.HOLD_ADDRESS,
                         help="hold only: the address the server advertises (127.0.0.1 for a sealed hold)")
     parser.add_argument("--zoning", action="store_true")
+    parser.add_argument("--raw-datagrams", action="store_true", help="also write evidence/raw-datagrams.jsonl")
     args = parser.parse_args(argv)
     os.umask(0o077)
 
