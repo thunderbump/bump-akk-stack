@@ -166,18 +166,19 @@ class CoreDiff(unittest.TestCase):
                      (0.000002, 40000, 7001, combined(ack, ack)),  # the same time when rounded: still counted
                      (0.1, 40000, 7001, reliable), (0.2, 40000, 7001, combined(reliable)),  # a resend, combined
                      (0.3, 40000, 7001, group), (0.4, 7001, 40000, combined(ack, reliable)),  # a server one: not
-                     (0.5, 40001, 9000, combined(group, group))]
+                     (0.5, 40001, 9000, combined(group, group)),
+                     (0.6, 40001, 9000, b"\x00"), (0.7, 40001, 9000, combined(b"\x00"))]  # too short: skipped
         raw = self.tmp / "raw.jsonl"
         raw.write_text(transcript.raw_lines(datagrams))
         self.assertEqual(dict(core.framing_counts(raw)), {("zone", "combined"): 3, ("zone", "app_combined"): 4,
-                                                          ("world", "combined"): 1, ("world", "app_combined"): 2})
+                                                          ("world", "combined"): 2, ("world", "app_combined"): 2})
         for name in ("a", "b", "c"):
             (self.refs / name / core.RAW).write_text(transcript.raw_lines(datagrams))
         self.assertEqual(self.run_diff(l0_transcript(acks=3), raw=datagrams)["differences"], [])
         found = self.run_diff(l0_transcript(acks=3), raw=datagrams[:2])["differences"]
         self.assertEqual([(d["group"], d["opcode"], d["kind"], d["native"], d["rust"]) for d in found],
                          [("world/c2s/session", "app_combined", "missing", [2, 2], 0),
-                          ("world/c2s/session", "combined", "missing", [1, 1], 0),
+                          ("world/c2s/session", "combined", "missing", [2, 2], 0),
                           ("zone/c2s/session", "app_combined", "count", [4, 4], 1),
                           ("zone/c2s/session", "combined", "count", [3, 3], 1)])
         (self.refs / "a" / core.RAW).unlink()

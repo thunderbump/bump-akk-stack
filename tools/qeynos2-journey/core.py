@@ -57,6 +57,7 @@ EXIT_NAMES = {0: "complete", 1: "failure", 2: "usage", 3: "network refused", 10:
               11: "missing server packet", 12: "lost session", 101: "panic", 124: "timeout"}
 SESSION_SCRIPT = H.HERE / "core/session.sh"
 RAW = "raw-datagrams.jsonl"
+RELIABLE = {bytes([op]) for op in range(0x09, 0x0d)}  # the reliable packet opcodes, 00 09 to 00 0c
 
 
 def load(path: Path) -> list[dict]:
@@ -110,7 +111,7 @@ def framing_counts(raw: Path) -> collections.Counter:
             while at < len(data):
                 walk(stream, data[at + 1:at + 1 + data[at]])
                 at += 1 + data[at]
-        elif data[:2] == b"\x00\x19" or (data[:1] == b"\x00" and 0x09 <= data[1] <= 0x0c and data[4:6] == b"\x00\x19"):
+        elif data[:2] == b"\x00\x19" or (data[:1] == b"\x00" and data[1:2] in RELIABLE and data[4:6] == b"\x00\x19"):
             counts[(stream, "app_combined")] += 1
 
     for line in Path(raw).read_text().splitlines():
