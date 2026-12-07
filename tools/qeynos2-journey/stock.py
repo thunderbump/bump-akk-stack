@@ -223,7 +223,7 @@ def prepare_second(root: Path, record: dict, rebuild_prefix: bool) -> dict:
     return out
 
 
-def reset_game(root: Path, loot=False) -> None:
+def reset_game(root: Path, loot=False, death=False) -> None:
     """Puts the copy back as stock-prepare left it: no logs, no new top-level files, the settings files restored."""
     game, pristine = root / "game", root / "pristine"
     keep = set(json.loads((pristine / "files.json").read_text()))
@@ -233,10 +233,11 @@ def reset_game(root: Path, loot=False) -> None:
     for path in pristine.iterdir():
         if path.name != "files.json":
             shutil.copy2(path, game / path.name)
-    if loot:
+    if loot or death:
         ini = game / "eqclient.ini"
+        action = b"STRAFE_RIGHT" if death else b"TARGETCORPSE"
         # X keycode 94 maps to DirectInput OEM_102 on the stock Xvfb display.
-        ini.write_bytes(ini.read_bytes().replace(b"[KeyMaps]", b"[KeyMaps]\r\nKEYMAPPING_TARGETCORPSE_1=86", 1))
+        ini.write_bytes(ini.read_bytes().replace(b"[KeyMaps]", b"[KeyMaps]\r\nKEYMAPPING_" + action + b"_1=86", 1))
     shutil.rmtree(game / "Logs", ignore_errors=True)
     (game / "Logs").mkdir()
 
@@ -376,6 +377,9 @@ def stock_run(args) -> int:
     create = getattr(args, "create", False)
     if create and (two or zoning or args.relog or restart or shared or kick or retarget or l0):
         raise H.UsageError("--create requires one client and its own session")
+    death = getattr(args, "death", False)
+    if death and (two or zoning or args.relog or restart or shared or kick or retarget or l0 or create):
+        raise H.UsageError("--death requires one client and its own session")
     hunt = zoning and not two and (args.relog or restart)
     hunt_cap = args.fight_cap if hunt else None
     if two and args.relog and not zoning:
@@ -400,10 +404,12 @@ def stock_run(args) -> int:
         suffix = "-l0"
     if create:
         suffix = "-create"
+    if death:
+        suffix = "-death"
     reference_dir = root / f"references{suffix}"
     # l0 references are for the client core (central-00d6.2.6): an l0 stock-run reads and compares none.
     found = [] if l0 else sorted(p for p in reference_dir.glob("*") if (p / "transcript.jsonl").is_file())
-    rosters = [] if create else found
+    rosters = [] if create or death else found
     roster = read_roster(rosters[0]) if rosters else None
     for directory in rosters[1:]:
         other = read_roster(directory)
@@ -411,9 +417,11 @@ def stock_run(args) -> int:
             raise H.UsageError(f"loot-roster.json differs between {found[0]} and {directory}")
         if other != roster:
             raise H.UsageError(f"spawn-roster.json differs between {found[0]} and {directory}")
-    if create:
-        parsed = [(p, SC.create_facts(p / "transcript.jsonl", names)) for p in found]
-        eligible = [(p, f) for p, f in parsed if SC.create_complete(f)]
+    if create or death:
+        step_facts = SC.create_facts if create else SC.death_facts
+        step_complete = SC.create_complete if create else SC.death_complete
+        parsed = [(p, step_facts(p / "transcript.jsonl", names)) for p in found]
+        eligible = [(p, f) for p, f in parsed if step_complete(f)]
     elif shared:
         parsed = [(p, SC.shared_facts(p / "transcript.jsonl", names, characters, args.fight_cap, roster)) for p in found]
         eligible = [(p, f) for p, f in parsed if f["shared_kill"] and f["mid_entry"]["reached"]]
@@ -433,7 +441,8 @@ def stock_run(args) -> int:
         eligible = [(p, f) for p, f in parsed if len(f.get("rounds", [])) >= rounds]
     references = [p for p, _ in eligible]
     if not args.native and not eligible and not l0:
-        required = ("creates the character and camps" if create else "reaches the shared kill and mid-entry respawn"
+        required = ("dies, respawns at bind and visits the corpse" if death else "creates the character and camps"
+                    if create else "reaches the shared kill and mid-entry respawn"
                     if shared else "plays the two-client zoning paths" if two_zoning else "plays the zoning path" if zoning
                     else "has two clients" if two else f"plays {rounds} round(s)")
         raise H.UsageError(f"no native reference in {reference_dir} {required}: a Rust run is compared "
@@ -443,7 +452,8 @@ def stock_run(args) -> int:
     evidence = {n: out / ("client" if n == 1 else f"client{n}") for n in clients}
     for n in clients:
         evidence[n].mkdir(parents=True, mode=0o700)
-        reset_game(instance(root, n), loot=shared or two_zoning or not (two or zoning or l0 or create))
+        loot = shared or two_zoning or not (two or zoning or l0 or create or death)
+        reset_game(instance(root, n), loot=loot, death=death)
     if two:
         (out / "barrier").mkdir(mode=0o700)
     server = (["--native", args.native] if args.native else
@@ -453,7 +463,7 @@ def stock_run(args) -> int:
                  "--label", f"stock-run-{out.name}"]
     if two:
         hold_argv.append("--second-account")
-    if zoning:
+    if zoning or death:
         hold_argv.append("--zoning")
     if getattr(args, "raw_datagrams", False):
         hold_argv.append("--raw-datagrams")
@@ -472,6 +482,8 @@ def stock_run(args) -> int:
         result["zoning"] = True
     if shared:
         result["shared_fight"] = True
+    if death:
+        result["death"] = True
     if create:
         result["create"] = True
     if l0:
@@ -520,7 +532,9 @@ def stock_run(args) -> int:
                 argv += ["--env", "TWO_ZONES=1"]
             if kick or retarget:
                 argv += ["--env", "KICK=1" if kick else "TARGET_CHANGE=1"]
-            if zoning and n == 1:
+            if death:
+                argv += ["--env", "DEATH=1"]
+            if (zoning or death) and n == 1:
                 argv += ["--env", "ZONING=1"]
             if create:
                 argv += ["--env", f"CREATE_CHARACTER={F.CREATED_CHARACTER}"]
@@ -569,9 +583,10 @@ def stock_run(args) -> int:
     transcript = run_dir / "output/evidence/transcript.jsonl" if run_dir else None
     if transcript and transcript.is_file() and l0:
         result["facts"] = SC.l0_facts(transcript, names)
-    elif transcript and transcript.is_file() and create:
-        facts = result["facts"] = SC.create_facts(transcript, names)
-        result["differences"] = SC.compare_create(facts, [f for _, f in eligible])
+    elif transcript and transcript.is_file() and (create or death):
+        facts = result["facts"] = step_facts(transcript, names)
+        compare = SC.compare_create if create else SC.compare_death
+        result["differences"] = compare(facts, [f for _, f in eligible])
     elif transcript and transcript.is_file() and roster is None:
         roster = read_roster(transcript.parent)  # first native run, before promotion
     if transcript and transcript.is_file() and two:
@@ -584,7 +599,7 @@ def stock_run(args) -> int:
         result["facts"] = facts
         compare = SC.compare_shared if shared else SC.compare_two_zoning if two_zoning else SC.compare_two
         result["differences"] = compare(facts, [f for _, f in eligible])
-    elif transcript and transcript.is_file() and not (l0 or create):
+    elif transcript and transcript.is_file() and not (l0 or create or death):
         facts = SC.zoning_facts(transcript, names, roster, hunt_cap) if zoning else SC.facts(transcript, names, args.fight_cap, roster)
         result["facts"] = facts
         refs = [f for _, f in eligible]
@@ -605,9 +620,9 @@ def stock_run(args) -> int:
         if (client_summary.get("result") == "pass" and result["client2"].get("result") == "pass"
                 and result["hold_status"] == "PASS" and played):
             result["status"] = "PASS"
-    elif create:
+    elif create or death:
         if (client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
-                and SC.create_complete(result.get("facts") or {})):
+                and step_complete(result.get("facts") or {})):
             result["status"] = "PASS"
     elif hunt:
         if (client_summary.get("result") == "pass" and result["hold_status"] == "PASS"
@@ -656,7 +671,7 @@ def report(result: dict) -> str:
              f"- Hold: `{result.get('hold_run')}` ({result.get('hold_status')}); client: `{line(result.get('client'))}`"
              + (f"; client 2: `{line(result.get('client2'))}`" if "client2" in result else ""),
              f"- Compared with {len(result['references'])} native reference runs." if result["references"] else
-             "- No native references." if result.get("create") else
+             "- No native references." if result.get("create") or result.get("death") else
              "- No native references. Loot is checked against the rosters.", "", "## Facts", ""]
     for key, value in facts.items():
         if key not in ("server_types", "rounds", "clients", "sessions", "other_session_loot"):

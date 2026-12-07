@@ -23,6 +23,7 @@
 # ENTER_DELAY is the interval from the solo chat timestamp to the Enter World click (default 7.0 s).
 # KICK=1 (stock-run --kick) kicks the rat twice before /attack on; TARGET_CHANGE=1 (stock-run --target-change)
 # switches to the other rat at the first hit, clears the target, then targets the rat again (central-k2i1).
+# DEATH=1 crosses at the wisp, dies, respawns at bind, then visits the Hills corpse and camps.
 # CREATE_CHARACTER (stock-run --create) creates that character at select, enters North Qeynos and camps.
 # L0=1 (stock-run --l0) idles in Qeynos2 without input, camps, enters again, idles, camps and quits (central-00d6.2.1).
 # Writes /out/network-before.txt, network-after.txt, timeline.txt, summary.txt (key=value; the last line is
@@ -240,9 +241,47 @@ if [ "${ZONING:-0}" = 1 ]; then
     T wait_peer_attack
     peerwait attack 600 && [ ! -e /barrier/$PEER.failed ] || fail peer_attack
   fi
+  if [ "${DEATH:-0}" = 1 ]; then
+    # /loc prints y, x, z. Wait for a fresh line before calculating the next movement.
+    coordinate(){
+      count=$(chat | grep -c "Your Location is")
+      cmd "/loc"
+      waitfor chat "Your Location is" $((count + 1)) 5 || return 1
+      chat | awk -F ', *' -v field="$1" '/Your Location is / {sub(/^.*Your Location is /,""); loc=$field} END {print loc}'
+    }
+    # The north line keeps x. Strafe along it to the wisp's x without changing the zoning seed or its bind.
+    for try in $(seq 8); do
+      x=$(coordinate 2) || fail wisp_loc
+      T wisp_x_$x
+      step=$(awk -v x="$x" 'BEGIN {d=x+957; print (d<=4 ? 0 : d/36)}')
+      [ "$step" != 0 ] || break
+      xdotool keydown 94; sleep "$step"; xdotool keyup 94
+    done
+    awk -v x="$x" 'BEGIN {exit !(x>=-962 && x<=-953)}' || fail wisp_x
+  fi
   T cross_out; cross Up cross_out
   waitfor chat "You have entered" 2 150 || fail zonein_hills
   T zonein_hills_logged; sleep 10; shot 06-hills
+
+  if [ "${DEATH:-0}" = 1 ]; then
+    # The arrival faces north at y -220. Step back so the wisp at -225 is ahead and in melee range.
+    for try in 1 2 3 4; do
+      y=$(coordinate 1) || fail wisp_loc
+      step=$(awk -v y="$y" 'BEGIN {print (y <= -231 ? 0 : (y+233)/20)}')
+      [ "$step" != 0 ] || break
+      xdotool keydown Down; sleep "$step"; xdotool keyup Down
+    done
+    sleep 1; xdotool key --delay 80 F8; sleep 1
+    T attack_wisp; cmd "/attack on"
+    waitfor chat "You have been slain|You died" 1 "$CAP" || fail player_death
+    T player_death
+    waitfor chat "You have entered" 3 60 || fail respawn_at_bind
+    T respawn_at_bind; sleep 8
+    T return_to_corpse; cross Up return_to_corpse
+    waitfor chat "You have entered The Qeynos Hills" 2 150 || fail corpse_zonein
+    T corpse_zonein; sleep 8
+    camp 1; leave
+  fi
 
   if [ "${TWO_ZONES:-0}" != 1 ] && [ "$hunt" = 0 ]; then
     T target_hills; xdotool key --delay 80 F8; sleep 1.5; xdotool mousemove 700 250; sleep 0.3; shot 08-targeted

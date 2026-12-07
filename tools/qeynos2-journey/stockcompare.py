@@ -480,6 +480,163 @@ def compare_create(run: dict, references: list[dict]) -> list[dict]:
     return differences
 
 
+def death_facts(transcript: Path, names: dict) -> dict:
+    rows = [json.loads(line) for line in transcript.read_text().splitlines()]
+    nm = lambda r: names.get(r["opcode"], r["opcode"])
+    sessions = zone_sessions(rows, ZONE_STREAMS)
+    path = [key[0] for key, zone in sessions]
+    out = {"path": path, "hit_damage": [], "corpse_count": 0}
+    if path[:2] != ZONING_PATH[:2]:
+        return out
+
+    first = next((bytes.fromhex(r["body"]) for r in sessions[0][1]
+                  if r["dir"] == "s2c" and nm(r) == "OP_PlayerProfile"), b"")
+    if len(first) >= 48:
+        out["initial_bind"] = list(struct.unpack_from("<I4f", first, 28))
+    hills = sessions[1][1]
+    player = player_spawn_id(hills, nm)
+    wisp = corpse_id = death_pose = last_pose = None
+    previous_hp = hp = None
+    hits_match_hp = melee_hits = True
+    player_swings = []
+    for r in hills:
+        op = nm(r)
+        body = bytes.fromhex(r.get("body") or "")
+        if op == "OP_ZoneEntry" and r["dir"] == "s2c" and body.startswith(b"a_willowisp"):
+            name = body.split(b"\0", 1)[0].decode("latin1")
+            pose, _ = spawn_pose_fields(body, name)
+            if pose and pose[:2] == [-957, -225]:
+                wisp = spawn_entity(r)
+        elif op == "OP_ClientUpdate" and r["dir"] == "c2s" and len(body) == 46:
+            update = O.decode_client_update(body)
+            # Native packs each spawn coordinate as int(position * 8).
+            last_pose = [int(v * 8) / 8 for v in update["position"]] + [update["heading"]]
+        elif op == "OP_TargetMouse" and r["dir"] == "c2s" and wisp == int.from_bytes(body, "little"):
+            out["targeted_wisp"] = True
+        elif op == "OP_AutoAttack" and r["dir"] == "c2s" and body == b"\1\0\0\0":
+            out["attack_on"] = True
+        elif op == "OP_HPUpdate" and r["dir"] == "s2c" and len(body) == 10:
+            who, current = struct.unpack_from("<Hi", body)
+            if who == player:
+                previous_hp, hp = hp, current
+        elif op == "OP_Damage" and r["dir"] == "s2c" and len(body) == 30:
+            target, source, skill, spell, damage = struct.unpack_from("<HHBIi", body)
+            if (source, target) == (player, wisp):
+                player_swings.append(damage)
+            if (source, target) == (wisp, player) and damage > 0:
+                out["hit_damage"].append(damage)
+                # Native sends the HP reduction just before each nonfatal melee hit.
+                hits_match_hp = hits_match_hp and previous_hp is not None and previous_hp - hp == damage
+                previous_hp = None
+                melee_hits = melee_hits and skill in (4, 10, 30) and spell == 65535
+        elif op == "OP_Death" and r["dir"] == "s2c" and len(body) == 32:
+            # RoF2 passes through the Death_Struct from common/eq_packet_structs.h.
+            victim, killer, corpse_id, bind, spell, skill, damage, unknown = struct.unpack("<8I", body)
+            out["death"] = dict(player=victim == player, killer_wisp=killer == wisp, player_corpse=corpse_id == player,
+                                bind_zone=bind, spell=spell, skill=skill, damage=damage,
+                                lethal=hp is not None and damage >= hp, unknown=unknown)
+            death_pose = last_pose
+        elif op == "OP_ZonePlayerToBind" and r["dir"] == "s2c" and corpse_id is not None:
+            out["zone_to_bind"] = body.hex()
+        elif op == "OP_ZoneChange" and "zone_to_bind" in out:
+            change = zone_change(r)
+            if change:
+                out["bind_request" if r["dir"] == "c2s" else "bind_reply"] = change
+    out["wisp_invulnerable"] = -5 in player_swings and max(player_swings) <= 0
+    out["wisp_hit"] = bool(out["hit_damage"])
+    if out["wisp_hit"]:
+        out["hits_match_hp"] = hits_match_hp
+        out["melee_hits"] = melee_hits
+
+    if path[:3] != ZONING_PATH:
+        return out
+    back = sessions[2][1]
+    profile = next((bytes.fromhex(r["body"]) for r in back if r["dir"] == "s2c" and nm(r) == "OP_PlayerProfile"), b"")
+    at = profile.find(struct.pack("<I", 64) + CHARACTER.encode() + b"\0")
+    if at >= 980 and at + 184 <= len(profile):
+        zone, instance, y, x, z, heading = struct.unpack_from("<HH4f", profile, at + 164)
+        p = entry_profile(back, nm)
+        out["respawn"] = {"zone": zone, "instance": instance, "pose": [x, y, z, heading],
+                          "bind": list(struct.unpack_from("<I4f", profile, 28)), "hp": p["cur_hp"],
+                          "endurance": p["endurance"]}
+        out["respawn"].update({k: v for k, v in vitals(back, nm, reentry=True).items() if k.startswith("ready_")})
+
+    if path != ZONING_PATH + [HILLS_ZONE_NAME]:
+        return out
+    revisit = sessions[3][1]
+    ready = next((r["t"] for r in revisit if r["dir"] == "c2s" and nm(r) == "OP_ClientReady"), None)
+    for r in revisit:
+        if r["dir"] != "s2c" or nm(r) not in ("OP_ZoneEntry", "OP_NewSpawn"):
+            continue
+        body = bytes.fromhex(r["body"])
+        name = body.split(b"\0", 1)[0].decode("latin1")
+        if not name.startswith(CHARACTER + "'s corpse"):
+            continue
+        entity = spawn_entity(r)
+        pose, fields = spawn_pose_fields(body, name)
+        out["corpse_count"] += 1
+        out["corpse"] = {"name": name, "matches_id": entity == corpse_id and name == f"{CHARACTER}'s corpse{entity}",
+                         "type": body[len(name) + 10] if len(body) > len(name) + 10 else None,
+                         "opcode": nm(r), "before_ready": ready is not None and r["t"] <= ready,
+                         "at_death_pose": pose is not None and pose == death_pose, "body": fields.hex()}
+    out.update(camp_facts([r for r in rows if r.get("layer") == "app"], revisit, nm))
+    return out
+
+
+def death_complete(facts: dict) -> bool:
+    death, spawn, corpse = (facts.get(k) or {} for k in ("death", "respawn", "corpse"))
+    return (facts.get("path") == ZONING_PATH + [HILLS_ZONE_NAME]
+            and all(facts.get(k) for k in ("targeted_wisp", "attack_on", "wisp_hit", "zone_to_bind"))
+            and all(death.get(k) for k in ("player", "killer_wisp", "player_corpse")) and death.get("damage", 0) > 0
+            and death.get("bind_zone") == spawn.get("zone") == ZONE_ID
+            and (facts.get("bind_request") or {}).get("zone_id") == ZONE_ID
+            and (facts.get("bind_reply") or {}).get("zone_id") == ZONE_ID
+            and (facts.get("bind_reply") or {}).get("success") == 1
+            and facts.get("initial_bind") == spawn.get("bind") == [ZONE_ID, *spawn.get("pose", [])]
+            and all(spawn.get(k) is not None for k in ("hp", "endurance", "ready_hp", "ready_endurance"))
+            and facts.get("corpse_count") == 1 and corpse.get("type") == 2 and corpse.get("opcode") == "OP_ZoneEntry"
+            and all(corpse.get(k) for k in ("matches_id", "before_ready", "at_death_pose", "body"))
+            and facts.get("camp_to_logout_s") is not None and facts.get("return_s") is not None)
+
+
+def compare_death(run: dict, references: list[dict]) -> list[dict]:
+    differences = []
+    def check(key, value, expected):
+        if value != expected:
+            differences.append({"check": "death." + key, "run": value, "native": expected})
+
+    for key in sorted({k for ref in references for k in ref}):
+        value = run.get(key)
+        peers = [ref.get(key) for ref in references]
+        if key == "hit_damage":
+            continue  # Rolls and the number of swings vary. wisp_hit checks for damage to this player.
+        if key == "camp_to_logout_s":
+            check(key, value is not None and CAMP_TO_LOGOUT[0] <= value <= CAMP_TO_LOGOUT[1], True)
+        elif key == "return_s":
+            check(key, value is not None and 0 <= value <= RETURN_S, True)
+        elif isinstance(peers[0], dict):
+            if value is None:
+                check(key, None, "present")
+                continue
+            for field in peers[0]:
+                actual = value.get(field)
+                native = [p.get(field) for p in peers]
+                label = f"{key}.{field}"
+                if key == "corpse" and field == "body":
+                    diff = agreed_byte_difference(bytes.fromhex(actual or ""), [bytes.fromhex(b) for b in native])
+                    if diff:
+                        check(label + f"[{diff['offset']}]", diff["byte"], diff["expected"])
+                elif key == "death" and field == "damage":
+                    check(label, actual is not None and actual > 0, True)
+                elif key == "death" and field == "skill":
+                    check(label, actual in (4, 10, 30), True)  # warrior wisp: melee, bash or kick
+                else:
+                    check_agreed(check, label, actual, native)
+        else:
+            check_agreed(check, key, value, peers)
+    return differences
+
+
 def l0_facts(transcript: Path, names: dict[str, str]) -> dict:
     """The l0 mode (central-00d6.2.1): each Qeynos2 session's camp and position updates."""
     rows = [json.loads(line) for line in Path(transcript).read_text().splitlines()]
@@ -1015,6 +1172,23 @@ def consider_facts(zone, nm, labels):
     return exchange
 
 
+def spawn_pose_fields(body, name):
+    """Separate the packed death pose from the spawn bytes shared across runs."""
+    fields = bytearray(body[len(name) + 5:])
+    pose = None
+    try:
+        _, _, _, equipment, full = loot.spawn_offsets(body)
+        at = equipment + (216 if full else 60)
+        words = struct.unpack_from("<5I", body, at)
+        pose = O._position(words) + [(words[2] >> 19) & 4095]
+        # The caller checks this run's death pose. Preserve every other bit.
+        struct.pack_into("<5I", fields, at - len(name) - 5, words[0] & ~(0x7ffff << 12),
+                         words[1], words[2] & 0x80000000, words[3] & ~(0x7ffff << 10), words[4])
+    except (ValueError, IndexError, struct.error):
+        pass
+    return pose, fields
+
+
 def hunt_corpses(zone, nm, fight_zone, evidence):
     """Native sends an OP_ZoneEntry at the dead rat's final pose and no ClientReady update for its corpse."""
     ready = next((r["t"] for r in zone if r["dir"] == "c2s" and nm(r) == "OP_ClientReady"), None)
@@ -1029,18 +1203,7 @@ def hunt_corpses(zone, nm, fight_zone, evidence):
             continue
         entity = spawn_entity(r)
         # Compare the spawn bytes after its name and ID. Corpse carry checks the ID and name suffix.
-        fields = bytearray(body[len(name) + 5:])
-        pose = None
-        try:
-            _, _, _, equipment, full = loot.spawn_offsets(body)
-            at = equipment + (216 if full else 60)
-            words = struct.unpack_from("<5I", body, at)
-            pose = O._position(words) + [(words[2] >> 19) & 4095]
-            # Compare position and heading with this run's rat. Preserve every other bit.
-            struct.pack_into("<5I", fields, at - len(name) - 5, words[0] & ~(0x7ffff << 12),
-                             words[1], words[2] & 0x80000000, words[3] & ~(0x7ffff << 10), words[4])
-        except (ValueError, IndexError, struct.error):
-            pass
+        pose, fields = spawn_pose_fields(body, name)
         death = next((c["death_t"] for c in evidence["corpses"] if c["id"] == entity), None)
         last_pose = None
         for row in fight_zone:

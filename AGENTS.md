@@ -16,6 +16,7 @@ The check for a Rust server change is the real stock client (central-3ohd):
 (`--relog` for logging back in, `--restart` for persistence across a server restart).
 Add `--zoning` to either flag for the one-client Hills hunt and level-2 re-entry.
 Use `--create` alone to create Arelan at character select, enter North Qeynos and camp.
+Use `--death` alone to die to the Hills wisp, respawn at bind, then re-enter the Hills to check the player corpse and camp.
 It runs the stock RoF2 client against a sealed hold and compares its transcript with native.
 For Clientab wire changes, use `scripts/qeynos2-journey compare RUST_STOCK_RUN --references DIR --differences FILE`.
 The native hold seeds Clientab and Clientcd with SQL. See `tools/qeynos2-journey/README.md`.

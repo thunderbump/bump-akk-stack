@@ -1312,6 +1312,68 @@ fail(){{ echo "step=$1"; exit 1; }}
                 self.assertIn(expected, stock.report(result))
 
 
+class PlayerDeath(unittest.TestCase):
+    def test_hills_death_and_player_corpse_on_reentry(self):
+        wisp = bytearray.fromhex(spawn("a_willowisp001", 79))
+        _, _, _, at, _ = SC.loot.spawn_offsets(wisp)
+        struct.pack_into("<5I", wisp, at + 60, ((-225 * 8) & 0x7ffff) << 12, 0, (-957 * 8) & 0x7ffff, 0, 0)
+        name = "Clientab's corpse180"
+        corpse_body = bytearray.fromhex(spawn(name, 180))
+        corpse_body[len(name) + 10] = 2
+        hills = "qeytoqrg"
+        rows = [
+            app(0, "zone", "c2s", "OP_ZoneEntry", zone_entry("Clientab")),
+            app(1, hills, "s2c", "OP_ZoneEntry", wisp.hex()),
+            app(2, hills, "c2s", "OP_ClientUpdate", update(180)),
+            app(3, hills, "c2s", "OP_TargetMouse", "4f000000"),
+            app(4, hills, "c2s", "OP_AutoAttack", "01000000"),
+            app(5, hills, "s2c", "OP_Damage", struct.pack("<HHBIi17x", 180, 79, 4, 65535, 22).hex()),
+            app(6, hills, "s2c", "OP_Death", struct.pack("<8I", 180, 79, 180, 2, 0xffffffff, 4, 24, 0).hex()),
+            app(7, "zone", "c2s", "OP_ZoneEntry", zone_entry("Clientab"), client=2),
+            app(8, hills, "s2c", "OP_ZoneEntry", corpse_body.hex(), client=2),
+            app(9, hills, "c2s", "OP_ClientReady", client=2),
+        ]
+        death, corpse = rows[6], rows[8]
+        rows[5:5] = [
+            app(4.1, hills, "s2c", "OP_HPUpdate", struct.pack("<Hii", 180, 31, 31).hex()),
+            app(4.3, hills, "s2c", "OP_Damage", struct.pack("<HHBIi17x", 79, 180, 0, 65535, -5).hex()),
+            app(4.9, hills, "s2c", "OP_HPUpdate", struct.pack("<Hii", 180, 9, 31).hex()),
+        ]
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(tmp) / "transcript.jsonl"
+        path.write_text("\n".join(map(json.dumps, rows)))
+        facts = SC.death_facts(path, NAMES)
+        self.assertTrue(facts["targeted_wisp"] and facts["wisp_hit"] and facts["wisp_invulnerable"])
+        self.assertEqual(facts["hit_damage"], [22])
+        self.assertTrue(facts["hits_match_hp"] and facts["death"]["lethal"])
+        self.assertTrue(facts["death"]["player_corpse"] and facts["death"]["killer_wisp"])
+        self.assertEqual(facts["corpse_count"], 1)
+        self.assertTrue(all(facts["corpse"][k] for k in ("matches_id", "before_ready", "at_death_pose")))
+        self.assertFalse(SC.death_complete(facts))  # missing the transfer to bind and camp
+
+        pose = [-625, 1300, 3.125, 0]
+        complete = dict(facts, initial_bind=[2, *pose], zone_to_bind="0200", bind_request={"zone_id": 2},
+                        bind_reply={"zone_id": 2, "success": 1}, return_s=0.8, camp_to_logout_s=30,
+                        respawn=dict(zone=2, bind=[2, *pose], pose=pose, hp=31, endurance=21, ready_hp=31,
+                                     ready_endurance=21))
+        self.assertTrue(SC.death_complete(complete))
+        self.assertFalse(SC.death_complete(dict(complete, initial_bind=[2, 0, 0, 0, 0])))
+
+        death["body"] = struct.pack("<8I", 79, 180, 79, 2, 0xffffffff, 4, 24, 0).hex()
+        corpse["t"] = 10
+        path.write_text("\n".join(map(json.dumps, rows)))
+        other = SC.death_facts(path, NAMES)
+        self.assertFalse(other["death"]["player"] or other["death"]["killer_wisp"])
+        self.assertFalse(other["corpse"]["matches_id"] or other["corpse"]["before_ready"])
+
+    def test_compare_agreed_corpse_bytes_and_bind_fields(self):
+        first = {"corpse": {"body": "00aabb"}, "respawn": {"pose": [1, 2, 3, 0], "hp": 31}}
+        second = {"corpse": {"body": "01aabb"}, "respawn": first["respawn"]}
+        run = {"corpse": {"body": "02aabc"}, "respawn": dict(first["respawn"], hp=0)}
+        self.assertEqual([d["check"] for d in SC.compare_death(run, [first, second])],
+                         ["death.corpse.body[2]", "death.respawn.hp"])
+
+
 class CharacterCreation(unittest.TestCase):
     def test_screen_request_without_a_reply(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1354,21 +1416,24 @@ class CharacterCreation(unittest.TestCase):
         self.assertEqual(SC.compare_create(run, refs),
                          [dict(check="create.profile.bind", run=run["profile"]["bind"], native=profile["bind"])])
 
-    def test_create_requires_its_own_mode_and_a_complete_native_reference(self):
+
+class ExclusiveStockModes(unittest.TestCase):
+    def test_require_their_own_mode_and_a_complete_native_reference(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(tmp) / "stock-client"
         root.mkdir()
         (root / "prepared.json").write_text("{}")
         (root / "patch_RoF2.conf").write_text("")
-        directory = root / "references-create/incomplete"
-        directory.mkdir(parents=True)
-        (directory / "transcript.jsonl").write_text("")
-        for extra in (["--clients", "2"], ["--shared-fight"], ["--zoning"], ["--relog"],
-                      ["--restart"], ["--kick"], ["--target-change"], ["--l0"], []):
-            args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--server", "/s", "--create", *extra])
-            with self.subTest(extra=extra), self.assertRaises(host.UsageError) as error:
-                stock.stock_run(args)
-            self.assertIn("requires" if extra else "references-create", str(error.exception))
+        for mode, other in (("create", "death"), ("death", "create")):
+            directory = root / f"references-{mode}/incomplete"
+            directory.mkdir(parents=True)
+            (directory / "transcript.jsonl").write_text("")
+            for extra in (["--clients", "2"], ["--shared-fight"], ["--zoning"], ["--relog"], ["--restart"],
+                          ["--kick"], ["--target-change"], ["--l0"], ["--" + other], []):
+                args = host.parser().parse_args(["--state-root", tmp, "stock-run", "--server", "/s", "--" + mode, *extra])
+                with self.subTest(mode=mode, extra=extra), self.assertRaises(host.UsageError) as error:
+                    stock.stock_run(args)
+                self.assertIn("requires" if extra else f"references-{mode}", str(error.exception))
 
 
 def l0_rows() -> list[dict]:

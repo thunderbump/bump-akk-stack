@@ -20,6 +20,7 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SERVER_SHA
 
 Optional checks, only for changes that touch them (Brian, 2026-12-03):
 
+- `--death` exercises player death, return to bind and the corpse on Hills re-entry. See [Player death](#player-death-central-vgod).
 - `--create` exercises character creation, first zone-in and camp. See [Character creation](#character-creation-central-vgod).
 - `--relog`: logging back in (camp, character select, the saved state on re-entry).
 - `--clients 2`: two players on two accounts in the zone at once (central-enys, for central-obxs); see
@@ -333,8 +334,8 @@ compared with the references' same round: one round by default, two with `--relo
   reports with nothing to compare; a Rust run refuses to start until a reference plays the rounds asked for
   (two for `--relog`), and only such references are compared and listed. Copy a passing run's `output/evidence/transcript.jsonl`, `output/evidence/spawn-roster.json`,
   `output/evidence/loot-roster.json` and `manifest.json` into `stock-client/references/RUN_ID/` (every
-  `references*` folder alike). Modes that compare spawns or loot require matching rosters across the folder.
-  Character creation uses only the transcript. The references are three two-round
+  `references*` folder alike). Modes that check the NPC population or loot require matching rosters across the folder.
+  Character creation and player death use only the transcript. The references are three two-round
   native runs in the populated zones ([Populated zones](#populated-zones-central-w70t)), so they serve one-round
   runs too. Before central-w70t they were the 2026-12-02 runs `222211Z-403bc5`, `223303Z-2c942d` and
   `225007Z-c90a62` (now in `references-retired/pre-w70t/`).
@@ -599,6 +600,29 @@ Native answers the empty `OP_CharacterCreateRequest` with 21,933 bytes containin
 digest, name approval, selected options and stats, character lists, first profile and camp. It omits randomized
 appearance and character timestamps. Rust `79882f36` sends Clientab’s initial list and receives the empty
 creation-screen request. The reply is missing (central-mrqk), so the session times out at `create_screen` and the hold closes.
+
+#### Player death (central-vgod)
+
+`stock-run --death` uses one client and the same zoning seed and bind as the Hills hunt. Clientab starts in
+North Qeynos at (-625, 1300, 3.125), facing north. It strafes to x -957 before crossing the line. The Hills
+arrival keeps x, beside the level-10 willowisp at (-957, -225), spawn 4393. Clientab backs into melee range
+facing the wisp, targets it with F8 and attacks. The wisp is immune to the monk's weapon.
+
+The pinned PEQ ruleset sets `Character:LeaveNakedCorpses=true` and `Character:RespawnFromHover=false`.
+Native leaves a corpse in the Hills and sends Clientab straight to its first bind. The hover check is in
+[`Client::Death`, lines 2131–2154](https://github.com/thunderbump/bump-EQEmu/blob/34865907d684df571c568948730f2ddadf520fe3/zone/attack.cpp#L2131-L2154).
+From bind, Clientab runs north again. This crossing at x -625 lets the stock client receive its own corpse
+in the Hills zone-in list. It camps there and quits to server select.
+
+The report checks the wisp's immunity and hits, the player, killer and corpse IDs in `OP_Death`,
+`OP_ZonePlayerToBind`, and the zone-change exchange. Native restores the monk at its bind with 31 HP and
+21 endurance. On the second Hills entry, native sends `Clientab's corpse180` in `OP_ZoneEntry` before
+`OP_ClientReady`. The comparison checks its name and ID, its position and heading against this run's last
+player update before death, and the remaining spawn bytes where native references agree. Use
+`stock-client/references-death/` for those references.
+
+Rust `79882f36` reaches the same wisp. The monk damages it, and its return hits bring the monk to zero HP.
+Rust continues combat there. The session times out at `player_death`.
 
 #### Hills hunt (central-azh0)
 
