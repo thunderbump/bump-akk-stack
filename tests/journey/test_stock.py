@@ -24,7 +24,8 @@ NAMES = {"0x000d": "OP_ZoneEntry", "0x000c": "OP_ExpUpdate", "0x000b": "OP_Clien
          "0x0009": "OP_WorldClientReady", "0x000a": "OP_Damage", "0x000e": "OP_ZoneChange", "0x000f": "OP_SendCharInfo"}
 NAMES.update({"0x0010": "OP_CombatAbility", "0x0011": "OP_Animation", "0x0012": "OP_TargetCommand",
               "0x0013": "OP_SimpleMessage", "0x0014": "OP_PlayerProfile", "0x0015": "OP_HPUpdate",
-              "0x0016": "OP_EnduranceUpdate", "0x0017": "OP_MoneyOnCorpse", "0x0018": "OP_Consider", "0x0019": "OP_ClientReady"})
+              "0x0016": "OP_EnduranceUpdate", "0x0017": "OP_MoneyOnCorpse", "0x0018": "OP_Consider", "0x0019": "OP_ClientReady",
+              "0x001a": "OP_ChannelMessage"})
 OPS = {v: k for k, v in NAMES.items()}
 
 
@@ -575,6 +576,29 @@ class TwoClients(unittest.TestCase):
             self.assertEqual((mine["peer_seen"], mine["peer_spawn_ids"], mine["target"], mine["target_answered"]),
                              (True, ids, "a_large_rat (spawn2 10865)", True))
         self.assertEqual(SC.compare_two(native, [native]), [])
+
+    def test_say_compares_each_recipient_and_ignores_other_chat(self):
+        rows = two_client_rows()
+        text = b"Hello from Qeynos"
+        header = struct.pack("<4xII5xI", 0, 8, 100)
+        body = b"Clientab\0\0" + header + text + bytes(16)
+        speaker = app(82, "zone", "s2c", "OP_ChannelMessage", body.hex(), client=13)
+        listener = dict(speaker, client=23)
+        rows += [dict(speaker, dir="c2s"), dict(listener, body=body.replace(text, b"Other chat").hex())]
+        native = self.facts(rows + [speaker, listener])
+        expected = [dict(speaker="Clientab", language=0, channel=8, skill_in_language=100, text=text.decode())]
+        for c in self.CHARACTERS:
+            self.assertEqual(native["clients"][c]["say"], expected)
+        self.assertTrue(stock.both_received_say(native["clients"], self.CHARACTERS))
+        self.assertEqual(SC.compare_two(native, [native]), [])
+        echo_only = self.facts(rows + [speaker])
+        self.assertFalse(stock.both_received_say(echo_only["clients"], self.CHARACTERS))
+        self.assertEqual(SC.compare_two(echo_only, [native]),
+                         [dict(check="Clientcd.say", run=[], native=expected)])
+        changed = b"Clientcd\0Clientab\0" + struct.pack("<4xII5xI", 3, 2, 47) + text + bytes(16)
+        wrong = self.facts(rows + [speaker, dict(listener, body=changed.hex())])
+        self.assertEqual(SC.compare_two(wrong, [native]), [dict(check="Clientcd.say", native=expected,
+            run=[dict(speaker="Clientcd", language=3, channel=2, skill_in_language=47, text=text.decode())])])
 
     def test_a_spawn_that_is_not_the_live_client_is_not_seen(self):
         native = self.facts(two_client_rows())

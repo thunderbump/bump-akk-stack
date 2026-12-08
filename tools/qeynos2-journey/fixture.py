@@ -10,6 +10,7 @@ SERVER_MODE = "qeynos2-hunting-fast"
 ZONING_SERVER_MODE = "qeynos2-hunting-fast-zoning"
 CHARACTER = "Clientab"
 CREATED_CHARACTER = "Arelan"
+TWO_CLIENT_SAY = "Hello from Qeynos"
 ZONE_ID = 2
 ZONE_NAME = "qeynos2"
 # One world name for both servers (Brian, 2026-11-30): the native fixture's, which bump-eqemu-rust uses from PR 30.

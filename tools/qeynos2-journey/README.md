@@ -853,7 +853,8 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clie
   they share) and `/out` (`client/`, `client2/`). Both run the sealed check. `--cpus` is per client.
 - **The session:** the first client logs in as before and enters the zone. The second launches only once the first
   is in the zone. Each then waits for the other in the zone, targets the nearest NPC with F8 (both get
-  spawn 10863, a_large_rat001), waits for the other's target, and exits. No fight and no camp. They meet through files in a
+  spawn 10863, a_large_rat001) and waits for the other's target. Clientab says `Hello from Qeynos` (central-212f). Both stay at the
+  same seed position, within native's 200-unit say range, and exit after a five-second pause. They meet through files in a
   shared `barrier/` folder (`CHARACTER.zone`, `.target`, `.failed`); a client that fails touches `.failed`, so the
   other stops waiting.
 - **One transcript per client:** `transcript-Clientab.jsonl` and `transcript-Clientcd.jsonl` beside the report,
@@ -873,9 +874,10 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clie
   had exited, such as native's world-shutdown kick (`OP_GMKick`, `OP_SimpleMessage`) when the hold
   stops. References and runs are cut the same way.
 - **Status:** `PASS` when both sessions passed, the hold passed and each client was sent the other's spawn under
-  the ID the other client's own `OP_ClientUpdate`s carry (`peer_seen`: the live client, not a stale spawn).
+  the ID the other client's own `OP_ClientUpdate`s carry (`peer_seen`). Both must receive the scripted line exactly once.
 - **Comparison** (`stockcompare.compare_two`), per client, named `CHARACTER.check`, against `stock-client/references-two/`
-  (promoted by hand as above; a Rust run refuses to start without one):
+  (each eligible reference delivered the scripted line once to each client):
+  - the speaker, channel, language, language skill and text in each client's received `OP_ChannelMessage`;
   - exact: one zone session; `peer_seen`; the target's name and native's `OP_MobHealth` reply, where every
     reference agrees;
   - the server packet types per stream that every reference sent this client and the run did not, and the reverse,

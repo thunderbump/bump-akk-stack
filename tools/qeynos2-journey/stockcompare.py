@@ -32,7 +32,7 @@ from itertools import zip_longest
 
 import loot
 import observer as O
-from fixture import CHARACTER, CREATED_CHARACTER, HILLS_ZONE_ID, HILLS_ZONE_NAME, MERCHANT_ITEM, ZONE_ID, ZONE_NAME
+from fixture import CHARACTER, CREATED_CHARACTER, HILLS_ZONE_ID, HILLS_ZONE_NAME, MERCHANT_ITEM, TWO_CLIENT_SAY, ZONE_ID, ZONE_NAME
 
 CAMP_TO_LOGOUT = (29.5, 30.5)  # native 29.99-30.09 s (the client's 30 s countdown)
 TARGET_REPLY_S = 1.0  # native answered in 16-38 ms
@@ -1606,6 +1606,23 @@ def player_spawn_id(zone: list[dict], nm) -> int | None:
     return own.pop() if len(own) == 1 else None
 
 
+def received_say(zone: list[dict], nm) -> list[dict]:
+    """The scripted line in server OP_ChannelMessages (RoF2 ENCODE in common/patches/rof2.cpp)."""
+    received = []
+    for r in zone:
+        if r["dir"] != "s2c" or nm(r) != "OP_ChannelMessage":
+            continue
+        body = bytes.fromhex(r.get("body") or "")
+        speaker, _, rest = body.partition(b"\0")
+        _, _, fields = rest.partition(b"\0")  # target name, then the 21-byte header
+        text, end, _ = fields[21:].partition(b"\0")
+        if end and text == TWO_CLIENT_SAY.encode():
+            language, channel, skill = struct.unpack_from("<4xII5xI", fields)
+            received.append(dict(speaker=speaker.decode("latin1"), channel=channel, language=language,
+                                 skill_in_language=skill, text=text.decode("latin1")))
+    return received
+
+
 def client_facts(rows: list[dict], names: dict[str, str], roster: dict) -> dict:
     """One client's zone session in a two-client run: its own spawn ID, every spawn it was sent, its target
     (by the name the server spawned it under) and native's health reply, and the server types per stream."""
@@ -1617,6 +1634,7 @@ def client_facts(rows: list[dict], names: dict[str, str], roster: dict) -> dict:
                             for s in ("login", "world", "zone")},
            "zone_sessions": len({r["client"] for r in zone})}
     out["player"] = player_spawn_id(zone, nm)
+    out["say"] = received_say(zone, nm)
     sessions = zone_sessions(rows, ("zone",))
     first_players = first_player_ids(sessions, nm)
     spawns, out["entry_spawns"] = session_spawns(zone, nm, roster, "zone", first_players.get("zone"))
@@ -1674,6 +1692,7 @@ def compare_two(run: dict, references: list[dict]) -> list[dict]:
         spawn_checks(mine, theirs, check)
         check("zone_sessions", mine["zone_sessions"], 1)
         check("peer_seen", mine["peer_seen"], True)
+        check("say", mine["say"], theirs[0]["say"])
         for key in ("target", "target_answered"):
             texts = {json.dumps(t.get(key)) for t in theirs}
             if len(texts) == 1:
