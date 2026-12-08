@@ -1326,12 +1326,15 @@ round-robin on 2026-12-05; each compared with the other two lists no differences
 changes the zoning rosters. Their central-6zzx runs are in `references-retired/pre-6t4s/`.
 The two Hills hunt folders were recorded for central-azh0 (Stack 013f255, native 34865907d, on 2026-12-06): each
 run passed and, compared with the other two of its folder under 6a1ee69's rules, lists no differences.
+`references-two/` was re-recorded with the say for central-212f (Stack fea9554, native 34865907d, on 2026-12-08):
+each run passed with both clients receiving the line once, and compared with the other two lists no differences.
+Its runs without the say are in `references-retired/pre-212f-two/`.
 
 | Folder | Runs |
 | --- | --- |
 | `references/` (one client and `--relog`) | `20261205T072723Z-74be5c`, `080111Z-74c05c`, `083512Z-7fd0db` |
 | `references-zoning/` (central-6t4s) | `20261205T220549Z-6db7c2`, `222404Z-afab63`, `224232Z-94a3bd` |
-| `references-two/` | `20261205T073624Z-4101b4`, `081002Z-91896e`, `084355Z-8b232a` |
+| `references-two/` (central-212f) | `20261208T214932Z-c63db4`, `215342Z-a2af37`, `215829Z-2836f8` |
 | `references-two-zoning/` (central-6t4s) | `20261205T220933Z-571291`, `222746Z-ea34d2`, `224615Z-7cff75` |
 | `references-two-zoning-relog/` (central-6uof) | `20261205T221614Z-1d4959`, `223425Z-1a6f85`, `225309Z-8b5fc9` |
 | `references-zoning-relog/` (central-azh0, one client) | `20261206T210057Z-2f40a4`, `211250Z-8735e9`, `212445Z-1d843c` |
