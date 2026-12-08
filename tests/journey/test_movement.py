@@ -367,6 +367,21 @@ class StopAndEvents(Changed, unittest.TestCase):
         self.assertEqual([d for d in differences if d["group"] == "Up 1"], [])
         self.assertEqual(self.rules(self.beat_first), set())
 
+    def test_only_a_moving_animation_makes_stop_1_a_beat(self):
+        def odd(rows):
+            self.beat_first(rows)
+            r = self.at(rows, 42.14)
+            u = M.decode(r["body"])
+            r["body"] = body(u["x"], u["y"], heading=u["heading"], anim=123, dx=u["dx"], dy=u["dy"])
+        found, differences = self.figures_of(odd)
+        self.assertNotIn("stop_1_beat", found["steps"]["Up 1"])
+        self.assertIn(("Up 1", "stop_1_anim"), {(d["group"], d["kind"]) for d in differences})
+
+    def test_updates_after_camp_count_as_events(self):
+        _, differences = self.figures_of(lambda rows: rows.extend({**self.at(rows, 51.32), "t": 51.0 + 0.021 * k}
+                                                                    for k in range(3)))
+        self.assertIn(("/camp 1", "events"), {(d["group"], d["kind"]) for d in differences})
+
     def test_a_moving_stop_1_off_the_beat_phase_is_compared(self):
         _, differences = self.figures_of(lambda rows: self.beat_first(rows, at=42.3))
         self.assertIn(("Up 1", "stop_1_anim"), {(d["group"], d["kind"]) for d in differences})
@@ -388,6 +403,9 @@ class BeatsOnly(unittest.TestCase):
         for figs in refs:  # the references have nothing in the /loc step
             figs["steps"]["/loc 1"] = {"events": 0}
         self.assertEqual(M.movement_differences(run, refs)[0], [])
+        run["steps"]["/loc 1"]["run_modes"] = "00000000"  # no beat gives a SetRunMode: still reported
+        self.assertEqual({d["kind"] for d in M.movement_differences(run, refs)[0]}, {"run_modes"})
+        del run["steps"]["/loc 1"]["run_modes"]
         run["steps"]["/loc 1"]["beats_only"] = False  # had one been an event, its figures are extra
         self.assertIn("z_rest", {d["kind"] for d in M.movement_differences(run, refs)[0]})
 

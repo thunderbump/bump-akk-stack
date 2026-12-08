@@ -583,7 +583,8 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
 - **Rows read:** the client's zone ClientUpdate (0x7dfc, decoded as native's PlayerPositionUpdateClient_Struct,
   sequence not read), SetRunMode (0x009f) and ChannelMessage (0x2b2d).
 - **Figures per step** (the difference's kind; group the step):
-  - `events`, the step's event updates as cadence classes them (below); its beats are left to cadence;
+  - `events`, the step's event updates as cadence classes them (below), and every update after `/camp` (outside
+    cadence); its beats are left to cadence;
   - `moving_lag`, from the step's input to its first moving update;
   - while the key is held, over the moving updates: `anims`, their animations; `steady`, the largest speed (hypot
     of the X and Y deltas); `held_last`, the speed of the last update while held (the wall contact in the wall
@@ -591,14 +592,15 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
   - `stop_1_lag`, `stop_1_anim`, `stop_1_delta`, the first update after the key up;
   - `stop_2_anim`, the update after that;
   - `after_anims`, the animations of every update after the key up (of every update, in a step without a key);
-  - a stop 1 that is a beat (central-00d6.4.10): when the first update after the key up still moves (animation
-    other than 0) and lies on the beat phase, it is the heartbeat landing inside the release lag, as in two of the
+  - a stop 1 that is a beat (central-00d6.4.10): when the first update after the key up still has a moving
+    animation (12 or 27) and lies on the beat phase, it is the heartbeat landing inside the release lag, as in two of the
     references' releases. Neither it nor the release event after it is compared with the `stop_1_*` ranges; the
     release event's animation is `stop_2_anim`, and the beat's is left out of `after_anims`. `stop_decay` still
     checks the release.
   - a step the run has only beats in (central-00d6.4.10; a beat is an update cadence classes as one, or one at rest
     on the beat phase though just after a command): a figure no reference has is not reported, since a beat's phase
-    decides whether one lands in a short step (the `/loc` step); an event there still reports.
+    decides whether one lands in a short step (the `/loc` step); an event there still reports, and so do the
+    SetRunMode and say figures, which no beat gives.
   - `distance`, from the last update before the step to its last, and, when that is at least 1 unit, `bearing`:
     the direction of that move less the heading at its end (2048 a circle, 0 straight ahead);
   - `heading`, the heading of its last update (the references face 0 until the first turn);
