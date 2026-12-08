@@ -617,13 +617,14 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
   - `beat_gap`: consecutive beats are 0.85-1.17 s apart, or within 0.15 s of k × 1.02 s (k 2-5) when beats were
     skipped. `skip`: each skipped slot has another update from 0.25 s before it to 0.15 s after it (the real client
     skips a beat under 250 ms after an update and keeps its phase; an event can carry the beat).
-    `beat_after_event`: a beat comes at least 0.25 s after the update before it.
+    `beat_after_event`: a beat comes at least 0.25 s after the update before it (checked only when its gap passed,
+    so one bad beat gives one row).
   - `stop_2_time`: the second update after a key up comes 0.20-0.40 s after the first, or on the beat phase (within
-    0.15 s of k × 1.02 s after the last beat). `stop_2_decay`: its speed is at most the first's and within 0.0005 of
+    0.15 s of k × 1.02 s after the last beat, k ≥ 1). `stop_2_decay`: its speed is at most the first's and within 0.0005 of
     a × 0.625^m (m ≥ 1): a is the first's speed when that one has animation 0, else any speed on the ramp.
   - `ramp`: each moving update while the key is held, up to wall contact (the first that advanced less than half
     its previous speed's travel), is within 0.005 of top × (1 - 0.625^k) or top (1.4933 running, 0.64 walking), and
-    never slower than the one before. Frame counts are not taken from time: the real client's frames run 29-90 ms.
+    not slower than the fastest before it by more than 0.005. Frame counts are not taken from time: the real client's frames run 29-90 ms.
   - Near zero the decay's values lie close together, so a tiny second stop speed (0.0049 × 1.5) can still pass. A say must have the references' length, and its bytes must equal theirs wherever they agree. A 4-byte
   word with a byte they disagree on is listed in the report (`varying`) and not compared: in the three references,
   bytes 76-83 of the targeted say, two f32s of about 0.148 and -106 whose exponent bytes (79, 83) happen to agree.

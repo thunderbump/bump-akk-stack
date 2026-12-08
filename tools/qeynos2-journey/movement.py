@@ -201,14 +201,15 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
       event; every other update is a beat.
     * ``beat_gap``: consecutive beats are BEAT_GAP apart, or within PHASE_S of k × PERIOD (k 2 to 5) when beats were
       skipped; ``skip``: each skipped slot has another update from SKIP_S before it to PHASE_S after it (an event
-      carries the beat); ``beat_after_event``: a beat comes at least SKIP_S after the update before it.
+      carries the beat); ``beat_after_event``: a beat comes at least SKIP_S after the update before it (checked only
+      when its gap passed, so one bad beat gives one row).
     * For each movement key with two updates after its key up: ``stop_2_time``: the second comes STOP_2_S after the
-      first, or on the beat phase (within PHASE_S of k × PERIOD after the last beat); ``stop_2_decay``: its speed is
+      first, or on the beat phase (within PHASE_S of k × PERIOD after the last beat, k ≥ 1); ``stop_2_decay``: its speed is
       at most the first's and within DECAY_TOL of a × DECAY^m (m ≥ 1), a being the first's speed when that has
       animation 0, else any speed on the ramp (the release speed is unknown).
     * ``ramp``: each moving update while the key is held, up to wall contact (the first that advanced less than half
-      its previous speed's travel), is within RAMP_TOL of the ramp to its first moving animation's TARGET, and never
-      slower than the one before. The frame count is not taken from time: the real client's frames run 29-90 ms.
+      its previous speed's travel), is within RAMP_TOL of the ramp to its first moving animation's TARGET, and not
+      slower than the fastest before it by more than RAMP_TOL. The frame count is not taken from time: the real client's frames run 29-90 ms.
     """
     updates = [(r["t"], decode(r["body"])) for r in client_rows(rows) if r["opcode"] == UPDATE]
     cut = steps(inputs)
@@ -248,9 +249,9 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
         if b - previous < SKIP_S:
             found("beat_after_event", b, f">= {SKIP_S}", round(b - previous, 4))
 
-    def on_phase(t: float) -> bool:
+    def on_phase(t: float) -> bool:  # within PHASE_S of k × PERIOD after the last beat, k ≥ 1
         last = max((b for b in beats if b < t), default=None)
-        return last is not None and (t - last + PHASE_S) % PERIOD <= 2 * PHASE_S
+        return last is not None and t - last >= PERIOD - PHASE_S and (t - last + PHASE_S) % PERIOD <= 2 * PHASE_S
 
     for step in cut:
         if step.get("up") is None:
