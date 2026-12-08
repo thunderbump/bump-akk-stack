@@ -204,9 +204,9 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
       when its gap passed, so one bad beat gives one row).
     * For each movement key with two updates after its key up: ``stop_2_time``: the second comes STOP_2_S after the
       first, or at least STOP_2_S[0] after it and on the beat phase (within PHASE_S of k × PERIOD after the last
-      beat, k ≥ 1). ``stop_decay``: each update after the key up, until one is at rest, is at rest or within
-      DECAY_TOL of a × DECAY^m (m ≥ 1), a being the update before's speed when that has animation 0, else any speed
-      on the ramp (the release speed is unknown).
+      beat, k ≥ 1). ``stop_decay``: each update after the key up, until one is at rest, is at rest or slower than
+      the one before and within DECAY_TOL of a × DECAY^m (m ≥ 1), a being the update before's speed when that has
+      animation 0, else any speed on the ramp to the step's first moving animation (the release speed is unknown).
     * ``ramp``: each moving update while the key is held, up to wall contact (the first that advanced less than half
       its previous speed's travel), is within RAMP_TOL of the ramp to its first moving animation's TARGET, and not
       slower than the fastest before it by more than RAMP_TOL. The frame count is not taken from time: the real client's frames run 29-90 ms.
@@ -282,7 +282,8 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
         stop = step["end"] if step["end"] is not None else math.inf
         inside = [(t, u) for t, u in updates if step["t"] < t <= stop]
         held = [(t, u) for t, u in inside if t <= step["up"] and not at_rest(u)]
-        top = TARGET.get(held[0][1]["anim"]) if held else None
+        moved = [u for _, u in inside if not at_rest(u)]  # a tap's first moving update can come after its key up
+        top = TARGET.get(moved[0]["anim"]) if moved else None
         if top is None:
             continue
         after = [(t, u) for t, u in inside if t > step["up"]]

@@ -83,6 +83,10 @@ def l1_run(steady=0.64, stop_2=True, say=SAY_BODY, lag=0.3, toggle=True, period=
     return rows, inputs
 
 
+def speed_of(u: dict) -> float:
+    return math.hypot(u["dx"], u["dy"])
+
+
 def figures(**more):
     return M.figures(*l1_run(**more))
 
@@ -301,6 +305,19 @@ class Cadence(Changed, unittest.TestCase):
             rows.append({**self.at(rows, 42.55), "t": 42.9,
                          "body": body(u["x"], u["y"], heading=u["heading"], dx=u["dx"] * 0.99, dy=u["dy"] * 0.99)})
         self.assertEqual(self.rules(slow_third), {("Up 1", "stop_decay")})
+
+        def tap(rows, second=STOP_2):  # nothing moving while held, the first moving update late (Sol's round 3)
+            for r in [r for r in rows if 40.0 < r["t"] <= 42.0]:
+                rows.remove(r)
+            late = M.decode(self.at(rows, 42.2)["body"])
+            self.at(rows, 42.2)["body"] = body(late["x"], late["y"], heading=late["heading"], anim=12,
+                                                dx=late["dx"] * 1.6, dy=late["dy"] * 1.6)  # 0.64, still walking
+            u = M.decode(self.at(rows, 42.55)["body"])
+            scale = second / speed_of(u)
+            self.at(rows, 42.55)["body"] = body(u["x"], u["y"], heading=u["heading"], dx=u["dx"] * scale,
+                                                dy=u["dy"] * scale)
+        self.assertEqual(self.rules(lambda rows: tap(rows, 0.4)), {("Up 1", "skip")})  # 0.64 × 0.625: on the decay
+        self.assertEqual(self.rules(lambda rows: tap(rows, 0.6)), {("Up 1", "skip"), ("Up 1", "stop_decay")})
         self.assertEqual(M.cadence([r for r in l1_run()[0] if r["t"] > 50], l1_run()[1]), [])  # none before /camp
 
     def test_the_ramp_rises_on_its_curve_until_a_wall(self):
