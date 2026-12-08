@@ -29,8 +29,14 @@ def body(x, y, heading=0, anim=0, dx=0.0, dy=0.0, dheading=0, z=3.7519984) -> st
     return b.hex()
 
 
-def l1_run(steady=0.64, stop_2=True, say=SAY_BODY, lag=0.3, toggle=True):
-    """(transcript rows, inputs): a say, a run toggle, a Left turn of 250, a walk north and a camp."""
+STOP_2 = round(0.4 * 0.625 ** 8, 4)  # the walk's second stop packet, on the decay from 0.4
+
+
+def l1_run(steady=0.64, stop_2=True, say=SAY_BODY, lag=0.3, toggle=True, period=1.02):
+    """(transcript rows, inputs): a say, a run toggle, a Left turn of 250, a walk along it and a camp, as the real
+    client sends them: heartbeats every ``period`` from 9.5 s carrying the current pose, skipped near an event, and
+    events for the turn (30.3, 30.6, 30.9), the walk's first moving update (40 + ``lag``) and its two stop packets
+    (42.2, 42.55)."""
     rows, inputs = [], []
 
     def update(t, y=0.0, dy=0.0, heading=0, **fields):  # y and dy along the heading
@@ -43,30 +49,42 @@ def l1_run(steady=0.64, stop_2=True, say=SAY_BODY, lag=0.3, toggle=True):
         rows.append({"layer": "app", "t": t, "stream": "zone", "dir": "c2s", "client": 3, "reliable": True,
                      "opcode": opcode, "len": len(data), "body": data.hex()})
 
-    update(9.5)
+    events = [(30.3, dict(heading=20, dheading=60)), (30.6, dict(heading=220, dheading=200)),
+              (30.9, dict(heading=250)), (40.0 + lag, dict(y=0.2, heading=250, anim=12, dy=0.24)),
+              (42.2, dict(y=19.0, heading=250, dy=0.4))]
+    if stop_2:
+        events.append((42.55, dict(y=19.5, heading=250, dy=STOP_2)))
+
+    def pose(t):  # a heartbeat's fields at t
+        if t < 30.3:
+            return {}
+        if t < 40.0 + lag:
+            return dict(heading=250)
+        if t <= 42.0:
+            return dict(y=round(0.2 + 12.8 * (t - 40.0 - lag), 3), heading=250, anim=12, dy=steady)
+        return dict(y=19.5, heading=250)
+
+    for n in range(42):
+        slot = round(9.5 + period * n, 4)
+        if not any(slot - 0.25 <= t <= slot + 0.15 for t, _ in events):
+            update(slot, **pose(slot))
+    for t, fields in events:
+        update(t, **fields)
     inputs.append({"t": 10.0, "kind": "command", "text": "/say Hi"})
     packet(10.2, M.SAY, say)
-    update(11.0)
     if toggle:
         inputs += [{"t": 20.0, "kind": "key_down", "key": "Control_L"}, {"t": 20.01, "kind": "key_down", "key": "r"},
                    {"t": 20.3, "kind": "key_up", "key": "r"}, {"t": 20.31, "kind": "key_up", "key": "Control_L"}]
         packet(20.2, M.RUN_MODE, bytes(4))
-        update(21.0)
-    inputs += [{"t": 30.0, "kind": "key_down", "key": "Left"}, {"t": 30.7, "kind": "key_up", "key": "Left"}]
-    update(30.3, heading=20, dheading=60)
-    update(30.6, heading=220, dheading=200)
-    update(30.9, heading=250)
-    inputs += [{"t": 40.0, "kind": "key_down", "key": "Up"}, {"t": 42.0, "kind": "key_up", "key": "Up"}]
-    update(40.0 + lag, y=0.2, heading=250, anim=12, dy=0.24)
-    update(41.0, y=6.0, heading=250, anim=12, dy=steady)
-    update(41.9, y=17.0, heading=250, anim=12, dy=steady)
-    update(42.2, y=19.0, heading=250, dy=0.4)
-    if stop_2:
-        update(42.6, y=19.5, heading=250, dy=0.01)
-    update(43.6, y=19.5, heading=250)
-    inputs.append({"t": 50.0, "kind": "command", "text": "/camp"})
-    update(50.5, y=19.5, heading=250)
+    inputs += [{"t": 30.0, "kind": "key_down", "key": "Left"}, {"t": 30.7, "kind": "key_up", "key": "Left"},
+               {"t": 40.0, "kind": "key_down", "key": "Up"}, {"t": 42.0, "kind": "key_up", "key": "Up"},
+               {"t": 50.0, "kind": "command", "text": "/camp"}]
+    rows.sort(key=lambda r: r["t"])
     return rows, inputs
+
+
+def speed_of(u: dict) -> float:
+    return math.hypot(u["dx"], u["dy"])
 
 
 def figures(**more):
@@ -91,12 +109,11 @@ class Figures(unittest.TestCase):
         self.assertEqual(list(found["steps"]), ["/say Hi 1", "toggle 1", "Left 1", "Up 1", "/camp 1"])
         walk = found["steps"]["Up 1"]
         self.assertEqual((walk["updates"], walk["moving_lag"], walk["anims"], walk["steady"], walk["held_last"]),
-                         (6, 0.3, "12", 0.64, 0.64))
+                         (12, 0.3, "12", 0.64, 0.64))
         self.assertEqual((walk["stop_1_lag"], walk["stop_1_anim"], walk["stop_1_delta"]), (0.2, "0", 0.4))
-        self.assertEqual((walk["stop_gap"], walk["stop_2_anim"], walk["stop_2_delta"]), (0.4, "0", 0.01))
+        self.assertEqual(walk["stop_2_anim"], "0")
         self.assertEqual((walk["distance"], walk["bearing"], walk["turned"], walk["z_rest"]), (19.5, 0, 0, "3.7519984"))
-        self.assertEqual((walk["held_min"], walk["steady_gap_min"], walk["steady_gap_max"]), (0.64, 0.9, 0.9))
-        self.assertNotIn("rest_gap_min", walk)  # one update at rest: no heartbeat gap
+        self.assertFalse({"gap_min", "first_lag", "stop_gap", "stop_2_delta", "held_min"} & set(walk))  # cadence's
         turn = found["steps"]["Left 1"]
         self.assertEqual((turn["turned"], turn["dheadings"], turn["distance"]), (250, "60,200", 0.0))
         self.assertEqual(found["steps"]["toggle 1"]["run_modes"], "00000000")
@@ -106,12 +123,12 @@ class Figures(unittest.TestCase):
     def test_a_turn_through_north_is_counted_the_short_way(self):
         rows, inputs = l1_run()
         for r in rows:
-            if r["opcode"] == M.UPDATE and 30 < r["t"] < 31:
+            if r["opcode"] == M.UPDATE and 30 < r["t"] < 40:
                 fields = M.decode(r["body"])
                 r["body"] = body(0.0, 0.0, heading=(fields["heading"] - 100) % 2048, dheading=fields["dheading"])
-        rows[0]["body"] = body(0.0, 0.0, heading=1948)  # before the turn: 100 west of north
-        rows[2]["body"] = body(0.0, 0.0, heading=1948)
-        rows[4]["body"] = body(0.0, 0.0, heading=1948)
+        for r in rows:  # before the turn: 100 west of north
+            if r["opcode"] == M.UPDATE and r["t"] < 30:
+                r["body"] = body(0.0, 0.0, heading=1948)
         self.assertEqual(M.figures(rows, inputs)["steps"]["Left 1"]["turned"], 250)
 
 
@@ -126,22 +143,18 @@ class Differences(unittest.TestCase):
 
     def test_a_run_that_walks_differently_fails_with_a_named_row(self):
         found, _ = self.compare(figures(steady=0.7))
-        self.assertEqual({(d["group"], d["kind"]) for d in found},
-                         {("Up 1", "steady"), ("Up 1", "held_min"), ("Up 1", "held_last")})
+        self.assertEqual({(d["group"], d["kind"]) for d in found}, {("Up 1", "steady"), ("Up 1", "held_last")})
         self.assertEqual(found[0]["native"], [0.64, 0.64])
         self.assertEqual(self.compare(figures(lag=0.34))[0], [])  # one frame of slack on times
         late, _ = self.compare(figures(lag=0.36))
         self.assertEqual([(d["group"], d["kind"], d["native"], d["rust"]) for d in late],
-                         [("Up 1", "first_lag", [0.25, 0.35], 0.36), ("Up 1", "moving_lag", [0.25, 0.35], 0.36)])
+                         [("Up 1", "moving_lag", [0.25, 0.35], 0.36)])
 
     def test_a_missing_figure_and_different_steps_are_named(self):
-        found, _ = self.compare(figures(stop_2=False))  # the next update at rest stands in for the second stop packet
-        self.assertEqual([(d["kind"], d["rust"]) for d in found],
-                         [("updates", 5), ("gap_max", 1.4), ("stop_gap", 1.4), ("stop_2_delta", 0.0)])
         missing = figures()
-        del missing["steps"]["Up 1"]["stop_2_delta"]
+        del missing["steps"]["Up 1"]["stop_2_anim"]
         self.assertEqual([(d["kind"], d["native"], d["rust"]) for d in self.compare(missing)[0]],
-                         [("stop_2_delta", [0.01, 0.01], None)])
+                         [("stop_2_anim", ["0", "0"], None)])
         found, _ = self.compare(figures(toggle=False))
         self.assertEqual(found[0]["kind"], "steps")
         self.assertEqual(found[0]["native"], ["/say Hi 1", "toggle 1", "Left 1", "Up 1", "/camp 1"])
@@ -177,6 +190,18 @@ class Changed:
     def kinds(self, change) -> set:
         return {(d["group"], d["kind"]) for d in self.walk(change)}
 
+    @staticmethod
+    def rules(change) -> set:
+        """The cadence rows of the walk with ``change`` applied to its update rows (and their list)."""
+        rows, inputs = l1_run()
+        change(rows)
+        rows.sort(key=lambda r: r["t"])
+        return {(d["group"], d["kind"]) for d in M.cadence(rows, inputs)}
+
+    @staticmethod
+    def at(rows, t):
+        return next(r for r in rows if r["opcode"] == M.UPDATE and r["t"] == t)
+
 
 class Round1(Changed, unittest.TestCase):
     """What summaries alone let through (PR #126 round 1): each change of a walk that matches the references in
@@ -186,19 +211,17 @@ class Round1(Changed, unittest.TestCase):
         self.assertIn(("Up 1", "bearing"), self.kinds(lambda r, u: u.update(x=-u["x"], dx=-u["dx"])))
 
     def test_a_slow_update_a_still_anim_and_a_late_packet_while_held_fail(self):
-        def slow(r, u):
-            if r["t"] == 41.0:
-                u["dy"] = 0.32
-        self.assertIn(("Up 1", "held_min"), self.kinds(slow))
-        self.assertIn(("Up 1", "anims"), self.kinds(lambda r, u: u.update(anim=0) if r["t"] == 41.0 else None))
+        def slow(rows):  # the held heartbeat at 41.12, half its speed
+            self.at(rows, 41.12)["body"] = body(0.0, 10.6, heading=0, anim=12, dy=0.32)
+        self.assertEqual(self.rules(slow), {("Up 1", "ramp")})
+        self.assertIn(("Up 1", "anims"), self.kinds(lambda r, u: u.update(anim=0) if r["t"] == 41.12 else None))
 
-        def late(r, u):
-            if r["t"] == 41.0:
-                r["t"] = 41.4
-        self.assertIn(("Up 1", "steady_gap_max"), {(d["group"], d["kind"]) for d in self.walk(late)} | set())
+        def late(rows):
+            self.at(rows, 41.12)["t"] = 41.52
+        self.assertIn(("Up 1", "beat_gap"), self.rules(late))
 
     def test_every_z_at_rest_must_be_one_a_reference_has_there(self):
-        self.assertIn(("Up 1", "z_rest"), self.kinds(lambda r, u: u.update(z=0.0) if r["t"] == 43.6 else None))
+        self.assertIn(("Up 1", "z_rest"), self.kinds(lambda r, u: u.update(z=0.0) if r["t"] == 43.16 else None))
         self.assertEqual(self.kinds(lambda r, u: None), set())
 
     def test_a_second_run_mode_and_drift_while_turning_fail(self):
@@ -208,7 +231,7 @@ class Round1(Changed, unittest.TestCase):
         rows.sort(key=lambda r: r["t"])
         found, _ = M.movement_differences(M.figures(rows, inputs), [figures(), figures()])
         self.assertEqual([(d["kind"], d["rust"]) for d in found], [("run_modes", "00000000,00000000")])
-        drift = self.kinds(lambda r, u: u.update(x=0.4) if 30 < r["t"] < 31 else None)
+        drift = self.kinds(lambda r, u: u.update(x=u["x"] + 0.4) if 30 < r["t"] < 40 else None)
         self.assertIn(("Left 1", "distance"), drift)  # the references did not move: no slack
 
     def test_a_varying_byte_frees_its_whole_word(self):
@@ -223,14 +246,92 @@ class Round2(Changed, unittest.TestCase):
     def test_a_walk_facing_another_way_fails_on_heading(self):
         self.assertIn(("/say Hi 1", "heading"), self.kinds(lambda r, u: u.update(heading=(u["heading"] + 512) % 2048)))
 
-    def test_cadence_counts_updates_within_one_percent_of_full_speed(self):
-        rows, inputs = l1_run(steady=0.64)
-        rows[[r["t"] for r in rows].index(41.9)]["body"] = body(0.0, 17.0, heading=0, anim=12, dy=0.635)
-        walk = M.figures(rows, inputs)["steps"]["Up 1"]
-        self.assertEqual((walk["steady"], walk["steady_gap_min"], walk["steady_gap_max"]), (0.64, 0.9, 0.9))
-
     def test_an_anim_after_the_key_up_fails(self):
-        self.assertIn(("Up 1", "after_anims"), self.kinds(lambda r, u: u.update(anim=27) if r["t"] == 43.6 else None))
+        self.assertIn(("Up 1", "after_anims"), self.kinds(lambda r, u: u.update(anim=27) if r["t"] == 43.16 else None))
+
+
+class Cadence(Changed, unittest.TestCase):
+    """central-00d6.4.8: the real client's heartbeat and event rules, on the run itself."""
+
+    def test_a_run_on_the_real_clients_cadence_passes(self):
+        for change in (dict(), dict(lag=0.45), dict(period=0.98), dict(period=1.06), dict(stop_2=False)):
+            with self.subTest(change=change):
+                self.assertEqual(M.cadence(*l1_run(**change)), [])
+
+    def test_a_beat_off_its_cadence_fails(self):
+        self.assertEqual(self.rules(lambda rows: rows.remove(self.at(rows, 44.18))), {("Up 1", "skip")})
+        self.assertEqual(self.rules(lambda rows: rows.remove(self.at(rows, 49.28))), {("Up 1", "skip")})  # before /camp
+        held_gap = self.rules(lambda rows: self.at(rows, 41.12).update(t=41.42))  # a 1.3 s gap while held
+        self.assertIn(("Up 1", "beat_gap"), held_gap)
+        extra = self.rules(lambda rows: rows.append({**self.at(rows, 45.2), "t": 45.3}))  # 100 ms after a beat
+        self.assertEqual(extra, {("Up 1", "gap_floor"), ("Up 1", "beat_gap")})
+        self.assertIn("beat_gap", {d["kind"] for d in M.cadence(*l1_run(period=1.25))})
+
+    def test_a_beat_just_after_an_event_fails(self):
+        rows, _ = l1_run()
+        still = [r for r in rows if r["opcode"] == M.UPDATE][0]
+        times = (0.0, 1.02, 2.04, 2.3, 2.65, 2.92, 3.06, 4.08)  # Up held from 2.0: events 2.3, 2.65, 2.92; beat 3.06
+        found = M.cadence([{**still, "t": t} for t in times],
+                          [{"t": 2.0, "kind": "key_down", "key": "Up"}, {"t": 4.5, "kind": "key_up", "key": "Up"},
+                           {"t": 5.0, "kind": "command", "text": "/camp"}])
+        self.assertEqual([(d["kind"], d["t"], d["rust"]) for d in found], [("beat_after_event", 3.06, 0.14)])
+
+    def test_updates_too_close_together_fail(self):
+        self.assertEqual(self.rules(lambda rows: rows.append({**self.at(rows, 40.3), "t": 40.4})),
+                         {("Up 1", "gap_floor"), ("Up 1", "event_order")})
+
+    def test_a_toggle_explains_one_event_across_its_keys(self):
+        two = self.rules(lambda rows: rows.append({**self.at(rows, 20.72), "t": 20.45}))  # r down, then Control_L up
+        self.assertEqual(two, {("toggle 1", "event_count")})
+
+    def test_a_command_explains_one_event(self):
+        self.assertEqual(self.rules(lambda rows: None), set())  # /say at 10.0 explains the update at 10.52
+        second = self.rules(lambda rows: rows.append({**self.at(rows, 9.5), "t": 10.25}))
+        self.assertEqual(second, {("/say Hi 1", "event_count")})
+
+    def test_the_second_stop_packet_is_the_follow_up_or_a_beat_and_on_the_decay(self):
+        self.assertEqual(self.rules(lambda rows: self.at(rows, 42.55).update(t=42.65)), {("Up 1", "stop_2_time")})
+        self.assertEqual(self.rules(lambda rows: self.at(rows, 42.55).update(t=42.35)), {("Up 1", "stop_2_time")})
+        self.assertEqual(self.rules(lambda rows: self.at(rows, 42.55).update(t=42.75)), {("Up 1", "beat_gap")})
+        off = self.rules(lambda rows: self.at(rows, 42.55).update(body=body(0.0, 19.5, heading=0, dy=0.05)))
+        self.assertEqual(off, {("Up 1", "stop_decay")})
+        rising = self.rules(lambda rows: self.at(rows, 42.55).update(body=body(0.0, 19.5, heading=0, dy=0.5)))
+        self.assertEqual(rising, {("Up 1", "stop_decay")})
+        third = self.rules(lambda rows: rows.append({**self.at(rows, 42.55), "t": 42.9}))  # stop 2 again, 0.35 s later
+        self.assertEqual(third, {("Up 1", "stop_decay")})
+
+        def slow_third(rows):  # a third stop packet just under the second, off its decay (Sol's round 2)
+            u = M.decode(self.at(rows, 42.55)["body"])
+            rows.append({**self.at(rows, 42.55), "t": 42.9,
+                         "body": body(u["x"], u["y"], heading=u["heading"], dx=u["dx"] * 0.99, dy=u["dy"] * 0.99)})
+        self.assertEqual(self.rules(slow_third), {("Up 1", "stop_decay")})
+
+        def tap(rows, second=STOP_2):  # nothing moving while held, the first moving update late (Sol's round 3)
+            for r in [r for r in rows if 40.0 < r["t"] <= 42.0]:
+                rows.remove(r)
+            late = M.decode(self.at(rows, 42.2)["body"])
+            self.at(rows, 42.2)["body"] = body(late["x"], late["y"], heading=late["heading"], anim=12,
+                                                dx=late["dx"] * 1.6, dy=late["dy"] * 1.6)  # 0.64, still walking
+            u = M.decode(self.at(rows, 42.55)["body"])
+            scale = second / speed_of(u)
+            self.at(rows, 42.55)["body"] = body(u["x"], u["y"], heading=u["heading"], dx=u["dx"] * scale,
+                                                dy=u["dy"] * scale)
+        self.assertEqual(self.rules(lambda rows: tap(rows, 0.4)), {("Up 1", "skip")})  # 0.64 × 0.625: on the decay
+        self.assertEqual(self.rules(lambda rows: tap(rows, 0.6)), {("Up 1", "skip"), ("Up 1", "stop_decay")})
+        self.assertEqual(M.cadence([r for r in l1_run()[0] if r["t"] > 50], l1_run()[1]), [])  # none before /camp
+
+    def test_the_ramp_rises_on_its_curve_until_a_wall(self):
+        def slowing(rows):  # held speeds 0.24, then 0.16 while moving on
+            r = self.at(rows, 41.12)
+            u = M.decode(r["body"])
+            r["body"] = body(u["x"], u["y"], heading=u["heading"], anim=12, dx=u["dx"] / 4, dy=u["dy"] / 4)
+        self.assertEqual(self.rules(slowing), {("Up 1", "ramp")})
+
+        def wall(rows):  # the same speed, standing where the walk began: against a wall
+            r, first = self.at(rows, 41.12), M.decode(self.at(rows, 40.3)["body"])
+            u = M.decode(r["body"])
+            r["body"] = body(first["x"], first["y"], heading=u["heading"], anim=12, dx=u["dx"] / 4, dy=u["dy"] / 4)
+        self.assertEqual(self.rules(wall), set())
 
 
 class Own(unittest.TestCase):
@@ -238,7 +339,7 @@ class Own(unittest.TestCase):
         rows, _ = l1_run()
         records = own_records(rows)
         for r in records:
-            r["dy"] = float(f"{r['dy']:.7g}")  # what a JSON writer of f32 prints
+            r["dy"] = float(f"{r['dy']:.9g}")  # what a JSON writer of f32 prints (9 digits round-trip an f32)
         self.assertEqual(M.own_check([{"kind": "stream"}] + records, rows), [])
         records[3]["anim"] = 27
         records[4]["y"] += 0.01
@@ -287,11 +388,13 @@ class CoreDiff(unittest.TestCase):
         self.assertEqual(code, host.EXIT_FAIL)
         report = json.loads((out / "core-diff.json").read_text())
         self.assertEqual({(d["group"], d["kind"], d["verdict"]) for d in report["differences"]},
-                         {("Up 1", kind, "UNLISTED") for kind in ("steady", "held_min", "held_last")})
+                         {("Up 1", kind, "UNLISTED") for kind in ("steady", "held_last", "ramp")})
         self.assertTrue(report["own_checked"])
         self.listed.write_text(json.dumps([{"phases": ["movement"], "group": "Up 1", "opcode": M.UPDATE, "kind": kind,
                                             "rule": "range", "range": [0.6, 0.71], "reason": "r"}
-                                           for kind in ("steady", "held_min", "held_last")]))
+                                           for kind in ("steady", "held_last")]
+                                          + [{"phases": ["movement"], "group": "Up 1", "opcode": M.UPDATE,
+                                              "kind": "ramp", "rule": "ignored", "reason": "r"}]))
         self.assertEqual(self.run_diff(run, "--stream", str(stream))[0], host.EXIT_PASS)
         stream.write_text("")
         self.assertEqual(self.run_diff(run, "--stream", str(stream))[0], host.EXIT_FAIL)
