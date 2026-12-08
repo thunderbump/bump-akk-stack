@@ -565,7 +565,7 @@ all three:
 App counts never vary between references. Intervals: `OP_ClientUpdate` and `OP_FloatListThing` 1.017-1.026 s;
 statistics requests 10.01-10.03 s, then 30.01-30.02 s.
 
-#### Client core L1: the movement comparison (central-00d6.4.7)
+#### Client core L1: the movement comparison (central-00d6.4.7, central-00d6.4.8)
 
 `core-diff` against `references-l1` compares how a transcript's client moves, says and toggles run with the real
 client's L1 references (`movement.py`); L0's phases are not compared there. It reads the `inputs.jsonl` beside each
@@ -583,15 +583,13 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
 - **Rows read:** the client's zone ClientUpdate (0x7dfc, decoded as native's PlayerPositionUpdateClient_Struct,
   sequence not read), SetRunMode (0x009f) and ChannelMessage (0x2b2d).
 - **Figures per step** (the difference's kind; group the step):
-  - `updates`, and `gap_min` and `gap_max` over all its updates;
-  - `rest_gap_min` and `rest_gap_max`, between consecutive updates at rest and not turning (the heartbeats);
-  - `first_lag` and `moving_lag`, from the step's input to the first update and the first moving one;
+  - `updates`;
+  - `moving_lag`, from the step's input to its first moving update;
   - while the key is held, over the moving updates: `anims`, their animations; `steady`, the largest speed (hypot
-    of the X and Y deltas); `held_min`, the smallest after the first (the ramp's start); `steady_gap_min` and
-    `steady_gap_max`, between consecutive updates within 1 % of that largest speed; `held_last`, the speed of the
-    last update while held (the wall contact in the wall walk);
+    of the X and Y deltas); `held_last`, the speed of the last update while held (the wall contact in the wall
+    walk);
   - `stop_1_lag`, `stop_1_anim`, `stop_1_delta`, the first update after the key up;
-  - `stop_gap`, `stop_2_anim`, `stop_2_delta`, the update after that;
+  - `stop_2_anim`, the update after that;
   - `after_anims`, the animations of every update after the key up (of every update, in a step without a key);
   - `distance`, from the last update before the step to its last, and, when that is at least 1 unit, `bearing`:
     the direction of that move less the heading at its end (2048 a circle, 0 straight ahead);
@@ -608,7 +606,25 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
   (animations, delta headings, bodies) must be one they have; each Z at rest must be one some reference has at rest
   in that step. A figure every reference has and the run lacks is reported with `rust` null; one only the run has,
   with `native` null.
-- **Says.** A say must have the references' length, and its bytes must equal theirs wherever they agree. A 4-byte
+- **Envelopes** (central-00d6.4.8): `stop_1_lag` must be at most 0.371 s, every `dheadings` value on the turn ramp
+  (60 + 20k, up to 240), and `updates` within the references' range plus or minus one.
+- **Cadence** (central-00d6.4.8, agreed with the L1 thread from the three references and Sol's beat-slot analysis;
+  Brian chose option A). Where an update lands against an input depends on the client's heartbeat phase, so the gaps,
+  the second stop packet and the ramp are held to the real client's rules, on the run alone (`movement.cadence`),
+  from the last update at or before the first input to `/camp`. Rows name the step an update falls in.
+  - An update is an event when it comes within 0.65 s after an input, or 0.15-0.5 s after an explained event;
+    every other update is a heartbeat.
+  - `beat_gap`: consecutive beats are 0.85-1.17 s apart, or within 0.15 s of k × 1.02 s (k 2-5) when beats were
+    skipped. `skip`: each skipped slot has another update from 0.25 s before it to 0.15 s after it (the real client
+    skips a beat under 250 ms after an update and keeps its phase; an event can carry the beat).
+    `beat_after_event`: a beat comes at least 0.25 s after the update before it.
+  - `stop_2_time`: the second update after a key up comes 0.20-0.40 s after the first, or on the beat phase (within
+    0.15 s of k × 1.02 s after the last beat). `stop_2_decay`: its speed is at most the first's and within 0.0005 of
+    a × 0.625^m (m ≥ 1): a is the first's speed when that one has animation 0, else any speed on the ramp.
+  - `ramp`: each moving update while the key is held, up to wall contact (the first that advanced less than half
+    its previous speed's travel), is within 0.005 of top × (1 - 0.625^k) or top (1.4933 running, 0.64 walking), and
+    never slower than the one before. Frame counts are not taken from time: the real client's frames run 29-90 ms.
+  - Near zero the decay's values lie close together, so a tiny second stop speed (0.0049 × 1.5) can still pass. A say must have the references' length, and its bytes must equal theirs wherever they agree. A 4-byte
   word with a byte they disagree on is listed in the report (`varying`) and not compared: in the three references,
   bytes 76-83 of the targeted say, two f32s of about 0.148 and -106 whose exponent bytes (79, 83) happen to agree.
 - **Own check** (`--stream`, the core's stream): `own` records and the client's ClientUpdates are paired in file
@@ -617,7 +633,9 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
   `own` (group `own`), which the differences file cannot list. Without `--stream` (a reference has no stream) the
   report says the own records were not checked; core-run always passes the core's stream.
 
-Comparing each of the three references passes with no rows.
+Comparing each of the three references passes with no rows. Changed copies of reference 3 fail with named rows:
+a 1.3 s gap while held (`beat_gap`), a dropped held update (`skip`), an extra update 100 ms after a beat at rest
+(`beat_gap`), a second stop off the decay (`stop_2_decay`), a ramp speed off its curve (`ramp`).
 
 #### Zoning (central-5xob)
 
