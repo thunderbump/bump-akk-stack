@@ -594,13 +594,14 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
   - `after_anims`, the animations of every update after the key up (of every update, in a step without a key);
   - a stop 1 that is a beat (central-00d6.4.10): when the first update after the key up still has a moving
     animation (12 or 27) and lies on the beat phase, it is the heartbeat landing inside the release lag, as in two of the
-    references' releases. Neither it nor the release event after it is compared with the `stop_1_*` ranges; the
+    references' releases. Neither it nor the release event after it is compared with the `stop_1_*` ranges, except
+    that the beat must come no later than the references' latest `stop_1_lag` plus one frame (0.05 s); the
     release event's animation is `stop_2_anim`, and the beat's is left out of `after_anims`. `stop_decay` still
     checks the release.
   - a step the run has only beats in (central-00d6.4.10; a beat is an update cadence classes as one, or one at rest
     on the beat phase though just after a command): a figure no reference has is not reported, since a beat's phase
-    decides whether one lands in a short step (the `/loc` step); an event there still reports, and so do the
-    SetRunMode and say figures, which no beat gives.
+    decides whether one lands in a short step (the `/loc` step). Only the figures a resting beat gives are spared
+    (`after_anims`, `distance`, `bearing`, `heading`, `turned`, `z_rest`); an event there still reports.
   - `distance`, from the last update before the step to its last, and, when that is at least 1 unit, `bearing`:
     the direction of that move less the heading at its end (2048 a circle, 0 straight ahead);
   - `heading`, the heading of its last update (the references face 0 until the first turn);

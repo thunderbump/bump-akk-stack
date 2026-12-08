@@ -25,8 +25,9 @@ read. Each step gives the figures in ``figures``; each figure is checked against
   (central-00d6.4.10): the step's ``stop_1_*`` figures are left out (``stop_1_beat``), the release event after it
   gives ``stop_2_anim``, and the beat's animation is not in ``after_anims``; a figure no reference has is not
   reported when every update the run has in that step is a beat (``beats_only``: classed a beat, or at rest on the
-  beat phase though just after a command; a beat's phase decides whether one lands in a short step), unless it is
-  one no beat gives (``NOT_FROM_UPDATES``). ``events`` counts each update after ``/camp`` (outside cadence) too.
+  beat phase though just after a command; a beat's phase decides whether one lands in a short step) and it is one
+  a resting beat gives (``BEAT_FIGURES``). ``events`` counts each update after ``/camp`` (outside cadence) too. A
+  stop 1 that is a beat must still come no later than the references' latest ``stop_1_lag`` plus FRAME_S.
 
 Where an update lands against an input depends on the client's heartbeat phase, so the gaps, the second stop packet
 and the ramp are checked against the real client's cadence rules (``cadence``, central-00d6.4.8; the rules are in
@@ -57,9 +58,9 @@ FIGURES = ("events", "moving_lag", "anims", "steady", "held_last", "stop_1_lag",
            "stop_2_anim", "after_anims", "distance", "bearing", "heading", "turned", "dheadings", "z_rest",
            "run_modes", "run_mode_lag", "say_lag")
 SETS = ("z_rest",)
-NOT_FROM_UPDATES = ("run_modes", "run_mode_lag", "say_lag")  # figures no beat gives: always reported  # each value must be one some reference has in that step
+BEAT_FIGURES = ("after_anims", "distance", "bearing", "heading", "turned", "z_rest")  # what a resting beat gives  # each value must be one some reference has in that step
 ENVELOPES = {  # figure -> (whether the run's value fits, the bound as reported), given the references' values
-    "events": (lambda v, refs: min(refs) - 1 <= v <= max(refs) + 1, lambda refs: [min(refs) - 1, max(refs) + 1]),
+    "events": (lambda v, refs: min(refs) - 1 <= v <= max(refs) + 1, lambda refs: [max(0, min(refs) - 1), max(refs) + 1]),
 }
 # The real client's cadence (``cadence``, central-00d6.4.8, agreed with the L1 thread 2026-12-08).
 PERIOD, BEAT_GAP, PHASE_S = 1.02, (0.85, 1.17), 0.15  # beats: about 1.02 s apart, drifting
@@ -178,8 +179,9 @@ def figures(rows: list[dict], inputs: list[dict]) -> dict[str, dict]:
                 f["held_last"] = speed(held[-1][1])
             after = [(t, u) for t, u in inside if t > step["up"]]
             if after and after[0][1]["anim"] in TARGET and on_phase(after[0][0], beats):
-                f["stop_1_beat"] = True  # a beat inside the release lag, still moving: neither it nor the release
-                after = after[1:]        # event after it has the stop 1 figures; the event has stop 2's anim
+                f["stop_1_beat"] = round(after[0][0] - step["up"], 4)  # a beat inside the release lag, still moving:
+                after = after[1:]  # neither it nor the release event after it has the stop 1 figures (only its lag's
+                # upper bound is checked); the event gives stop 2's anim
                 if after:
                     f["stop_2_anim"] = str(after[0][1]["anim"])
             elif after:
@@ -388,14 +390,18 @@ def movement_differences(run: dict, refs: list[dict]) -> tuple[list[dict], list[
         mine = run["steps"][name]
         theirs = [r["steps"][name] for r in refs]
         for figure in FIGURES:
-            if figure.startswith("stop_1") and mine.get("stop_1_beat"):
-                continue  # the run's first update after the key up is a beat: its stop 1 is not compared
+            if figure.startswith("stop_1") and "stop_1_beat" in mine:  # the run's stop 1 is a beat: no later than
+                values = [t["stop_1_lag"] for t in theirs if "stop_1_lag" in t]  # the references' releases
+                if figure == "stop_1_lag" and values and mine["stop_1_beat"] > max(values) + FRAME_S:
+                    out.append({"phase": "movement", "group": name, "kind": figure, "opcode": UPDATE,
+                                "native": [0, round(max(values) + FRAME_S, 4)], "rust": mine["stop_1_beat"]})
+                continue
             base = {"phase": "movement", "group": name, "kind": figure,
                     "opcode": RUN_MODE if figure.startswith("run_mode") else SAY if figure == "say_lag" else UPDATE}
             values = [t[figure] for t in theirs if figure in t]
             value = mine.get(figure)
             if value is None or not values:  # missing (every reference has it) or extra (none has it)
-                if value is not None and mine.get("beats_only") and figure not in NOT_FROM_UPDATES:
+                if value is not None and mine.get("beats_only") and figure in BEAT_FIGURES:
                     continue  # only beats gave the run this figure (central-00d6.4.10)
                 if (value is None) != (len(values) < len(theirs)):
                     out.append({**base, "native": values or None, "rust": value})

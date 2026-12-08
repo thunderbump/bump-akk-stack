@@ -361,11 +361,19 @@ class StopAndEvents(Changed, unittest.TestCase):
     def test_a_moving_beat_inside_the_release_lag_is_not_stop_1(self):
         found, differences = self.figures_of(self.beat_first)
         walk = found["steps"]["Up 1"]
-        self.assertTrue(walk["stop_1_beat"])
+        self.assertEqual(walk["stop_1_beat"], 0.14)  # its lag
         self.assertFalse({"stop_1_lag", "stop_1_anim", "stop_1_delta"} & set(walk))
         self.assertEqual((walk["stop_2_anim"], walk["after_anims"]), ("0", "0"))  # the beat's 12 is left out
         self.assertEqual([d for d in differences if d["group"] == "Up 1"], [])
         self.assertEqual(self.rules(self.beat_first), set())
+
+    def test_a_beat_as_stop_1_is_no_later_than_the_references_releases(self):
+        rows, inputs = l1_run()
+        self.beat_first(rows)
+        run = M.figures(rows, inputs)
+        run["steps"]["Up 1"]["stop_1_beat"] = 0.26  # the references released at 0.2: 0.25 is the latest
+        found = M.movement_differences(run, [figures(), figures()])[0]
+        self.assertEqual([(d["kind"], d["native"], d["rust"]) for d in found], [("stop_1_lag", [0, 0.25], 0.26)])
 
     def test_only_a_moving_animation_makes_stop_1_a_beat(self):
         def odd(rows):
@@ -403,9 +411,9 @@ class BeatsOnly(unittest.TestCase):
         for figs in refs:  # the references have nothing in the /loc step
             figs["steps"]["/loc 1"] = {"events": 0}
         self.assertEqual(M.movement_differences(run, refs)[0], [])
-        run["steps"]["/loc 1"]["run_modes"] = "00000000"  # no beat gives a SetRunMode: still reported
-        self.assertEqual({d["kind"] for d in M.movement_differences(run, refs)[0]}, {"run_modes"})
-        del run["steps"]["/loc 1"]["run_modes"]
+        run["steps"]["/loc 1"].update(run_modes="00000000", dheadings="5")  # no resting beat gives these
+        self.assertEqual({d["kind"] for d in M.movement_differences(run, refs)[0]}, {"run_modes", "dheadings"})
+        del run["steps"]["/loc 1"]["run_modes"], run["steps"]["/loc 1"]["dheadings"]
         run["steps"]["/loc 1"]["beats_only"] = False  # had one been an event, its figures are extra
         self.assertIn("z_rest", {d["kind"] for d in M.movement_differences(run, refs)[0]})
 
