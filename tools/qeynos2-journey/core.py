@@ -548,10 +548,14 @@ def command_core_run(args) -> int:
         raise H.UsageError("pass --native BUNDLE, or --server BIN --server-revision SHA")
     if args.inputs and args.script != "l1":
         raise H.UsageError("--inputs goes with --script l1")
-    try:  # a bad file fails before the hold starts
-        rows = read_rows(args.differences, movement=args.script == "l1")
-    except (OSError, ValueError) as error:
-        raise H.UsageError(f"--differences: {error}") from error
+    rows = None  # follow compares nothing: no differences file
+    if args.script != "follow":
+        if not args.differences:
+            raise H.UsageError(f"--script {args.script} needs --differences (the file it compares with)")
+        try:  # a bad file fails before the hold starts
+            rows = read_rows(args.differences, movement=args.script == "l1")
+        except (OSError, ValueError) as error:
+            raise H.UsageError(f"--differences: {error}") from error
     binary, built = core_binary(args)
     root = stock.stock_root(args)
     replay = None
@@ -575,7 +579,7 @@ def command_core_run(args) -> int:
     result = {"schema": "qeynos2-core-run/v1", "started_utc": H.utc(), "dir": str(out), "image": args.image,
               "server": "native" if args.native else "rust", "server_revision": args.server_revision,
               "binary": str(binary), "binary_sha256": H.sha256(binary), "binary_build": built or None,
-              "script": args.script, "differences_file": str(Path(args.differences).resolve()), "status": "FAIL"}
+              "script": args.script, "differences_file": str(Path(args.differences).resolve()) if rows is not None else None, "status": "FAIL"}
     more = () if args.script == "l0" else ((root / "game", "/eq"),)
     if replay is not None:
         (out / "replay-inputs.jsonl").write_text("".join(json.dumps(i) + "\n" for i in replay))

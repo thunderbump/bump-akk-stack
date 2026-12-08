@@ -481,8 +481,11 @@ client's seal check (only `lo`, no IPv4 route, else exit 3), then runs the binar
 - `core-result.json`;
 - `client/` (`events.jsonl`, `stream.jsonl`, `client.log`, `exit.txt`, `network-before.txt`);
 - `transcript.jsonl` and `raw-datagrams.jsonl`;
-- `core-diff.json` and `core-diff.md`;
-- `stream-check.json` and `stream-check.md`.
+- for `l0` and `l1`: `core-diff.json` and `core-diff.md`, and `stream-check.json` and `stream-check.md`;
+- for `l1` also `replay-inputs.jsonl` (the replayed inputs) and `inputs.jsonl` (the core's, on the capture's clock);
+- for `follow`: `follow-check.json` in their place.
+
+`--differences` is required for `l0` and `l1`, which compare with it, and unused by `follow`.
 
 It passes when the binary exits 0, the hold passes, the transcript has two Qeynos2 sessions that camped
 (`stockcompare.l0_complete`), core-diff passes and the stream check passes. The binary is stopped after 600 s

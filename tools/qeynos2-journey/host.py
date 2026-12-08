@@ -1076,8 +1076,9 @@ def parser() -> argparse.ArgumentParser:
     core_binary = crun.add_mutually_exclusive_group(required=True)
     core_binary.add_argument("--build", help="a build-server folder: its core_binary, checked against build.json")
     core_binary.add_argument("--binary", help="override: any core hold binary (central-00d6.2.7 contract, README)")
-    crun.add_argument("--differences", required=True,
-                      help="the core's listed differences (Rust repository): L0's, or with --script l1 the L1 file")
+    crun.add_argument("--differences",
+                      help="the core's listed differences (Rust repository): L0's, or with --script l1 the L1 file; "
+                           "required for l0 and l1, unused by follow")
     crun.add_argument("--script", choices=core.SCRIPTS, default="l0",
                       help="the binary's script (central-00d6.4.6): l0 (default); l1, which replays a reference's "
                            "inputs with the client mounted read-only at /eq and is compared with references-l1; "

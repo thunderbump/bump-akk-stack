@@ -469,6 +469,20 @@ class CoreRun(unittest.TestCase):
                                                 rows=self.follow_transcript())
         self.assertEqual((code, result["server"], "--second-account" in hold_argv), (host.EXIT_PASS, "rust", True))
 
+    def test_follow_needs_no_differences_file_and_l0_and_l1_do(self):
+        listed = str(self.listed)
+        self.listed = self.state / "absent.json"  # play() passes it: a follow run never reads it
+        code, result, *_ = self.play(script=["--script", "follow"], rows=self.follow_transcript())
+        self.assertEqual((code, result["differences_file"]), (host.EXIT_PASS, None))
+        for script in ("l0", "l1"):
+            args = host.parser().parse_args(["--state-root", str(self.state), "core-run", "--native", "/n",
+                                             "--binary", str(self.binary), "--script", script])
+            with self.subTest(script=script), self.assertRaisesRegex(host.UsageError, "needs --differences"), \
+                    mock.patch.object(core.subprocess, "Popen") as launch:
+                args.func(args)
+            launch.assert_not_called()
+        self.listed = Path(listed)
+
     def test_inputs_go_with_l1_and_l1_needs_a_reference(self):
         for argv in (["--native", "/n", "--inputs", "x"], ["--native", "/n", "--script", "l1"]):
             args = host.parser().parse_args(["--state-root", str(self.state), "core-run", *argv,
