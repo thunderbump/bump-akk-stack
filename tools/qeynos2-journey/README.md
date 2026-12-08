@@ -614,10 +614,9 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
   - `gap_floor`: no two updates are closer than 0.12 s (the references' closest pair is 0.131 s).
   - An update is an event when it comes within 0.65 s after an input (the latest such input explains it), or
     0.15-0.5 s after an explained event (explained by that event's input); every other update is a heartbeat.
-    `event_count`: a command, a key press (Escape) or a run-toggle key (`Control_L`, `r`) explains at most one
-    event, as in every reference. `event_order`: after a key up, each event is slower than the one before it until
-    one is at rest; while a key is held, each event under 99 % of the top speed is faster than the moving update
-    before it.
+    `event_count`: a command, a key press (Escape) or a run toggle (its `Control_L` and `r` entries together)
+    explains at most one event, as in every reference. `event_order`: while a key is held, each event under 99 % of
+    the top speed is faster than the moving update before it.
   - `beat_gap`: consecutive beats are 0.85-1.17 s apart, or within 0.15 s of k × 1.02 s (k 2-5) when beats were
     skipped. `skip`: each skipped slot, including those due after the last beat before `/camp`, has another update
     from 0.25 s before it to 0.15 s after it (the real client skips a beat under 250 ms after an update and keeps
@@ -625,8 +624,9 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
     `beat_after_event`: a beat comes at least 0.25 s after the update before it (checked only when its gap passed,
     so one bad beat gives one row).
   - `stop_2_time`: the second update after a key up comes 0.20-0.40 s after the first, or at least 0.20 s after it
-    and on the beat phase (within 0.15 s of k × 1.02 s after the last beat, k ≥ 1). `stop_2_decay`: its speed is at most the first's and within
-    0.0005 of a × 0.625^m (m ≥ 1): a is the first's speed when that one has animation 0, else any speed on the ramp.
+    and on the beat phase (within 0.15 s of k × 1.02 s after the last beat, k ≥ 1). `stop_decay`: each update after the key up, until one is at rest, is
+    at rest or slower than the one before and within 0.0005 of a × 0.625^m (m ≥ 1): a is the one before's speed
+    when that one has animation 0, else any speed on the ramp.
   - `ramp`: each moving update while the key is held, up to wall contact (the first that advanced less than half
     its previous speed's travel), is within 0.005 of top × (1 - 0.625^k) or top (1.4933 running, 0.64 walking), and
     not slower than the fastest before it by more than 0.005. Frame counts are not taken from time: the real
@@ -644,7 +644,7 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
 Comparing each of the three references passes with no rows. Changed copies of reference 3 fail with named rows:
 a 1.3 s gap while held (`beat_gap`), a dropped held update (`skip`), an extra update 100 ms after a beat at rest
 (`gap_floor`, `beat_gap`), an update repeated 100 ms after a held event or after `/say` (`gap_floor`, and
-`event_order` or `event_count`), a third stop packet (`event_order`), a second stop off the decay (`stop_2_decay`),
+`event_order` or `event_count`), a third stop packet repeating or off the decay (`stop_decay`), a second stop off the decay (`stop_decay`),
 a ramp speed off its curve (`ramp`).
 
 #### Zoning (central-5xob)

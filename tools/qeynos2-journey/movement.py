@@ -63,7 +63,7 @@ TOGGLE_KEYS = ("Control_L", "r")
 DECAY, DECAY_TOL, RAMP_TOL = 0.625, 0.0005, 0.005  # per frame; speeds within these of their lattice
 TARGET = {27: 1.4933, 12: 0.64}  # the ramp's top speed, by animation (run, walk)
 CADENCE = ("gap_floor", "event_count", "event_order", "beat_gap", "skip", "beat_after_event", "stop_2_time",
-           "stop_2_decay", "ramp")
+           "stop_decay", "ramp")
 PHASES = ("movement",)
 KINDS = ("steps", "missing", "extra", "length", "bytes") + FIGURES + CADENCE  # an own difference cannot be listed
 OWN_FIELDS = ("x", "y", "z", "heading", "dx", "dy", "dz", "dheading", "anim")
@@ -195,18 +195,18 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
     * ``gap_floor``: no two updates are closer than GAP_FLOOR_S.
     * An update is an event when it comes within EVENT_AFTER_INPUT after an input (the latest such input explains
       it), or EVENT_CHAIN after an explained event (explained by that event's input); every other update is a beat.
-      ``event_count``: a command, a key press or a run-toggle key explains at most one event. ``event_order``: after
-      a key up, each event is slower than the one before it until one is at rest; while a key is held, each event
-      under 99 % of the top speed is faster than the moving update before it.
+      ``event_count``: a command, a key press or a run toggle (its four key entries together) explains at most one
+      event. ``event_order``: while a key is held, each event under 99 % of the top speed is faster than the moving
+      update before it.
     * ``beat_gap``: consecutive beats are BEAT_GAP apart, or within PHASE_S of k × PERIOD (k 2 to 5) when beats were
       skipped; ``skip``: each skipped slot has another update from SKIP_S before it to PHASE_S after it (an event
       carries the beat), including the slots due after the last beat and before the end; ``beat_after_event``: a beat comes at least SKIP_S after the update before it (checked only
       when its gap passed, so one bad beat gives one row).
     * For each movement key with two updates after its key up: ``stop_2_time``: the second comes STOP_2_S after the
       first, or at least STOP_2_S[0] after it and on the beat phase (within PHASE_S of k × PERIOD after the last
-      beat, k ≥ 1); ``stop_2_decay``: its speed is
-      at most the first's and within DECAY_TOL of a × DECAY^m (m ≥ 1), a being the first's speed when that has
-      animation 0, else any speed on the ramp (the release speed is unknown).
+      beat, k ≥ 1). ``stop_decay``: each update after the key up, until one is at rest, is at rest or within
+      DECAY_TOL of a × DECAY^m (m ≥ 1), a being the update before's speed when that has animation 0, else any speed
+      on the ramp (the release speed is unknown).
     * ``ramp``: each moving update while the key is held, up to wall contact (the first that advanced less than half
       its previous speed's travel), is within RAMP_TOL of the ramp to its first moving animation's TARGET, and not
       slower than the fastest before it by more than RAMP_TOL. The frame count is not taken from time: the real client's frames run 29-90 ms.
@@ -220,6 +220,8 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
     anchor = max((i for i, (t, _) in enumerate(updates) if t <= first), default=0)
     times = [t for t, _ in updates[anchor:] if t <= end]
     out = []
+    if not times:  # nothing before /camp: the figures report the missing updates
+        return out
 
     def found(kind: str, t: float, native, rust) -> None:
         group = next((s["name"] for s in reversed(cut) if s["t"] < t), cut[0]["name"] if cut else "steps")
@@ -238,9 +240,17 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
         else:
             owner[t] = source
     events = set(owner)
+    group, toggle = {}, None  # input index -> the input it counts with: a toggle's key entries count as its first
     for k, entry in enumerate(inputs):
-        explained = sorted(t for t, o in owner.items() if o == k)
-        if len(explained) > 1 and (entry["kind"] in ONE_EVENT or entry.get("key") in TOGGLE_KEYS):
+        if entry.get("key") == TOGGLE_KEYS[0] and entry["kind"] == "key_down":
+            toggle = k
+        if entry.get("key") in TOGGLE_KEYS:
+            group[k] = k if toggle is None else toggle
+        elif entry["kind"] in ONE_EVENT:
+            group[k] = k
+    for g in sorted(set(group.values())):
+        explained = sorted(t for t, o in owner.items() if group.get(o) == g)
+        if len(explained) > 1:
             found("event_count", explained[1], "<= 1", len(explained))
     for a, b in zip(beats, beats[1:]):
         gap = b - a
@@ -280,15 +290,14 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
             (t1, u1), (t2, u2) = after[:2]
             if not (STOP_2_S[0] <= t2 - t1 and (t2 - t1 <= STOP_2_S[1] or t2 in beats or on_phase(t2))):
                 found("stop_2_time", t2, [list(STOP_2_S), "or on the beat phase"], round(t2 - t1, 4))
+        for (_, u1), (t2, u2) in zip(after, after[1:]):
             v1, v2 = speed(u1), speed(u2)
+            if v1 == 0:
+                break  # at rest: the stop is over
             starts = [v1] if u1["anim"] == 0 else ramp(top)
-            if not (v2 <= v1 and (v2 == 0 or any(abs(v2 - a * DECAY ** m) <= DECAY_TOL
-                                                for a in starts for m in range(1, 60)))):
-                found("stop_2_decay", t2, f"{v1} x {DECAY}^m", v2)
-        stopping = [speed(u) for t, u in after if t in events]
-        for (t, _), (a, b) in zip([x for x in after if x[0] in events][1:], zip(stopping, stopping[1:])):
-            if a > 0 and b >= a:
-                found("event_order", t, f"< {a}", b)
+            if not (v2 == 0 or (v2 < v1 and any(abs(v2 - a * DECAY ** m) <= DECAY_TOL
+                                                 for a in starts for m in range(1, 60)))):
+                found("stop_decay", t2, f"{v1} x {DECAY}^m", v2)
         for (t, u), (_, w) in zip(held[1:], held):
             if t in events and speed(u) < 0.99 * top and speed(u) <= speed(w):
                 found("event_order", t, f"> {speed(w)}", speed(u))

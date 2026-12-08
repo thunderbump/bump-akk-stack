@@ -276,6 +276,10 @@ class Cadence(Changed, unittest.TestCase):
         self.assertEqual(self.rules(lambda rows: rows.append({**self.at(rows, 40.3), "t": 40.4})),
                          {("Up 1", "gap_floor"), ("Up 1", "event_order")})
 
+    def test_a_toggle_explains_one_event_across_its_keys(self):
+        two = self.rules(lambda rows: rows.append({**self.at(rows, 20.72), "t": 20.45}))  # r down, then Control_L up
+        self.assertEqual(two, {("toggle 1", "event_count")})
+
     def test_a_command_explains_one_event(self):
         self.assertEqual(self.rules(lambda rows: None), set())  # /say at 10.0 explains the update at 10.52
         second = self.rules(lambda rows: rows.append({**self.at(rows, 9.5), "t": 10.25}))
@@ -286,11 +290,18 @@ class Cadence(Changed, unittest.TestCase):
         self.assertEqual(self.rules(lambda rows: self.at(rows, 42.55).update(t=42.35)), {("Up 1", "stop_2_time")})
         self.assertEqual(self.rules(lambda rows: self.at(rows, 42.55).update(t=42.75)), {("Up 1", "beat_gap")})
         off = self.rules(lambda rows: self.at(rows, 42.55).update(body=body(0.0, 19.5, heading=0, dy=0.05)))
-        self.assertEqual(off, {("Up 1", "stop_2_decay")})
+        self.assertEqual(off, {("Up 1", "stop_decay")})
         rising = self.rules(lambda rows: self.at(rows, 42.55).update(body=body(0.0, 19.5, heading=0, dy=0.5)))
-        self.assertEqual(rising, {("Up 1", "stop_2_decay"), ("Up 1", "event_order")})
+        self.assertEqual(rising, {("Up 1", "stop_decay")})
         third = self.rules(lambda rows: rows.append({**self.at(rows, 42.55), "t": 42.9}))  # stop 2 again, 0.35 s later
-        self.assertEqual(third, {("Up 1", "event_order")})
+        self.assertEqual(third, {("Up 1", "stop_decay")})
+
+        def slow_third(rows):  # a third stop packet just under the second, off its decay (Sol's round 2)
+            u = M.decode(self.at(rows, 42.55)["body"])
+            rows.append({**self.at(rows, 42.55), "t": 42.9,
+                         "body": body(u["x"], u["y"], heading=u["heading"], dx=u["dx"] * 0.99, dy=u["dy"] * 0.99)})
+        self.assertEqual(self.rules(slow_third), {("Up 1", "stop_decay")})
+        self.assertEqual(M.cadence([r for r in l1_run()[0] if r["t"] > 50], l1_run()[1]), [])  # none before /camp
 
     def test_the_ramp_rises_on_its_curve_until_a_wall(self):
         def slowing(rows):  # held speeds 0.24, then 0.16 while moving on
