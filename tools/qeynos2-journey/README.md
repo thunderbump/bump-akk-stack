@@ -1419,6 +1419,12 @@ Every remaining difference must match a row of the Rust repository's
  "native_ref": "file:line or null", "way_back": "one line or null", "bead": "central-xxxx or null"}
 ```
 
+An optional `"modes": ["merchant"]` limits a row to the listed stock modes. Omit `modes` to apply
+the row to every mode. Supply a non-empty list drawn from `default`, `restart`, `kick`,
+`target-change`, `zoning`, `zoning-relog`, `zoning-restart`, `create`, `death` or `merchant`.
+A plain `--relog` run uses `default`. Compare reports unused rows only for the current mode,
+using their zero-based positions in the file. The separate `core-diff` files reject `modes`.
+
 Spawn differences are reported per spawn, under its name without native's
 MakeNameUnique suffix (`Clientab`, `a_large_rat`), in the difference's
 `spawn` field. A row with an optional `"spawn"` key covers only that spawn;

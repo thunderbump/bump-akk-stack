@@ -190,15 +190,34 @@ class CompareTest(unittest.TestCase):
                 {**base, "opcode": "0x0003", "kind": "missing", "rule": "deliberate"},
                 {**base, "opcode": "0x0004", "kind": "extra", "rule": "ignored"}]
 
-    def run_compare(self, rows, rust=None):
+    def run_compare(self, rows, rust=None, mode="default"):
         return compare.compare(compare.phases(self.native), compare.phases(rust or self.rust),
-                               [compare.phases(self.native_b)], compare.check_rows(rows))
+                               [compare.phases(self.native_b)], compare.check_rows(rows), mode=mode)
 
     def test_listed_differences_pass_and_noise_bytes_are_not_compared(self):
         report = self.run_compare(self.rows())
         self.assertTrue(report["passed"], report)
         # Byte 1 of 0x0001 differs between the two native runs: noise, never a difference.
         self.assertFalse([d for d in report["differences"] if d["opcode"] == "0x0001"])
+
+    def test_modes_scope_missing_and_bytes_and_keep_file_row_numbers(self):
+        byte, missing, extra = self.rows()
+        rows = [dict(byte, modes=["death", "merchant"]), dict(missing, modes=["merchant"]), extra,
+                dict(extra, opcode="unused")]
+        for mode, expected in [("merchant", [0, 1, 2]), ("death", [0, None, 2]), ("default", [None, None, 2])]:
+            with self.subTest(mode=mode):
+                report = self.run_compare(rows, mode=mode)
+                self.assertEqual(report["unused_rows"], [3])
+                self.assertEqual(report["passed"], mode == "merchant")
+                by_opcode = {d["opcode"]: (d["row"], d["verdict"]) for d in report["differences"]}
+                for rule, index in zip((byte, missing, extra), expected):
+                    verdict = rule["rule"] if index is not None else "UNLISTED"
+                    self.assertEqual(by_opcode[rule["opcode"]], (index, verdict))
+
+    def test_modes_must_list_known_stock_modes(self):
+        for modes in (None, "merchant", [], ["merchant", "relog"], [42], [["default"]]):
+            with self.subTest(modes=modes), self.assertRaisesRegex(ValueError, "row 0: modes"):
+                compare.check_rows([dict(self.rows()[0], modes=modes)])
 
     def test_deleting_a_row_fails(self):
         for i in range(3):

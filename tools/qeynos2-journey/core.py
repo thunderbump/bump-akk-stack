@@ -394,7 +394,8 @@ def write_diff(report: dict, names: dict[str, str], output: Path) -> None:
 def read_rows(path, movement: bool = False) -> list[dict]:
     """The core's differences file: L0's phases and kinds, or the movement comparison's (a file of its own)."""
     rows = json.loads(Path(path).read_text())
-    return C.check_rows(rows, M.PHASES, M.KINDS) if movement else C.check_rows(rows, PHASES, KINDS)
+    phases, kinds = (M.PHASES, M.KINDS) if movement else (PHASES, KINDS)
+    return C.check_rows(rows, phases, kinds, allow_modes=False)
 
 
 def stock_mode(directory: Path) -> str | None:
