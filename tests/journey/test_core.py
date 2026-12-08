@@ -23,7 +23,10 @@ import movement as M  # noqa: E402
 import stockcompare as SC  # noqa: E402
 import transcript  # noqa: E402
 
-from . import test_movement as TM  # noqa: E402
+if __package__:
+    from . import test_movement as TM
+else:  # unittest discover -s tests/journey imports test modules by their bare names.
+    import test_movement as TM
 
 UPDATE, ENTER = "0x7dfc", "0x1111"
 
@@ -223,6 +226,14 @@ class CoreDiff(unittest.TestCase):
             C.check_rows([row])
         with self.assertRaisesRegex(ValueError, "kind"):
             C.check_rows([dict(row, phases=["gameplay"])])
+
+    def test_core_differences_files_reject_stock_modes(self):
+        listed = self.tmp / "listed.json"
+        for phase in ("entry", "movement"):
+            listed.write_text(json.dumps([{"phases": [phase], "group": "zone/c2s/reliable", "opcode": "0x0001",
+                                           "kind": "missing", "rule": "ignored", "reason": "r", "modes": ["merchant"]}]))
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, "row 0: modes"):
+                core.read_rows(listed, movement=phase == "movement")
 
     def test_the_command_writes_the_report_and_exits_on_the_verdict(self):
         listed = self.tmp / "listed.json"

@@ -12,6 +12,7 @@ from fixture import CHARACTER, CREATED_CHARACTER
 
 PHASES = ("entry", "gameplay", "relog")
 STEP_MODES = ("create", "death", "merchant")
+STOCK_MODES = ("default", "restart", "kick", "target-change", "zoning", "zoning-relog", "zoning-restart", *STEP_MODES)
 # RoF2 opcodes needed to identify sessions even without an optional names file.
 ZONE_ENTRY = "0x5089"
 READY = "0x345d"
@@ -276,7 +277,7 @@ def gameplay(native, rust, others, character=CHARACTER):
     return problems
 
 
-def check_rows(rows, phases=PHASES, kinds=KINDS) -> list[dict]:
+def check_rows(rows, phases=PHASES, kinds=KINDS, *, allow_modes=True) -> list[dict]:
     """The differences file, validated against the agreed format; raises ValueError on a bad row. core-diff passes
     its own phases and kinds (core.py)."""
     if not isinstance(rows, list):
@@ -287,6 +288,12 @@ def check_rows(rows, phases=PHASES, kinds=KINDS) -> list[dict]:
             raise ValueError(f"{where} is not an object")
         if not (isinstance(row.get("phases"), list) and set(row["phases"]) <= set(phases) and row["phases"]):
             raise ValueError(f"{where}: phases must list {phases}")
+        if "modes" in row:
+            if not allow_modes:
+                raise ValueError(f"{where}: modes is only valid for stock compare")
+            modes = row["modes"]
+            if not isinstance(modes, list) or not modes or any(mode not in STOCK_MODES for mode in modes):
+                raise ValueError(f"{where}: modes must be a non-empty list of stock modes from {STOCK_MODES}")
         if row.get("kind") not in kinds or row.get("rule") not in RULES:
             raise ValueError(f"{where}: kind must be one of {kinds} and rule one of {RULES}")
         if not isinstance(row.get("group"), str) or not isinstance(row.get("opcode"), str):
@@ -311,9 +318,14 @@ def rust_values(difference: dict) -> list:
     return value if isinstance(value, list) else [value]
 
 
-def covering(difference: dict, rows: list[dict]) -> int | None:
+def applicable_rows(rows, mode):
+    """Yield rows for this mode with their original differences-file indices."""
+    return ((i, row) for i, row in enumerate(rows) if "modes" not in row or mode in row["modes"])
+
+
+def covering(difference: dict, rows: list[dict], mode="default") -> int | None:
     """Index of the first row that accepts this difference, or None."""
-    for i, row in enumerate(rows):
+    for i, row in applicable_rows(rows, mode):
         if (difference["phase"] not in row["phases"] or row["group"] != difference["group"]
                 or row["opcode"] != difference["opcode"] or row["kind"] != difference["kind"]
                 or ("spawn" in row and row["spawn"] != difference.get("spawn"))):
@@ -328,12 +340,12 @@ def covering(difference: dict, rows: list[dict]) -> int | None:
     return None
 
 
-def split_bytes(difference: dict, rows: list[dict]) -> list[dict]:
+def split_bytes(difference: dict, rows: list[dict], mode="default") -> list[dict]:
     """A bytes difference matched byte by byte: each byte to exactly one matching row (the epic's one rule per
     item). Returns one part per covering row, one UNLISTED part for bytes no row covers, and one AMBIGUOUS part
     for bytes more than one row covers."""
     owners = collections.defaultdict(list)  # byte -> matching row indexes
-    for i, row in enumerate(rows):
+    for i, row in applicable_rows(rows, mode):
         if (difference["phase"] in row["phases"] and row["group"] == difference["group"]
                 and row["opcode"] == difference["opcode"] and row["kind"] == "bytes"
                 and ("spawn" not in row or row["spawn"] == difference.get("spawn"))):
@@ -354,28 +366,28 @@ def split_bytes(difference: dict, rows: list[dict]) -> list[dict]:
     return out
 
 
-def verdicts(found: list[dict], rows: list[dict]) -> tuple[list[dict], list[int]]:
+def verdicts(found: list[dict], rows: list[dict], mode="default") -> tuple[list[dict], list[int]]:
     """Each difference matched to the file's rows (a bytes difference byte by byte): the differences with ``row``
     and ``verdict`` set, and the rows nothing used."""
     diffs = []
     for d in found:
-        diffs += split_bytes(d, rows) if d["kind"] == "bytes" else [d]
+        diffs += split_bytes(d, rows, mode) if d["kind"] == "bytes" else [d]
     used = {d["row"] for d in diffs if d.get("row") is not None}
     for d in diffs:
         if d["kind"] == "bytes":
             continue
-        index = None if d["kind"] == "order" else covering(d, rows)
+        index = None if d["kind"] == "order" else covering(d, rows, mode)
         d["row"] = index
         if index is not None:
             used.add(index)
             d["verdict"] = rows[index]["rule"]
         else:
             d["verdict"] = "UNLISTED"
-    return diffs, [i for i in range(len(rows)) if i not in used]
+    return diffs, [i for i, _ in applicable_rows(rows, mode) if i not in used]
 
 
-def compare(native, rust, others, rows, character=CHARACTER) -> dict:
-    diffs, unused = verdicts(differences(native, rust, others), rows)
+def compare(native, rust, others, rows, character=CHARACTER, mode="default") -> dict:
+    diffs, unused = verdicts(differences(native, rust, others), rows, mode)
     problems = gameplay(native, rust, others, character)
     return {"differences": diffs, "outcome_problems": problems, "unused_rows": unused,
             "passed": not problems and all(d["verdict"] not in ("UNLISTED", "AMBIGUOUS") for d in diffs)}
@@ -488,7 +500,7 @@ def command_compare(args) -> int:
             raise ValueError("compare requires at least two native references")
         names = SC.opcode_names(Path(args.opcodes)) if args.opcodes else {}
         character = CREATED_CHARACTER if mode == "create" else CHARACTER
-        report = compare(references[0], rust, references[1:], rows, character)
+        report = compare(references[0], rust, references[1:], rows, character, mode)
     except (OSError, ValueError, KeyError, TypeError, StopIteration, struct.error) as error:
         print(f"compare: {error}")
         return 2
