@@ -18,9 +18,7 @@ read. Each step gives the figures in ``figures``; each figure is checked against
 * a say must have the references' length, and its bytes must equal theirs wherever they agree; a 4-byte word with a
   byte where they differ (the targeted say's two floats that change every send) is listed in the report, not
   compared;
-* ``ENVELOPES`` (central-00d6.4.8) hold three figures to the real client's bounds instead: ``stop_1_lag`` at most
-  0.371 s, ``dheadings`` only on the turn ramp (60 + 20k up to 240), and ``updates`` within the references' range
-  plus or minus one.
+* ``ENVELOPES`` (central-00d6.4.8): ``updates`` within the references' range plus or minus one.
 
 Where an update lands against an input depends on the client's heartbeat phase, so the gaps, the second stop packet
 and the ramp are checked against the real client's cadence rules (``cadence``, central-00d6.4.8; the rules are in
@@ -46,15 +44,12 @@ import compare as C
 UPDATE, RUN_MODE, SAY = "0x7dfc", "0x009f", "0x2b2d"
 MOVE_KEYS = ("Up", "Left", "Right")
 FRAME_S = 0.05  # one frame at 20 fps: the real client's sends follow its frame rate
-SLACK = {"moving_lag": FRAME_S, "run_mode_lag": FRAME_S, "say_lag": FRAME_S, "distance": 0.5}
+SLACK = {"moving_lag": FRAME_S, "stop_1_lag": FRAME_S, "run_mode_lag": FRAME_S, "say_lag": FRAME_S, "distance": 0.5}
 FIGURES = ("updates", "moving_lag", "anims", "steady", "held_last", "stop_1_lag", "stop_1_anim", "stop_1_delta",
            "stop_2_anim", "after_anims", "distance", "bearing", "heading", "turned", "dheadings", "z_rest",
            "run_modes", "run_mode_lag", "say_lag")
 SETS = ("z_rest",)  # each value must be one some reference has in that step
-TURN_RATES = {0} | {60 + 20 * k for k in range(10)}  # 60 to 240 in steps of 20
 ENVELOPES = {  # figure -> (whether the run's value fits, the bound as reported), given the references' values
-    "stop_1_lag": (lambda v, refs: 0 <= v <= 0.371, lambda refs: [0, 0.371]),
-    "dheadings": (lambda v, refs: all(abs(int(d)) in TURN_RATES for d in v.split(",")), lambda refs: "60+20k <= 240"),
     "updates": (lambda v, refs: min(refs) - 1 <= v <= max(refs) + 1, lambda refs: [min(refs) - 1, max(refs) + 1]),
 }
 # The real client's cadence (``cadence``, central-00d6.4.8, agreed with the L1 thread 2026-12-08).
@@ -62,9 +57,13 @@ PERIOD, BEAT_GAP, PHASE_S = 1.02, (0.85, 1.17), 0.15  # beats: about 1.02 s apar
 SKIP_S = 0.25  # a beat this soon after another update is skipped, and the phase kept
 EVENT_AFTER_INPUT, EVENT_CHAIN = 0.65, (0.15, 0.5)  # what explains an update that is not a beat
 STOP_2_S = (0.20, 0.40)  # the release follow-up after the first stop packet
+GAP_FLOOR_S = 0.12  # no two updates closer (the references' closest pair: 0.131 s)
+ONE_EVENT = ("command", "key")  # inputs that explain at most one event each, with the run toggle's keys
+TOGGLE_KEYS = ("Control_L", "r")
 DECAY, DECAY_TOL, RAMP_TOL = 0.625, 0.0005, 0.005  # per frame; speeds within these of their lattice
 TARGET = {27: 1.4933, 12: 0.64}  # the ramp's top speed, by animation (run, walk)
-CADENCE = ("beat_gap", "skip", "beat_after_event", "stop_2_time", "stop_2_decay", "ramp")
+CADENCE = ("gap_floor", "event_count", "event_order", "beat_gap", "skip", "beat_after_event", "stop_2_time",
+           "stop_2_decay", "ramp")
 PHASES = ("movement",)
 KINDS = ("steps", "missing", "extra", "length", "bytes") + FIGURES + CADENCE  # an own difference cannot be listed
 OWN_FIELDS = ("x", "y", "z", "heading", "dx", "dy", "dz", "dheading", "anim")
@@ -197,8 +196,12 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
     before the first input to the ``/camp`` input (the end, without one). Differences name the step an update falls
     in (``group``) and the rule (``kind``).
 
-    * An update is an event when it comes within EVENT_AFTER_INPUT after an input, or EVENT_CHAIN after an explained
-      event; every other update is a beat.
+    * ``gap_floor``: no two updates are closer than GAP_FLOOR_S.
+    * An update is an event when it comes within EVENT_AFTER_INPUT after an input (the latest such input explains
+      it), or EVENT_CHAIN after an explained event (explained by that event's input); every other update is a beat.
+      ``event_count``: a command, a key press or a run-toggle key explains at most one event. ``event_order``: after
+      a key up, each event is slower than the one before it until one is at rest; while a key is held, each event
+      under 99 % of the top speed is faster than the moving update before it.
     * ``beat_gap``: consecutive beats are BEAT_GAP apart, or within PHASE_S of k × PERIOD (k 2 to 5) when beats were
       skipped; ``skip``: each skipped slot has another update from SKIP_S before it to PHASE_S after it (an event
       carries the beat); ``beat_after_event``: a beat comes at least SKIP_S after the update before it (checked only
@@ -226,14 +229,22 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
         out.append({"phase": "movement", "group": group, "opcode": UPDATE, "kind": kind, "native": native,
                     "rust": rust, "t": t})
 
-    clicks = [i["t"] for i in inputs]
-    events, beats = set(), times[:1]
+    owner, beats = {}, times[:1]  # event time -> the index of the input that explains it
     for before, t in zip(times, times[1:]):
-        if (any(0 < t - x <= EVENT_AFTER_INPUT for x in clicks)
-                or (before in events and EVENT_CHAIN[0] <= t - before <= EVENT_CHAIN[1])):
-            events.add(t)
-        else:
+        if t - before < GAP_FLOOR_S:
+            found("gap_floor", t, f">= {GAP_FLOOR_S}", round(t - before, 4))
+        source = max((k for k, i in enumerate(inputs) if 0 < t - i["t"] <= EVENT_AFTER_INPUT), default=None)
+        if source is None and before in owner and EVENT_CHAIN[0] <= t - before <= EVENT_CHAIN[1]:
+            source = owner[before]
+        if source is None:
             beats.append(t)
+        else:
+            owner[t] = source
+    events = set(owner)
+    for k, entry in enumerate(inputs):
+        explained = sorted(t for t, o in owner.items() if o == k)
+        if len(explained) > 1 and (entry["kind"] in ONE_EVENT or entry.get("key") in TOGGLE_KEYS):
+            found("event_count", explained[1], "<= 1", len(explained))
     for a, b in zip(beats, beats[1:]):
         gap = b - a
         k = 1 if BEAT_GAP[0] <= gap <= BEAT_GAP[1] else next(
@@ -272,6 +283,13 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
             if not (v2 <= v1 and (v2 == 0 or any(abs(v2 - a * DECAY ** m) <= DECAY_TOL
                                                 for a in starts for m in range(1, 60)))):
                 found("stop_2_decay", t2, f"{v1} x {DECAY}^m", v2)
+        stopping = [speed(u) for t, u in after if t in events]
+        for (t, _), (a, b) in zip([x for x in after if x[0] in events][1:], zip(stopping, stopping[1:])):
+            if a > 0 and b >= a:
+                found("event_order", t, f"< {a}", b)
+        for (t, u), (_, w) in zip(held[1:], held):
+            if t in events and speed(u) < 0.99 * top and speed(u) <= speed(w):
+                found("event_order", t, f"> {speed(w)}", speed(u))
         speeds, fastest, previous = ramp(top), 0.0, None
         for t, u in held:
             if previous is not None:

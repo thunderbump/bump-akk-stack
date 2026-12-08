@@ -259,21 +259,26 @@ class Cadence(Changed, unittest.TestCase):
         held_gap = self.rules(lambda rows: self.at(rows, 41.12).update(t=41.42))  # a 1.3 s gap while held
         self.assertIn(("Up 1", "beat_gap"), held_gap)
         extra = self.rules(lambda rows: rows.append({**self.at(rows, 45.2), "t": 45.3}))  # 100 ms after a beat
-        self.assertEqual(extra, {("Up 1", "beat_gap")})
+        self.assertEqual(extra, {("Up 1", "gap_floor"), ("Up 1", "beat_gap")})
         self.assertIn("beat_gap", {d["kind"] for d in M.cadence(*l1_run(period=1.25))})
 
     def test_a_beat_just_after_an_event_fails(self):
         rows, _ = l1_run()
         still = [r for r in rows if r["opcode"] == M.UPDATE][0]
-        times = (0.0, 1.02, 2.04, 2.3, 2.65, 2.95, 3.06, 4.08)  # Escape at 2.0: events 2.3, 2.65, 2.95; beat 3.06
+        times = (0.0, 1.02, 2.04, 2.3, 2.65, 2.92, 3.06, 4.08)  # Up held from 2.0: events 2.3, 2.65, 2.92; beat 3.06
         found = M.cadence([{**still, "t": t} for t in times],
-                          [{"t": 2.0, "kind": "key", "key": "Escape"}, {"t": 5.0, "kind": "command", "text": "/camp"}])
-        self.assertEqual([(d["kind"], d["t"], d["rust"]) for d in found], [("beat_after_event", 3.06, 0.11)])
+                          [{"t": 2.0, "kind": "key_down", "key": "Up"}, {"t": 4.5, "kind": "key_up", "key": "Up"},
+                           {"t": 5.0, "kind": "command", "text": "/camp"}])
+        self.assertEqual([(d["kind"], d["t"], d["rust"]) for d in found], [("beat_after_event", 3.06, 0.14)])
 
-    def test_an_event_after_an_input_or_another_event_is_explained(self):
-        def target(rows):  # an extra update 0.5 s after /say, as /target and /say give
-            rows.append({**self.at(rows, 9.5), "t": 10.5})
-        self.assertEqual(self.rules(target), set())
+    def test_updates_too_close_together_fail(self):
+        self.assertEqual(self.rules(lambda rows: rows.append({**self.at(rows, 40.3), "t": 40.4})),
+                         {("Up 1", "gap_floor"), ("Up 1", "event_order")})
+
+    def test_a_command_explains_one_event(self):
+        self.assertEqual(self.rules(lambda rows: None), set())  # /say at 10.0 explains the update at 10.52
+        second = self.rules(lambda rows: rows.append({**self.at(rows, 9.5), "t": 10.25}))
+        self.assertEqual(second, {("/say Hi 1", "event_count")})
 
     def test_the_second_stop_packet_is_the_follow_up_or_a_beat_and_on_the_decay(self):
         self.assertEqual(self.rules(lambda rows: self.at(rows, 42.55).update(t=42.65)), {("Up 1", "stop_2_time")})
@@ -281,7 +286,9 @@ class Cadence(Changed, unittest.TestCase):
         off = self.rules(lambda rows: self.at(rows, 42.55).update(body=body(0.0, 19.5, heading=0, dy=0.05)))
         self.assertEqual(off, {("Up 1", "stop_2_decay")})
         rising = self.rules(lambda rows: self.at(rows, 42.55).update(body=body(0.0, 19.5, heading=0, dy=0.5)))
-        self.assertEqual(rising, {("Up 1", "stop_2_decay")})
+        self.assertEqual(rising, {("Up 1", "stop_2_decay"), ("Up 1", "event_order")})
+        third = self.rules(lambda rows: rows.append({**self.at(rows, 42.55), "t": 42.9}))  # stop 2 again, 0.35 s later
+        self.assertEqual(third, {("Up 1", "event_order")})
 
     def test_the_ramp_rises_on_its_curve_until_a_wall(self):
         def slowing(rows):  # held speeds 0.24, then 0.16 while moving on

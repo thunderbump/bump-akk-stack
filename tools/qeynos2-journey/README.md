@@ -606,26 +606,32 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
   (animations, delta headings, bodies) must be one they have; each Z at rest must be one some reference has at rest
   in that step. A figure every reference has and the run lacks is reported with `rust` null; one only the run has,
   with `native` null.
-- **Envelopes** (central-00d6.4.8): `stop_1_lag` must be at most 0.371 s, every `dheadings` value on the turn ramp
-  (60 + 20k, up to 240), and `updates` within the references' range plus or minus one.
+- **Envelope** (central-00d6.4.8): `updates` must be within the references' range plus or minus one.
 - **Cadence** (central-00d6.4.8, agreed with the L1 thread from the three references and Sol's beat-slot analysis;
   Brian chose option A). Where an update lands against an input depends on the client's heartbeat phase, so the gaps,
   the second stop packet and the ramp are held to the real client's rules, on the run alone (`movement.cadence`),
   from the last update at or before the first input to `/camp`. Rows name the step an update falls in.
-  - An update is an event when it comes within 0.65 s after an input, or 0.15-0.5 s after an explained event;
-    every other update is a heartbeat.
+  - `gap_floor`: no two updates are closer than 0.12 s (the references' closest pair is 0.131 s).
+  - An update is an event when it comes within 0.65 s after an input (the latest such input explains it), or
+    0.15-0.5 s after an explained event (explained by that event's input); every other update is a heartbeat.
+    `event_count`: a command, a key press (Escape) or a run-toggle key (`Control_L`, `r`) explains at most one
+    event, as in every reference. `event_order`: after a key up, each event is slower than the one before it until
+    one is at rest; while a key is held, each event under 99 % of the top speed is faster than the moving update
+    before it.
   - `beat_gap`: consecutive beats are 0.85-1.17 s apart, or within 0.15 s of k × 1.02 s (k 2-5) when beats were
     skipped. `skip`: each skipped slot has another update from 0.25 s before it to 0.15 s after it (the real client
     skips a beat under 250 ms after an update and keeps its phase; an event can carry the beat).
     `beat_after_event`: a beat comes at least 0.25 s after the update before it (checked only when its gap passed,
     so one bad beat gives one row).
   - `stop_2_time`: the second update after a key up comes 0.20-0.40 s after the first, or on the beat phase (within
-    0.15 s of k × 1.02 s after the last beat, k ≥ 1). `stop_2_decay`: its speed is at most the first's and within 0.0005 of
-    a × 0.625^m (m ≥ 1): a is the first's speed when that one has animation 0, else any speed on the ramp.
+    0.15 s of k × 1.02 s after the last beat, k ≥ 1). `stop_2_decay`: its speed is at most the first's and within
+    0.0005 of a × 0.625^m (m ≥ 1): a is the first's speed when that one has animation 0, else any speed on the ramp.
   - `ramp`: each moving update while the key is held, up to wall contact (the first that advanced less than half
     its previous speed's travel), is within 0.005 of top × (1 - 0.625^k) or top (1.4933 running, 0.64 walking), and
-    not slower than the fastest before it by more than 0.005. Frame counts are not taken from time: the real client's frames run 29-90 ms.
-  - Near zero the decay's values lie close together, so a tiny second stop speed (0.0049 × 1.5) can still pass. A say must have the references' length, and its bytes must equal theirs wherever they agree. A 4-byte
+    not slower than the fastest before it by more than 0.005. Frame counts are not taken from time: the real
+    client's frames run 29-90 ms.
+  - Near zero the decay's values lie close together, so a tiny second stop speed (0.0049 × 1.5) can still pass.
+- **Says.** A say must have the references' length, and its bytes must equal theirs wherever they agree. A 4-byte
   word with a byte they disagree on is listed in the report (`varying`) and not compared: in the three references,
   bytes 76-83 of the targeted say, two f32s of about 0.148 and -106 whose exponent bytes (79, 83) happen to agree.
 - **Own check** (`--stream`, the core's stream): `own` records and the client's ClientUpdates are paired in file
@@ -636,7 +642,9 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
 
 Comparing each of the three references passes with no rows. Changed copies of reference 3 fail with named rows:
 a 1.3 s gap while held (`beat_gap`), a dropped held update (`skip`), an extra update 100 ms after a beat at rest
-(`beat_gap`), a second stop off the decay (`stop_2_decay`), a ramp speed off its curve (`ramp`).
+(`gap_floor`, `beat_gap`), an update repeated 100 ms after a held event or after `/say` (`gap_floor`, and
+`event_order` or `event_count`), a third stop packet (`event_order`), a second stop off the decay (`stop_2_decay`),
+a ramp speed off its curve (`ramp`).
 
 #### Zoning (central-5xob)
 
