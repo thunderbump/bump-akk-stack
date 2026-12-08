@@ -121,10 +121,6 @@ def at_rest(u: dict) -> bool:
     return u["anim"] == 0 and speed(u) == 0
 
 
-def still(u: dict) -> bool:
-    return at_rest(u) and u["dheading"] == 0
-
-
 def word(values) -> str:
     return ",".join(str(v) for v in sorted(set(values)))
 
@@ -204,10 +200,11 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
       under 99 % of the top speed is faster than the moving update before it.
     * ``beat_gap``: consecutive beats are BEAT_GAP apart, or within PHASE_S of k × PERIOD (k 2 to 5) when beats were
       skipped; ``skip``: each skipped slot has another update from SKIP_S before it to PHASE_S after it (an event
-      carries the beat); ``beat_after_event``: a beat comes at least SKIP_S after the update before it (checked only
+      carries the beat), including the slots due after the last beat and before the end; ``beat_after_event``: a beat comes at least SKIP_S after the update before it (checked only
       when its gap passed, so one bad beat gives one row).
     * For each movement key with two updates after its key up: ``stop_2_time``: the second comes STOP_2_S after the
-      first, or on the beat phase (within PHASE_S of k × PERIOD after the last beat, k ≥ 1); ``stop_2_decay``: its speed is
+      first, or at least STOP_2_S[0] after it and on the beat phase (within PHASE_S of k × PERIOD after the last
+      beat, k ≥ 1); ``stop_2_decay``: its speed is
       at most the first's and within DECAY_TOL of a × DECAY^m (m ≥ 1), a being the first's speed when that has
       animation 0, else any speed on the ramp (the release speed is unknown).
     * ``ramp``: each moving update while the key is held, up to wall contact (the first that advanced less than half
@@ -259,6 +256,11 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
         previous = max(t for t in times if t < b)
         if b - previous < SKIP_S:
             found("beat_after_event", b, f">= {SKIP_S}", round(b - previous, 4))
+    slot = beats[-1] + PERIOD  # the beats due after the last one, before the end
+    while math.isfinite(end) and slot + PHASE_S < end:
+        if not any(slot - SKIP_S <= t <= slot + PHASE_S for t in times):
+            found("skip", slot, f"an update from {SKIP_S} s before to {PHASE_S} s after", round(slot, 4))
+        slot += PERIOD
 
     def on_phase(t: float) -> bool:  # within PHASE_S of k × PERIOD after the last beat, k ≥ 1
         last = max((b for b in beats if b < t), default=None)
@@ -276,7 +278,7 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
         after = [(t, u) for t, u in inside if t > step["up"]]
         if len(after) > 1:
             (t1, u1), (t2, u2) = after[:2]
-            if not (STOP_2_S[0] <= t2 - t1 <= STOP_2_S[1] or t2 in beats or on_phase(t2)):
+            if not (STOP_2_S[0] <= t2 - t1 and (t2 - t1 <= STOP_2_S[1] or t2 in beats or on_phase(t2))):
                 found("stop_2_time", t2, [list(STOP_2_S), "or on the beat phase"], round(t2 - t1, 4))
             v1, v2 = speed(u1), speed(u2)
             starts = [v1] if u1["anim"] == 0 else ramp(top)

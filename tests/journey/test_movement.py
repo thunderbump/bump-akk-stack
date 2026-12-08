@@ -256,6 +256,7 @@ class Cadence(Changed, unittest.TestCase):
 
     def test_a_beat_off_its_cadence_fails(self):
         self.assertEqual(self.rules(lambda rows: rows.remove(self.at(rows, 44.18))), {("Up 1", "skip")})
+        self.assertEqual(self.rules(lambda rows: rows.remove(self.at(rows, 49.28))), {("Up 1", "skip")})  # before /camp
         held_gap = self.rules(lambda rows: self.at(rows, 41.12).update(t=41.42))  # a 1.3 s gap while held
         self.assertIn(("Up 1", "beat_gap"), held_gap)
         extra = self.rules(lambda rows: rows.append({**self.at(rows, 45.2), "t": 45.3}))  # 100 ms after a beat
@@ -282,6 +283,7 @@ class Cadence(Changed, unittest.TestCase):
 
     def test_the_second_stop_packet_is_the_follow_up_or_a_beat_and_on_the_decay(self):
         self.assertEqual(self.rules(lambda rows: self.at(rows, 42.55).update(t=42.65)), {("Up 1", "stop_2_time")})
+        self.assertEqual(self.rules(lambda rows: self.at(rows, 42.55).update(t=42.35)), {("Up 1", "stop_2_time")})
         self.assertEqual(self.rules(lambda rows: self.at(rows, 42.55).update(t=42.75)), {("Up 1", "beat_gap")})
         off = self.rules(lambda rows: self.at(rows, 42.55).update(body=body(0.0, 19.5, heading=0, dy=0.05)))
         self.assertEqual(off, {("Up 1", "stop_2_decay")})
