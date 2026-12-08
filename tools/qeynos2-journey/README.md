@@ -481,12 +481,41 @@ client's seal check (only `lo`, no IPv4 route, else exit 3), then runs the binar
 - `core-result.json`;
 - `client/` (`events.jsonl`, `stream.jsonl`, `client.log`, `exit.txt`, `network-before.txt`);
 - `transcript.jsonl` and `raw-datagrams.jsonl`;
-- `core-diff.json` and `core-diff.md`;
-- `stream-check.json` and `stream-check.md`.
+- for `l0` and `l1`: `core-diff.json` and `core-diff.md`, and `stream-check.json` and `stream-check.md`;
+- for `l1` also `replay-inputs.jsonl` (the replayed inputs) and `inputs.jsonl` (the core's, on the capture's clock);
+- for `follow`: `follow-check.json` in their place.
+
+`--differences` is required for `l0` and `l1`, which compare with it, and unused by `follow`.
 
 It passes when the binary exits 0, the hold passes, the transcript has two Qeynos2 sessions that camped
 (`stockcompare.l0_complete`), core-diff passes and the stream check passes. The binary is stopped after 600 s
 (exit 124).
+
+`--script` (central-00d6.4.6) picks the binary's script; `l0` is the default and unchanged.
+- **`l1`** replays a real-client L1 run. `--inputs REFERENCE_DIR` picks one in `references-l1` (default the first).
+  core-run times its `inputs.jsonl` from the reference's entry, the server's first HPUpdate (0x2828) after the
+  client's ClientReady that names the player's spawn (the ID in the client's own ClientUpdate), and writes them to
+  `replay-inputs.jsonl`. The binary applies each input that long after its own zone entry and logs it as an
+  `input` event with the host's real-time `unix` seconds. core-run turns those into `inputs.jsonl` beside its
+  transcript copy, on the capture's clock (`unix` less the capture's `started_unix`). It passes when the binary
+  exits 0, the hold passes, the transcript has one Qeynos2 session that camped (`stockcompare.l1_complete`), the
+  movement comparison against `references-l1` passes with the core's stream (the own check) and the L1
+  differences file given as `--differences`, and the stream check passes.
+- **`follow`** plays two cores in one binary: Clientab follows Clientcd, which walks a route of its own, then both
+  camp. The hold gets its second account (`run --second-account`), against native or Rust. It is not compared (no
+  real-client run follows); instead `follow-check.json` checks, from the transcript, that at each of Clientcd's
+  client updates from 3 s after it starts moving until its last moving one, Clientab is within 15 units (the
+  script's range 10, plus 5), taken where its last update says it is by then: that update's position moved on by
+  its own velocity (deltas × 20 units a second), as other clients show it. At the real client's cadence a moving
+  player sends about one update a second, so the last packet alone runs some 13 units stale at walking speed. Sol's
+  stock-cadence measurement for central-00d6.4.4: 95th percentiles of 15.6 (packet), 13.5 (extrapolated) and 13.4
+  (true per-frame distance). Each sample reports both distances. Each core's updates are its zone session's, named by the client's
+  ZoneEntry. It passes when the binary exits 0, the hold passes, both sessions camped and that check passes.
+- Both mount the prepared client copy `STATE_ROOT/stock-client/game` read-only at `/eq` (never Brian's install;
+  nothing derived from it is written), as Brian chose (option A), and pass `--install /eq --script l1 --inputs
+  /inputs.jsonl` or `--install /eq --script follow` to the binary. `follow`'s `/hold.json` adds the second login
+  as `second`; core-run writes it as `hold.json` in the run folder (mode 600) and removes it when the binary ends.
+  `core/session.sh` scrubs every password in `/hold.json` from the log.
 
 **The stream check** (central-00d6.3.3) holds the core's stream (`--stream`, central-00d6.3.2; record format in
 Operations' client-stream page) against the observer's transcript:
@@ -511,14 +540,16 @@ Operations' client-stream page) against the observer's transcript:
   the password.
 - World and zone addresses come from the servers.
 - It plays L0 as the references do: log in, enter world, idle about 60 s after its ClientReady, camp, enter again
-  from character select, idle, camp, and quit at character select. Its timing defaults are its own.
+  from character select, idle, camp, and quit at character select. Its timing defaults are its own. With
+  `--install /eq --script l1 --inputs FILE` or `--script follow` it plays L1 (above).
 - `events.jsonl` has one JSON object per line, `{"t": seconds since start, "event": NAME, ...}`. The events are
   `login_accepted`, `server_selected`, `char_select` (`n`), `zone_entered` (`entry`), `camp_sent` (`entry`) and a
-  last `exit` (`code`, `reason`; for code 11 also `step` and `waiting_for`).
+  last `exit` (`code`, `reason`; for code 11 also `step` and `waiting_for`). The L1 script adds `input` (`unix`,
+  `kind`, and `key` or `text`, as in `inputs.jsonl`).
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | L0 complete |
+| 0 | the script complete |
 | 1 | any other failure |
 | 2 | usage error, or a bad `/hold.json` |
 | 3 | refused by the seal check (the binary never ran) |

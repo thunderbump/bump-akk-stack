@@ -92,7 +92,7 @@ def figures(**more):
 
 
 def own_records(rows):
-    return [{"t": r["t"], "kind": "own", "id": 1, **M.decode(r["body"])} for r in rows if r["opcode"] == M.UPDATE]
+    return [{"t": r["t"], "kind": "own", "id": 1, **M.decode(r["body"])} for r in rows if r.get("opcode") == M.UPDATE]
 
 
 def write_l1(directory: Path, rows, inputs, mode="l1") -> Path:

@@ -1067,7 +1067,7 @@ def parser() -> argparse.ArgumentParser:
     run.set_defaults(func=command_run)
     import stock  # noqa: E402 (stock imports this module)
     import core  # noqa: E402 (core imports this module)
-    crun = sub.add_parser("core-run", help="the client core's L0 in a sealed hold, compared with references-l0")
+    crun = sub.add_parser("core-run", help="the client core in a sealed hold: L0 compared with references-l0, or L1")
     crun.add_argument("--native", help="a prepare-native bundle")
     crun.add_argument("--server", help="a Rust server binary (build-server)")
     crun.add_argument("--server-revision", help="the Rust binary's 40-character commit")
@@ -1076,7 +1076,14 @@ def parser() -> argparse.ArgumentParser:
     core_binary = crun.add_mutually_exclusive_group(required=True)
     core_binary.add_argument("--build", help="a build-server folder: its core_binary, checked against build.json")
     core_binary.add_argument("--binary", help="override: any core hold binary (central-00d6.2.7 contract, README)")
-    crun.add_argument("--differences", required=True, help="the core's listed differences (Rust repository)")
+    crun.add_argument("--differences",
+                      help="the core's listed differences (Rust repository): L0's, or with --script l1 the L1 file; "
+                           "required for l0 and l1, unused by follow")
+    crun.add_argument("--script", choices=core.SCRIPTS, default="l0",
+                      help="the binary's script (central-00d6.4.6): l0 (default); l1, which replays a reference's "
+                           "inputs with the client mounted read-only at /eq and is compared with references-l1; "
+                           "follow, two cores on the hold's second account, Clientab following Clientcd")
+    crun.add_argument("--inputs", help="with --script l1: the references-l1 run to replay (default: the first)")
     crun.add_argument("--image", default=DEFAULT_IMAGE, help="the journey image the binary runs in")
     crun.set_defaults(func=core.command_core_run)
     cdiff = sub.add_parser("core-diff", help="compare a transcript's client rows with the l0 references, or its "
