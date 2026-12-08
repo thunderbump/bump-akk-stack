@@ -108,8 +108,8 @@ class Figures(unittest.TestCase):
         found = figures()
         self.assertEqual(list(found["steps"]), ["/say Hi 1", "toggle 1", "Left 1", "Up 1", "/camp 1"])
         walk = found["steps"]["Up 1"]
-        self.assertEqual((walk["updates"], walk["moving_lag"], walk["anims"], walk["steady"], walk["held_last"]),
-                         (12, 0.3, "12", 0.64, 0.64))
+        self.assertEqual((walk["events"], walk["moving_lag"], walk["anims"], walk["steady"], walk["held_last"]),
+                         (4, 0.3, "12", 0.64, 0.64))  # events: 40.1, 40.3, 42.2, 42.55; the rest are beats
         self.assertEqual((walk["stop_1_lag"], walk["stop_1_anim"], walk["stop_1_delta"]), (0.2, "0", 0.4))
         self.assertEqual(walk["stop_2_anim"], "0")
         self.assertEqual((walk["distance"], walk["bearing"], walk["turned"], walk["z_rest"]), (19.5, 0, 0, "3.7519984"))
@@ -332,6 +332,64 @@ class Cadence(Changed, unittest.TestCase):
             u = M.decode(r["body"])
             r["body"] = body(first["x"], first["y"], heading=u["heading"], anim=12, dx=u["dx"] / 4, dy=u["dy"] / 4)
         self.assertEqual(self.rules(wall), set())
+
+
+class StopAndEvents(Changed, unittest.TestCase):
+    """central-00d6.4.10: a beat inside the release lag as stop 1, and events (not beats) counted per step."""
+
+    @staticmethod
+    def beat_first(rows, at=42.14):
+        """The walk released with its next beat (``at``, on phase at 42.14) still moving, then the release event at
+        42.35 (0.4, the first decay step) and the second stop packet as before."""
+        rows.remove(Changed.at(rows, 42.2))
+        moving = M.decode(Changed.at(rows, 41.12)["body"])
+        rows.append({**Changed.at(rows, 41.12), "t": at,
+                     "body": body(moving["x"], moving["y"] + 13.0, heading=moving["heading"], anim=12,
+                                  dx=moving["dx"], dy=moving["dy"])})
+        stop = M.decode(Changed.at(rows, 42.55)["body"])
+        rows.append({**Changed.at(rows, 42.55), "t": 42.35,
+                     "body": body(stop["x"], stop["y"] - 0.5, heading=stop["heading"], dx=stop["dx"] / STOP_2 * 0.4,
+                                  dy=stop["dy"] / STOP_2 * 0.4)})
+        rows.sort(key=lambda r: r["t"])
+
+    def figures_of(self, change):
+        rows, inputs = l1_run()
+        change(rows)
+        rows.sort(key=lambda r: r["t"])
+        return M.figures(rows, inputs), M.movement_differences(M.figures(rows, inputs), [figures(), figures()])[0]
+
+    def test_a_moving_beat_inside_the_release_lag_is_not_stop_1(self):
+        found, differences = self.figures_of(self.beat_first)
+        walk = found["steps"]["Up 1"]
+        self.assertTrue(walk["stop_1_beat"])
+        self.assertFalse({"stop_1_lag", "stop_1_anim", "stop_1_delta"} & set(walk))
+        self.assertEqual((walk["stop_2_anim"], walk["after_anims"]), ("0", "0"))  # the beat's 12 is left out
+        self.assertEqual([d for d in differences if d["group"] == "Up 1"], [])
+        self.assertEqual(self.rules(self.beat_first), set())
+
+    def test_a_moving_stop_1_off_the_beat_phase_is_compared(self):
+        _, differences = self.figures_of(lambda rows: self.beat_first(rows, at=42.3))
+        self.assertIn(("Up 1", "stop_1_anim"), {(d["group"], d["kind"]) for d in differences})
+
+    def test_events_not_beats_are_counted(self):
+        two = self.figures_of(lambda rows: rows.extend([{**self.at(rows, 9.5), "t": 10.25},
+                                                        {**self.at(rows, 9.5), "t": 10.8}]))[1]
+        self.assertIn(("/say Hi 1", "events"), {(d["group"], d["kind"]) for d in two})
+        self.assertEqual(self.figures_of(lambda rows: rows.append({**self.at(rows, 9.5), "t": 10.25}))[1], [])
+
+
+class BeatsOnly(unittest.TestCase):
+    def test_a_beat_in_a_step_no_reference_has_updates_in_is_not_extra(self):
+        rows, inputs = l1_run()
+        inputs.insert(-1, {"t": 45.5, "kind": "command", "text": "/loc"})  # its step holds only beats (46.22, ...)
+        run = M.figures(rows, inputs)
+        self.assertTrue(run["steps"]["/loc 1"]["beats_only"])
+        refs = [M.figures(rows, inputs) for _ in range(2)]
+        for figs in refs:  # the references have nothing in the /loc step
+            figs["steps"]["/loc 1"] = {"events": 0}
+        self.assertEqual(M.movement_differences(run, refs)[0], [])
+        run["steps"]["/loc 1"]["beats_only"] = False  # had one been an event, its figures are extra
+        self.assertIn("z_rest", {d["kind"] for d in M.movement_differences(run, refs)[0]})
 
 
 class Own(unittest.TestCase):

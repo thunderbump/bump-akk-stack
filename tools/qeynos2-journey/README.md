@@ -565,7 +565,7 @@ all three:
 App counts never vary between references. Intervals: `OP_ClientUpdate` and `OP_FloatListThing` 1.017-1.026 s;
 statistics requests 10.01-10.03 s, then 30.01-30.02 s.
 
-#### Client core L1: the movement comparison (central-00d6.4.7, central-00d6.4.8)
+#### Client core L1: the movement comparison (central-00d6.4.7, central-00d6.4.8, central-00d6.4.10)
 
 `core-diff` against `references-l1` compares how a transcript's client moves, says and toggles run with the real
 client's L1 references (`movement.py`); L0's phases are not compared there. It reads the `inputs.jsonl` beside each
@@ -583,7 +583,7 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
 - **Rows read:** the client's zone ClientUpdate (0x7dfc, decoded as native's PlayerPositionUpdateClient_Struct,
   sequence not read), SetRunMode (0x009f) and ChannelMessage (0x2b2d).
 - **Figures per step** (the difference's kind; group the step):
-  - `updates`;
+  - `events`, the step's event updates as cadence classes them (below); its beats are left to cadence;
   - `moving_lag`, from the step's input to its first moving update;
   - while the key is held, over the moving updates: `anims`, their animations; `steady`, the largest speed (hypot
     of the X and Y deltas); `held_last`, the speed of the last update while held (the wall contact in the wall
@@ -591,6 +591,14 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
   - `stop_1_lag`, `stop_1_anim`, `stop_1_delta`, the first update after the key up;
   - `stop_2_anim`, the update after that;
   - `after_anims`, the animations of every update after the key up (of every update, in a step without a key);
+  - a stop 1 that is a beat (central-00d6.4.10): when the first update after the key up still moves (animation
+    other than 0) and lies on the beat phase, it is the heartbeat landing inside the release lag, as in two of the
+    references' releases. Neither it nor the release event after it is compared with the `stop_1_*` ranges; the
+    release event's animation is `stop_2_anim`, and the beat's is left out of `after_anims`. `stop_decay` still
+    checks the release.
+  - a step the run has only beats in (central-00d6.4.10; a beat is an update cadence classes as one, or one at rest
+    on the beat phase though just after a command): a figure no reference has is not reported, since a beat's phase
+    decides whether one lands in a short step (the `/loc` step); an event there still reports.
   - `distance`, from the last update before the step to its last, and, when that is at least 1 unit, `bearing`:
     the direction of that move less the heading at its end (2048 a circle, 0 straight ahead);
   - `heading`, the heading of its last update (the references face 0 until the first turn);
@@ -606,7 +614,7 @@ scripts/qeynos2-journey core-diff TRANSCRIPT --references STATE_ROOT/stock-clien
   (animations, delta headings, bodies) must be one they have; each Z at rest must be one some reference has at rest
   in that step. A figure every reference has and the run lacks is reported with `rust` null; one only the run has,
   with `native` null.
-- **Envelope** (central-00d6.4.8): `updates` must be within the references' range plus or minus one.
+- **Envelope** (central-00d6.4.10): `events` must be within the references' range plus or minus one.
 - **Cadence** (central-00d6.4.8, agreed with the L1 thread from the three references and Sol's beat-slot analysis;
   Brian chose option A). Where an update lands against an input depends on the client's heartbeat phase, so the gaps,
   the second stop packet and the ramp are held to the real client's rules, on the run alone (`movement.cadence`),

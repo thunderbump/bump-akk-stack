@@ -1,4 +1,4 @@
-"""The movement comparison for the client core's L1 (central-00d6.4.7, central-00d6.4.8): core-diff against ``references-l1``.
+"""The movement comparison for the client core's L1 (central-00d6.4.7, central-00d6.4.8, central-00d6.4.10): core-diff against ``references-l1``.
 
 A run and each reference are cut into the same steps by their ``inputs.jsonl`` (beside each transcript, on the
 capture's clock; the stock client's from stock-run --l1, the core's from core-run). A step starts at each key down of
@@ -18,7 +18,13 @@ read. Each step gives the figures in ``figures``; each figure is checked against
 * a say must have the references' length, and its bytes must equal theirs wherever they agree; a 4-byte word with a
   byte where they differ (the targeted say's two floats that change every send) is listed in the report, not
   compared;
-* ``ENVELOPES`` (central-00d6.4.8): ``updates`` within the references' range plus or minus one.
+* ``ENVELOPES`` (central-00d6.4.10): ``events``, the step's event updates as ``classify`` finds them (its beats are
+  ``cadence``'s), within the references' range plus or minus one;
+* a first update after a key up that still moves and lies on the beat phase is a heartbeat inside the release lag
+  (central-00d6.4.10): the step's ``stop_1_*`` figures are left out (``stop_1_beat``), the release event after it
+  gives ``stop_2_anim``, and the beat's animation is not in ``after_anims``; a figure no reference has is not
+  reported when every update the run has in that step is a beat (``beats_only``: classed a beat, or at rest on the
+  beat phase though just after a command; a beat's phase decides whether one lands in a short step).
 
 Where an update lands against an input depends on the client's heartbeat phase, so the gaps, the second stop packet
 and the ramp are checked against the real client's cadence rules (``cadence``, central-00d6.4.8; the rules are in
@@ -45,12 +51,12 @@ UPDATE, RUN_MODE, SAY = "0x7dfc", "0x009f", "0x2b2d"
 MOVE_KEYS = ("Up", "Left", "Right")
 FRAME_S = 0.05  # one frame at 20 fps: the real client's sends follow its frame rate
 SLACK = {"moving_lag": FRAME_S, "stop_1_lag": FRAME_S, "run_mode_lag": FRAME_S, "say_lag": FRAME_S, "distance": 0.5}
-FIGURES = ("updates", "moving_lag", "anims", "steady", "held_last", "stop_1_lag", "stop_1_anim", "stop_1_delta",
+FIGURES = ("events", "moving_lag", "anims", "steady", "held_last", "stop_1_lag", "stop_1_anim", "stop_1_delta",
            "stop_2_anim", "after_anims", "distance", "bearing", "heading", "turned", "dheadings", "z_rest",
            "run_modes", "run_mode_lag", "say_lag")
 SETS = ("z_rest",)  # each value must be one some reference has in that step
 ENVELOPES = {  # figure -> (whether the run's value fits, the bound as reported), given the references' values
-    "updates": (lambda v, refs: min(refs) - 1 <= v <= max(refs) + 1, lambda refs: [min(refs) - 1, max(refs) + 1]),
+    "events": (lambda v, refs: min(refs) - 1 <= v <= max(refs) + 1, lambda refs: [min(refs) - 1, max(refs) + 1]),
 }
 # The real client's cadence (``cadence``, central-00d6.4.8, agreed with the L1 thread 2026-12-08).
 PERIOD, BEAT_GAP, PHASE_S = 1.02, (0.85, 1.17), 0.15  # beats: about 1.02 s apart, drifting
@@ -129,12 +135,16 @@ def figures(rows: list[dict], inputs: list[dict]) -> dict[str, dict]:
     """step name -> figure -> value (a number or a word), plus ``says`` -> step name -> the say's body (hex)."""
     client = client_rows(rows)
     updates = [(r["t"], decode(r["body"])) for r in client if r["opcode"] == UPDATE]
+    _, owner, beats = classify(updates, inputs)
     out, says = {}, {}
     for step in steps(inputs):
         start, end = step["t"], step["end"] if step["end"] is not None else math.inf
         inside = [(t, u) for t, u in updates if start < t <= end]
         before = [(t, u) for t, u in updates if t <= start][-1:]
-        f = {"updates": len(inside)}
+        f = {"events": sum(t in owner for t, _ in inside)}  # beats are cadence's (central-00d6.4.10)
+        if inside and all(t not in owner or (at_rest(u) and on_phase(t, beats)) for t, u in inside):
+            f["beats_only"] = True  # every update here is a beat (classed so, or at rest on the beat phase just after
+            # a command): whether one lands in a short step is phase
         if inside:
             moving = [(t, u) for t, u in inside if not at_rest(u)]
             if moving:
@@ -163,12 +173,17 @@ def figures(rows: list[dict], inputs: list[dict]) -> dict[str, dict]:
                 f["steady"] = max(speed(u) for u in pressed)
                 f["held_last"] = speed(held[-1][1])
             after = [(t, u) for t, u in inside if t > step["up"]]
-            if after:
+            if after and after[0][1]["anim"] and on_phase(after[0][0], beats):
+                f["stop_1_beat"] = True  # a beat inside the release lag, still moving: neither it nor the release
+                after = after[1:]        # event after it has the stop 1 figures; the event has stop 2's anim
+                if after:
+                    f["stop_2_anim"] = str(after[0][1]["anim"])
+            elif after:
                 f.update(stop_1_lag=round(after[0][0] - step["up"], 4), stop_1_anim=str(after[0][1]["anim"]),
                          stop_1_delta=speed(after[0][1]))
-            if len(after) > 1:
-                f["stop_2_anim"] = str(after[1][1]["anim"])
-        later = [u for t, u in inside if t > step["up"]] if step.get("up") is not None else [u for _, u in inside]
+                if len(after) > 1:
+                    f["stop_2_anim"] = str(after[1][1]["anim"])
+        later = [u for t, u in after] if step.get("up") is not None else [u for _, u in inside]
         if later:  # the stop packets and the heartbeats after them, or a step without movement
             f["after_anims"] = word(u["anim"] for u in later)
         modes = [r for r in client if r["opcode"] == RUN_MODE and start < r["t"] <= end]
@@ -185,6 +200,33 @@ def figures(rows: list[dict], inputs: list[dict]) -> dict[str, dict]:
 def ramp(top: float) -> list[float]:
     """The speeds a ramp to ``top`` passes through, frame by frame: top × (1 − DECAY^k), then top."""
     return [top * (1 - DECAY ** k) for k in range(1, 40)] + [top]
+
+
+def classify(updates: list[tuple], inputs: list[dict]) -> tuple[list[float], dict, list[float]]:
+    """(times, owner, beats): the update times cadence reads (from the last at or before the first input to the
+    ``/camp`` input), each event's explaining input index, and the beats (``cadence``'s docstring)."""
+    if not inputs or not updates:
+        return [], {}, []
+    first = inputs[0]["t"]
+    end = next((i["t"] for i in inputs if i.get("text") == "/camp"), math.inf)
+    anchor = max((i for i, (t, _) in enumerate(updates) if t <= first), default=0)
+    times = [t for t, _ in updates[anchor:] if t <= end]
+    owner, beats = {}, times[:1]
+    for before, t in zip(times, times[1:]):
+        source = max((k for k, i in enumerate(inputs) if 0 < t - i["t"] <= EVENT_AFTER_INPUT), default=None)
+        if source is None and before in owner and EVENT_CHAIN[0] <= t - before <= EVENT_CHAIN[1]:
+            source = owner[before]
+        if source is None:
+            beats.append(t)
+        else:
+            owner[t] = source
+    return times, owner, beats
+
+
+def on_phase(t: float, beats: list[float]) -> bool:
+    """Within PHASE_S of k × PERIOD after the last beat before ``t``, k ≥ 1."""
+    last = max((b for b in beats if b < t), default=None)
+    return last is not None and t - last >= PERIOD - PHASE_S and (t - last + PHASE_S) % PERIOD <= 2 * PHASE_S
 
 
 def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
@@ -213,12 +255,8 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
     """
     updates = [(r["t"], decode(r["body"])) for r in client_rows(rows) if r["opcode"] == UPDATE]
     cut = steps(inputs)
-    if not inputs or not updates:
-        return []
-    first = inputs[0]["t"]
+    times, owner, beats = classify(updates, inputs)
     end = next((i["t"] for i in inputs if i.get("text") == "/camp"), math.inf)
-    anchor = max((i for i, (t, _) in enumerate(updates) if t <= first), default=0)
-    times = [t for t, _ in updates[anchor:] if t <= end]
     out = []
     if not times:  # nothing before /camp: the figures report the missing updates
         return out
@@ -228,17 +266,9 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
         out.append({"phase": "movement", "group": group, "opcode": UPDATE, "kind": kind, "native": native,
                     "rust": rust, "t": t})
 
-    owner, beats = {}, times[:1]  # event time -> the index of the input that explains it
     for before, t in zip(times, times[1:]):
         if t - before < GAP_FLOOR_S:
             found("gap_floor", t, f">= {GAP_FLOOR_S}", round(t - before, 4))
-        source = max((k for k, i in enumerate(inputs) if 0 < t - i["t"] <= EVENT_AFTER_INPUT), default=None)
-        if source is None and before in owner and EVENT_CHAIN[0] <= t - before <= EVENT_CHAIN[1]:
-            source = owner[before]
-        if source is None:
-            beats.append(t)
-        else:
-            owner[t] = source
     events = set(owner)
     group, toggle = {}, None  # input index -> the input it counts with: a toggle's key entries count as its first
     for k, entry in enumerate(inputs):
@@ -272,10 +302,6 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
             found("skip", slot, f"an update from {SKIP_S} s before to {PHASE_S} s after", round(slot, 4))
         slot += PERIOD
 
-    def on_phase(t: float) -> bool:  # within PHASE_S of k × PERIOD after the last beat, k ≥ 1
-        last = max((b for b in beats if b < t), default=None)
-        return last is not None and t - last >= PERIOD - PHASE_S and (t - last + PHASE_S) % PERIOD <= 2 * PHASE_S
-
     for step in cut:
         if step.get("up") is None:
             continue
@@ -289,7 +315,7 @@ def cadence(rows: list[dict], inputs: list[dict]) -> list[dict]:
         after = [(t, u) for t, u in inside if t > step["up"]]
         if len(after) > 1:
             (t1, u1), (t2, u2) = after[:2]
-            if not (STOP_2_S[0] <= t2 - t1 and (t2 - t1 <= STOP_2_S[1] or t2 in beats or on_phase(t2))):
+            if not (STOP_2_S[0] <= t2 - t1 and (t2 - t1 <= STOP_2_S[1] or t2 in beats or on_phase(t2, beats))):
                 found("stop_2_time", t2, [list(STOP_2_S), "or on the beat phase"], round(t2 - t1, 4))
         for (_, u1), (t2, u2) in zip(after, after[1:]):
             v1, v2 = speed(u1), speed(u2)
@@ -358,11 +384,15 @@ def movement_differences(run: dict, refs: list[dict]) -> tuple[list[dict], list[
         mine = run["steps"][name]
         theirs = [r["steps"][name] for r in refs]
         for figure in FIGURES:
+            if figure.startswith("stop_1") and mine.get("stop_1_beat"):
+                continue  # the run's first update after the key up is a beat: its stop 1 is not compared
             base = {"phase": "movement", "group": name, "kind": figure,
                     "opcode": RUN_MODE if figure.startswith("run_mode") else SAY if figure == "say_lag" else UPDATE}
             values = [t[figure] for t in theirs if figure in t]
             value = mine.get(figure)
             if value is None or not values:  # missing (every reference has it) or extra (none has it)
+                if value is not None and mine.get("beats_only"):
+                    continue  # only beats gave the run this figure (central-00d6.4.10)
                 if (value is None) != (len(values) < len(theirs)):
                     out.append({**base, "native": values or None, "rust": value})
             elif figure in ENVELOPES:
