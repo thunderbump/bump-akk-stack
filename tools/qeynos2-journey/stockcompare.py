@@ -1829,7 +1829,17 @@ def shared_round(zone, world, nm, labels, player, peer):
         # set is compared as a multiset (compare_shared).
         tick = death_burst(zone, nm, d)
         at = fight.index(death)
-        burst = [r for r in fight[at:] if r["dir"] == "s2c" and r["t"] <= d + DEATH_SET_S and nm(r) not in DEATH_TIMERS]
+        # The client drops its target itself: its OP_TargetMouse to 0 (native 0.18-0.43 s after OP_Death).
+        clear = next((r for r in fight if r["dir"] == "c2s" and nm(r) == "OP_TargetMouse" and r["t"] >= d
+                      and not r_entity(r)), None)
+
+        # The set ends at that clear: what follows answers it (Rust 20261208T211233Z cleared 84 ms after OP_Death
+        # and got OP_TargetHoTT, native's after_death, 8 ms later). Not at any client packet: native 20261205T124414Z
+        # sent the late OP_XTargetResponse after the client's OP_ClientUpdate.
+        def in_death_window(t):
+            return t <= d + DEATH_SET_S and (clear is None or t < clear["t"])
+
+        burst = [r for r in fight[at:] if r["dir"] == "s2c" and in_death_window(r["t"]) and nm(r) not in DEATH_TIMERS]
         out.update(death_t=d, kill_s=round(d - on[-1], 2), final_blow=who, death_fields=format_death(body, entity, who),
                    death_tick=[nm(r) for r in tick[:tick.index(death)]],
                    death_set=[nm(r) for r in burst], death_set_end_t=max(r["t"] for r in burst),
@@ -1838,12 +1848,10 @@ def shared_round(zone, world, nm, labels, player, peer):
         off = next((r for r in fight if r["dir"] == "c2s" and nm(r) == "OP_AutoAttack" and r["t"] >= d
                     and r["body"].startswith("00")), None)
         out["attack_off_s"] = round(off["t"] - d, 3) if off else None
-        # The client drops its target itself: its OP_TargetMouse to 0 (native 0.18-0.43 s after OP_Death).
-        clear = next((r for r in fight if r["dir"] == "c2s" and nm(r) == "OP_TargetMouse" and r["t"] >= d
-                      and not r_entity(r)), None)
         out["target_clear_s"] = round(clear["t"] - d, 3) if clear else None
         # OP_HPUpdate is the player's own regeneration tick after the rat hit it (native 20261204T093637Z): a timer.
-        out["after_death"] = [nm(r) for r in fight if r["dir"] == "s2c" and d + DEATH_SET_S < r["t"] <= d + 2
+        out["after_death"] = [nm(r) for r in fight[at:] if r["dir"] == "s2c"
+                              and not in_death_window(r["t"]) and r["t"] <= d + 2
                               and nm(r) not in DEATH_TIMERS and nm(r) != "OP_HPUpdate"
                               and not (nm(r) == "OP_DeleteSpawn" and r_entity(r) == entity)]
         # Swings from the target on, not this client's own attack on: the other's first swing can come first (native

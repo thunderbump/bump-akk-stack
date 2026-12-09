@@ -1008,7 +1008,8 @@ references. The central-0kxp references are in `references-retired/pre-4ahh-shar
   by role, not by character, so either client may land the kill:
   - every reference client, exact where they all agree (the fight is read by time from the target, not row order:
     rows sharing a timestamp are not in causal order): the target and native's health reply, one attack on, the
-    death, the death set without the experience packets: what follows `OP_Death` within 0.1 s, as a multiset (`OP_Death`,
+    death, the death set without the experience packets: what follows `OP_Death` within 0.1 s and before the
+    client's target clear, as a multiset (`OP_Death`,
     `OP_MobRename`, `OP_RestState`, `OP_XTargetResponse`, `OP_DeleteSpawn`; native run 5 sent one client's
     `OP_XTargetResponse` 32 ms late, after the id-0 `OP_DeleteSpawn`), the packets up to 2 s after the death
     (`OP_TargetHoTT`; not the player's own regeneration tick, `OP_HPUpdate`, nor the corpse's `OP_DeleteSpawn`,

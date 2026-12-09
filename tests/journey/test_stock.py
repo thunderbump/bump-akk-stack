@@ -780,6 +780,21 @@ class SharedFight(unittest.TestCase):
         self.assertEqual(mine["death_set"], ["OP_Death", "OP_MobRename", "OP_XTargetResponse"])
         self.assertNotIn("Clientab.death_set_without_exp", [d["check"] for d in SC.compare_shared(run, [ref])])
 
+    def test_target_clear_reply_follows_the_death_set(self):
+        """Rust 20261208T211233Z answered Clientcd's target clear 92 ms after OP_Death."""
+        def facts(clear, reply):
+            return self.facts(omit=[(23, "c2s", "OP_AutoAttack"), (13, "s2c", "OP_SpawnAppearance")], extra=[
+                (83.25, "c2s", "OP_TargetMouse", "00000000", 13),
+                (83.3, "s2c", "OP_TargetHoTT", "00000000", 13),
+                (81, "c2s", "OP_AutoAttack", "01", 23),
+                (clear, "c2s", "OP_TargetMouse", "00000000", 23),
+                (clear, "c2s", "OP_AutoAttack", "00", 23),
+                (reply, "s2c", "OP_TargetHoTT", "00000000", 23)])
+
+        ref = facts(83.25, 83.3)
+        run = facts(83.084, 83.092)
+        self.assertEqual([d["check"] for d in SC.compare_shared(run, [ref])], [])
+
     def test_swings_count_from_the_target(self):
         """The other's first swing can come before this client's own attack on (native 20261204T092432Z)."""
         f = self.facts(extra=[(80.5, "s2c", "OP_Animation", "4e00050a", 13)])
