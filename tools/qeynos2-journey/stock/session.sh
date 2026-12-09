@@ -13,7 +13,7 @@
 # Two clients (stock-run --clients 2, central-enys): PEER names the other client's character and /barrier (rw) is
 # shared. Each client touches /barrier/CHARACTER.zone, .target or .failed; AFTER_PEER=1 (the second client) waits
 # for the peer's .zone before it launches. Both clients then wait for each other in the zone, target the nearest
-# NPC with F8, wait for each other's target, and exit (no fight, no camp).
+# NPC with F8, wait for each other's target, and exit after Clientab says the scripted line.
 # TWO_ZONES=1 (stock-run --clients 2 --zoning) gives ZONING=1 only to Clientab. Clientcd fights in
 # Qeynos2 and touches /barrier/Clientcd.attack after /attack on. Clientab waits for that marker, then
 # crosses into the Hills, targets with F8 and fights; once Clientcd is back at character select after its camp
@@ -379,7 +379,9 @@ if [ -n "$PEER" ] && [ "${TWO_ZONES:-0}" != 1 ] && [ "$shared" != 1 ]; then
   [ "$(awk "BEGIN{print ($RED>0.25)}")" = 1 ] || fail target
   touch /barrier/$CHAR.target
   peerwait target 300 || fail peer_target
-  T both_targeted; sleep 5; shot 09-both-targeted
+  T both_targeted
+  if [ "${AFTER_PEER:-0}" != 1 ]; then T say; say_cmd "/say $TWO_CLIENT_SAY"; fi
+  sleep 5; shot 09-both-targeted
   wineserver -k; collect
   S "result=pass"; exit 0
 fi

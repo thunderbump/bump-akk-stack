@@ -853,7 +853,8 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clie
   they share) and `/out` (`client/`, `client2/`). Both run the sealed check. `--cpus` is per client.
 - **The session:** the first client logs in as before and enters the zone. The second launches only once the first
   is in the zone. Each then waits for the other in the zone, targets the nearest NPC with F8 (both get
-  spawn 10863, a_large_rat001), waits for the other's target, and exits. No fight and no camp. They meet through files in a
+  spawn 10863, a_large_rat001) and waits for the other's target. Clientab says `Hello from Qeynos` (central-212f). Both stay at the
+  same seed position, within native's 200-unit say range, and exit after a five-second pause. They meet through files in a
   shared `barrier/` folder (`CHARACTER.zone`, `.target`, `.failed`); a client that fails touches `.failed`, so the
   other stops waiting.
 - **One transcript per client:** `transcript-Clientab.jsonl` and `transcript-Clientcd.jsonl` beside the report,
@@ -873,9 +874,10 @@ scripts/qeynos2-journey stock-run --server BIN --server-revision FULL_SHA --clie
   had exited, such as native's world-shutdown kick (`OP_GMKick`, `OP_SimpleMessage`) when the hold
   stops. References and runs are cut the same way.
 - **Status:** `PASS` when both sessions passed, the hold passed and each client was sent the other's spawn under
-  the ID the other client's own `OP_ClientUpdate`s carry (`peer_seen`: the live client, not a stale spawn).
+  the ID the other client's own `OP_ClientUpdate`s carry (`peer_seen`). Both must receive the scripted line exactly once.
 - **Comparison** (`stockcompare.compare_two`), per client, named `CHARACTER.check`, against `stock-client/references-two/`
-  (promoted by hand as above; a Rust run refuses to start without one):
+  (each eligible reference delivered the scripted line once to each client):
+  - the speaker, channel, language, language skill and text in each client's received `OP_ChannelMessage`;
   - exact: one zone session; `peer_seen`; the target's name and native's `OP_MobHealth` reply, where every
     reference agrees;
   - the server packet types per stream that every reference sent this client and the run did not, and the reverse,
@@ -1324,12 +1326,15 @@ round-robin on 2026-12-05; each compared with the other two lists no differences
 changes the zoning rosters. Their central-6zzx runs are in `references-retired/pre-6t4s/`.
 The two Hills hunt folders were recorded for central-azh0 (Stack 013f255, native 34865907d, on 2026-12-06): each
 run passed and, compared with the other two of its folder under 6a1ee69's rules, lists no differences.
+`references-two/` was re-recorded with the say for central-212f (Stack fea9554, native 34865907d, on 2026-12-08):
+each run passed with both clients receiving the line once, and compared with the other two lists no differences.
+Its runs without the say are in `references-retired/pre-212f-two/`.
 
 | Folder | Runs |
 | --- | --- |
 | `references/` (one client and `--relog`) | `20261205T072723Z-74be5c`, `080111Z-74c05c`, `083512Z-7fd0db` |
 | `references-zoning/` (central-6t4s) | `20261205T220549Z-6db7c2`, `222404Z-afab63`, `224232Z-94a3bd` |
-| `references-two/` | `20261205T073624Z-4101b4`, `081002Z-91896e`, `084355Z-8b232a` |
+| `references-two/` (central-212f) | `20261208T214932Z-c63db4`, `215342Z-a2af37`, `215829Z-2836f8` |
 | `references-two-zoning/` (central-6t4s) | `20261205T220933Z-571291`, `222746Z-ea34d2`, `224615Z-7cff75` |
 | `references-two-zoning-relog/` (central-6uof) | `20261205T221614Z-1d4959`, `223425Z-1a6f85`, `225309Z-8b5fc9` |
 | `references-zoning-relog/` (central-azh0, one client) | `20261206T210057Z-2f40a4`, `211250Z-8735e9`, `212445Z-1d843c` |

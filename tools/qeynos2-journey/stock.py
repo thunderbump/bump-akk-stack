@@ -294,6 +294,10 @@ def command_stock_run(args) -> int:
         return stock_run(args)
 
 
+def both_received_say(clients: dict, characters: list[str]) -> bool:
+    return all(len(clients.get(c, {}).get("say", [])) == 1 for c in characters)
+
+
 def two_zoning_path(clients: dict, characters: list[str], relog: bool = False) -> bool:
     paths = [clients.get(c, {}).get("path") for c in characters]
     return paths == [SC.ZONING_PATH + (["zone"] if relog else []), ["zone"]]
@@ -455,7 +459,8 @@ def stock_run(args) -> int:
         parsed = [(p, SC.two_zoning_facts(p / "transcript.jsonl", names, characters, args.fight_cap, roster)) for p in found]
         eligible = [(p, f) for p, f in parsed if two_zoning_path(f["clients"], characters, args.relog)]
     elif two:
-        eligible = [(p, SC.two_facts(p / "transcript.jsonl", names, characters, roster)) for p in found]
+        parsed = [(p, SC.two_facts(p / "transcript.jsonl", names, characters, roster)) for p in found]
+        eligible = [(p, f) for p, f in parsed if both_received_say(f["clients"], characters)]
     elif zoning:
         parsed = [(p, SC.zoning_facts(p / "transcript.jsonl", names, roster, hunt_cap)) for p in found]
         if hunt:
@@ -471,7 +476,7 @@ def stock_run(args) -> int:
                     "dies, respawns at bind and visits the corpse" if death else "creates the character and camps"
                     if create else "reaches the shared kill and mid-entry respawn"
                     if shared else "plays the two-client zoning paths" if two_zoning else "plays the zoning path" if zoning
-                    else "has two clients" if two else f"plays {rounds} round(s)")
+                    else "delivers the say to both clients" if two else f"plays {rounds} round(s)")
         raise H.UsageError(f"no native reference in {reference_dir} {required}: a Rust run is compared "
                            "with native, so promote a native stock-run first (README, Scripted stock client)")
     out = root / "runs" / f"{H.stamp()}-{'native' if args.native else 'rust'}{suffix}"
@@ -553,6 +558,8 @@ def stock_run(args) -> int:
                 argv += ["--env", f"DISPLAY_NUM={98 + n}", "--env", f"PEER={characters[2 - n]}",
                          "--env", f"AFTER_PEER={1 if n == 2 else 0}",
                          "--mount", f"type=bind,src={out / 'barrier'},dst=/barrier"]
+            if two and not (shared or two_zoning) and n == 1:
+                argv += ["--env", f"TWO_CLIENT_SAY={F.TWO_CLIENT_SAY}"]
             if restart:
                 argv += ["--env", "RESTART=1"]
             if shared:
@@ -656,7 +663,8 @@ def stock_run(args) -> int:
             played = (two_zoning_complete(client_facts, characters, args.relog)
                       and ((result.get("facts") or {}).get("stagger") or {}).get("zoned_during_peer_fight") is True)
         else:
-            played = [c.get("peer_seen") for c in client_facts.values()] == [True, True]
+            played = (both_received_say(client_facts, characters)
+                      and all(client_facts[c]["peer_seen"] for c in characters))
         if (client_summary.get("result") == "pass" and result["client2"].get("result") == "pass"
                 and result["hold_status"] == "PASS" and played):
             result["status"] = "PASS"

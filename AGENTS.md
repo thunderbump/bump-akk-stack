@@ -15,6 +15,7 @@ The check for a Rust server change is the real stock client (central-3ohd):
 `scripts/qeynos2-journey stock-run --server BIN --server-revision SHA`
 (`--relog` for logging back in, `--restart` for persistence across a server restart).
 Add `--zoning` to either flag for the one-client Hills hunt and level-2 re-entry.
+Use plain `--clients 2` to check that Clientab and Clientcd both receive Clientab's `/say` in Qeynos2.
 Use `--create` alone to create Arelan at character select, enter North Qeynos and camp.
 Use `--death` alone to die to the Hills wisp, respawn at bind, then re-enter the Hills to check the player corpse and camp.
 Use `--merchant` alone to sell Clientab's seeded sword to Tubal Weaver, buy a Torch and check both inventory and money on relog.
