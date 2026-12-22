@@ -1,6 +1,6 @@
 # Legacy native deployment
 
-Use project:bump-akk-stack. Maintain existing live native containers until central-v2r9. Keep host provisioning and live deployment separate from disposable testing. Preserve installed client and profile selection.
+Use project:bump-akk-stack. Maintain existing live native containers until central-v2r9. Keep host provisioning and live deployment separate from disposable testing.
 
 Use disposable rootless Docker for routine validation. Never run candidate binaries or Cargo directly on the host. Routine checks need no privileged source publication or maintenance broker. Report only completed checks.
 
